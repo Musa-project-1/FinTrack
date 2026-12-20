@@ -76,7 +76,7 @@ fn allow_navigation(url: &Url) -> bool {
         ) || (cfg!(debug_assertions)
             && url.scheme() == "http"
             && url.host_str() == Some("127.0.0.1")
-            && url.port() == Some(4173)))
+            && matches!(url.port(), Some(4173 | 4174))))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -188,11 +188,12 @@ fn only_local_navigation() {
         assert!(allowed(url));
     }
     assert_eq!(allowed("http://127.0.0.1:4173/"), cfg!(debug_assertions));
+    assert_eq!(allowed("http://127.0.0.1:4174/"), cfg!(debug_assertions));
     for url in [
         "javascript:void(0)",
         "file:///x",
         "https://tauri.localhost.evil/",
-        "http://127.0.0.1:4174/",
+        "http://127.0.0.1:4175/",
         "https://wa.me/",
         "https://x@tauri.localhost/",
         "tauri://evil/",

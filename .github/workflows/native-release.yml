@@ -44,7 +44,7 @@ jobs:
             throw new Error('Expected a bare HTTPS origin');
           }
           JS
-      - run: npm ci && npm run check
+      - run: npm ci && npm run check && npm run build:native
       - run: cargo test --manifest-path native/Cargo.toml --workspace
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
@@ -63,7 +63,7 @@ jobs:
           cache: npm
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - run: rustup default stable-x86_64-pc-windows-msvc
-      - run: npm ci && npm run build
+      - run: npm ci && npm run build:native
       - shell: bash
         working-directory: native/src-tauri
         env:
@@ -117,7 +117,7 @@ jobs:
             librsvg2-dev patchelf libssl-dev libsecret-1-dev libdbus-1-dev rpm squashfs-tools
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
-      - run: npm ci && npm run build
+      - run: npm ci && npm run build:native
       - shell: bash
         run: *build-desktop
         working-directory: native/src-tauri
@@ -200,7 +200,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-      - run: npm ci && npm run build
+      - run: npm ci && npm run build:native
       - run: npx --yes @tauri-apps/cli@2.13.1 android init --ci
         working-directory: native/src-tauri
       - name: Build APK and app bundle
@@ -260,11 +260,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-assets
           merge-multiple: true
-      - name: Attach installers to the release
+      - name: Publish release and attach installers
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -288,9 +291,21 @@ jobs:
             exit 1
           fi
 
+          notes_file="native/releases/${GITHUB_REF_NAME}.md"
+          title="Finkas ${GITHUB_REF_NAME%-native}"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${installers[@]}" --clobber
+            if [[ -f "$notes_file" ]]; then
+              gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes_file" --draft=false --latest
+            else
+              gh release edit "$GITHUB_REF_NAME" --title "$title" --draft=false --latest
+            fi
           else
-            gh release create "$GITHUB_REF_NAME" "${installers[@]}" --draft --verify-tag \
-              --title "Finkas Native $GITHUB_REF_NAME" --generate-notes
+            if [[ -f "$notes_file" ]]; then
+              gh release create "$GITHUB_REF_NAME" "${installers[@]}" --verify-tag --latest \
+                --title "$title" --notes-file "$notes_file"
+            else
+              gh release create "$GITHUB_REF_NAME" "${installers[@]}" --verify-tag --latest \
+                --title "$title" --generate-notes
+            fi
           fi

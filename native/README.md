@@ -1,14 +1,16 @@
 # Finkas native builds
 
-The Tauri 2 shell in `src-tauri` embeds the same Vite `dist/` used by the PWA. The TypeScript bridge in `src/svelte/core/native-bridge.ts` selects IPC only when the WebView provides a callable `__TAURI_INTERNALS__.invoke`. Web clients keep fetch, IndexedDB, local sessions and the service worker. Native clients skip service worker registration and background sync.
+The Tauri 2 shell in `src-tauri` embeds the dedicated desktop frontend built by `npm run build:native` (`native/ui/`, emitting into `native/dist/`). The TypeScript bridge in `src/svelte/core/native-bridge.ts` selects IPC only when the WebView provides a callable `__TAURI_INTERNALS__.invoke`. Web clients keep the PWA build (`npm run build`), fetch, IndexedDB, local sessions and the service worker. Native clients skip service worker registration and background sync.
 
-## Native v1.1
+## Native v1.2.0 — Meja Kerja Bendahara
 
-The app opens the group picker on first launch. Desktop windows show the active group in the title. Use **Buka Folder** after saving a CSV, JSON backup or receipt. The tray menu opens a new transaction, refreshes data or toggles privacy. Desktop shortcuts use Ctrl or Cmd with N for transactions, 1/2/3 for dues, history and statistics, R for refresh and Shift+P for privacy. Only the privacy shortcut stays active inside forms and dialogs.
+The desktop workspace uses a 4-zone Hybrid Kinetic layout: collapsible left sidebar (`DesktopSidebar`), top command bar (`DesktopTopBar` with `Ctrl+K` Command Palette), main ledger canvas, docked right inspector (`DesktopInspector`), and 28px status bar (`DesktopStatusBar`).
 
-OS notifications report completed offline uploads and new remote changes without exposing balances. Enable **Privasi Otomatis saat Jendela Tidak Aktif** under **Tampilan & Bahasa** to mask balances while unfocused. Refocusing restores manual privacy.
-
-On desktop, choose a private folder under **Auto-Backup Lokal (Pengurus)**. **Backup Sekarang** saves a server snapshot on demand. When enabled, automatic backups run after successful remote syncs for signed-in administrators with an empty offline queue. The interval is 1–720 hours (default 24). Retention is 1–100 files per group (default 10). Older matching files are pruned. **These JSON files contain plaintext ledger and attachment data.** Restrict access to the folder.
+- **Views**: Status Iuran (13-column sticky matrix), Riwayat Kas, Statistik, Laporan Kas Bulanan (WIB with strict invalid-transaction export blocking), Master Data (Anggota, Kategori, Aturan Kas & Rekening, and Super Admin Grup/Whitelist), Antrean Offline (SQLite WAL inspection, retry, delete), Audit Log (Super Admin), and Pengaturan & Backup.
+- **Bulk Iuran & QuickPay**: Click any cell in the Dues Matrix to open the Member Inspector with inline QuickPay, or open **+ Catat Transaksi** (`Ctrl+N`) to batch-record iuran across multiple unpaid members (`tambahTransaksiMassal` with idempotent `operationId`).
+- **Shortcuts**: `Ctrl`/`Cmd` with `N` (new transaction), `K` (command palette), `R` (sync/refresh), `1`–`5` (Iuran, Riwayat, Statistik, Laporan Kas, Master Data), `Shift+P` (privacy mode, active even inside forms), and `Esc` (close overlay/inspector).
+- **Title, Tray & Focus Privacy**: Desktop windows show the active group in the title. Use **Buka Folder** after saving a CSV, JSON backup or receipt. The tray menu opens a new transaction, refreshes data or toggles privacy. Enable **Privasi Otomatis saat Jendela Tidak Aktif** under **Pengaturan & Backup** to mask balances while unfocused without overwriting your manual privacy setting.
+- **Backups**: On desktop, choose a private folder under **Auto-Backup Lokal (Pengurus)**. **Backup Sekarang** saves a server snapshot on demand. When enabled, automatic backups run after successful remote syncs for signed-in administrators with an empty offline queue (interval 1–720 hours, retention 1–100 files per group). **These JSON files contain plaintext ledger and attachment data.** Full Snapshot JSON v2 export/restore is also available with ≤20 MB, schema, and cross-group confirmation checks.
 
 ## Data and security
 

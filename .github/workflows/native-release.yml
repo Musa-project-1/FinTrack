@@ -201,7 +201,7 @@ jobs:
       - run: rustup default stable
       - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - run: npm ci && npm run build:native
-      - run: npx --yes @tauri-apps/cli@2.13.1 android init --ci
+      - run: npm run tauri -- android init --ci
         working-directory: native/src-tauri
       - name: Build APK and app bundle
         working-directory: native/src-tauri
@@ -211,7 +211,7 @@ jobs:
           args=(--apk --debug)
           if [[ "$SIGN_RELEASE" == true ]]; then args=(--apk --aab); fi
           echo "Building Android ${args[*]} for aarch64, armv7 and x86_64 with NDK $NDK_VERSION"
-          npx --yes @tauri-apps/cli@2.13.1 android build --ci "${args[@]}" --target aarch64 --target armv7 --target x86_64
+          npm run tauri -- android build --ci "${args[@]}" --target aarch64 --target armv7 --target x86_64
           echo "SIGN_RELEASE=$SIGN_RELEASE" >> "$GITHUB_ENV"
       - name: Sign release artifacts
         if: env.SIGN_RELEASE == 'true'

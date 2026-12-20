@@ -29,7 +29,9 @@ export const ROLES = {
 };
 
 export const GROUP_SESSION_TTL = 30 * 24 * 60 * 60; // 30 hari (member PIN session)
-export const ADMIN_SESSION_TTL = 30 * 24 * 60 * 60; // 30 hari (group admin session)
+// Group Admin sessions remain valid until explicit logout via _revoked_sessions/{jti}
+// or credential rotation via revokedAfterMs (matching SUPERADMIN_SESSION_TTL).
+export const ADMIN_SESSION_TTL = 100 * 365 * 24 * 60 * 60; // 100 tahun / efektif selamanya sampai logout atau rotasi kredensial
 export const SUPERADMIN_SESSION_TTL = 100 * 365 * 24 * 60 * 60; // 100 tahun / efektif selamanya sampai logout atau dicabut
 
 export type VerifiedSessionClaims = SessionClaims & {

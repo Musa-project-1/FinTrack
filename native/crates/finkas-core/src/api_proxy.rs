@@ -44,6 +44,11 @@ impl ApiProxy {
         Self::from_origins(env::var("FINKAS_API_BASE_URL"), COMPILE_TIME_ORIGIN)
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(raw: &str) -> Result<Self, String> {
+        Self::new(raw)
+    }
+
     fn from_origins(
         runtime: Result<String, env::VarError>,
         compile_time: Option<&str>,

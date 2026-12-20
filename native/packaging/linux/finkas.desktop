@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Finkas
+GenericName=Organization Cash & Dues Ledger
+Comment=Offline-first organization cash ledger and dues matrix (Pure Rust + Slint)
+Exec=finkas
+Icon=finkas
+Terminal=false
+Categories=Office;Finance;
+StartupNotify=true
+StartupWMClass=finkas

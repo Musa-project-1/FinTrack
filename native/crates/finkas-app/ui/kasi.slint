@@ -1,0 +1,791 @@
+import { Theme } from "tokens.slint";
+import { Icon } from "icons.slint";
+
+export struct KasiParticle {
+    active: bool,
+    kind: int,      // 0 = heart, 1 = coin, 2 = fish, 3 = star, 4 = note
+    x: float,       // offset px from mascot center
+    y: float,       // offset px from mascot center
+    opacity: float,
+    rotation: float,
+}
+
+export component KasiMascot inherits Rectangle {
+    // ── Mood & pose state driven by src/motion_engine.rs ──────────────────────
+    // mood: 0=idle, 1=curious, 2=explain, 3=petting, 4=happy, 5=coin/celebrate, 6=sleepy
+    in property <int> mood: 0;
+    in property <bool> show-glasses: false;
+    in property <bool> mouth-open: false;
+    in property <bool> blinking: false;
+    in property <bool> visible-kasi: true;
+    in property <bool> halo-open: false;
+    in property <string> speech-text: "";
+    in property <bool> speech-visible: false;
+    in property <int> affection: 0;            // 0..100
+    in property <float> pupil-x: 0.0;          // -1.5..1.5 SVG units
+    in property <float> pupil-y: 0.0;          // -1.5..1.5 SVG units
+    in property <float> body-y: 0.0;           // px bounce/float/hop offset
+    in property <float> body-rot: 0.0;         // deg (includes 360 flip & bob)
+    in property <float> body-scale-x: 1.0;     // squash/stretch
+    in property <float> body-scale-y: 1.0;     // squash/stretch
+    in property <float> head-rot: 0.0;         // deg tilt / dizzy wobble
+    in property <float> tail-rot: 0.0;         // deg sway / wag
+    in property <float> ear-left-rot: 0.0;     // deg
+    in property <float> ear-right-rot: 0.0;    // deg twitch
+    in property <float> bell-rot: 0.0;         // deg jingle
+    in property <float> paw-left-y: 0.0;       // px walk trot
+    in property <float> paw-right-y: 0.0;      // px walk trot / wave
+    in property <float> paw-right-rot: 0.0;    // deg wave
+    in property <float> zzz-phase: 0.0;        // 0..1 float cycle
+    in property <length> roam-offset-x: 0px;   // autonomous roam offset
+    in property <[KasiParticle]> particles;
+    in property <length> mascot-size: 68px;
+
+    // ── Callbacks ─────────────────────────────────────────────────────────────
+    callback booped();
+    callback toggle-halo();
+    callback action-pet();
+    callback action-coin();
+    callback action-fish();
+    callback action-flip();
+    callback action-trick();
+    callback action-hide();
+    callback hover-changed(bool);
+
+    property <float> s: root.mascot-size / 80px;
+    property <bool> is-bliss: root.mood == 3 || root.mood == 4;
+    property <bool> is-star: root.mood == 5;
+    property <bool> is-sleep: root.mood == 6;
+    property <bool> is-open-eyes: !root.is-bliss && !root.is-star && !root.is-sleep;
+    property <float> blush-alpha: (root.mood == 3 || root.mood == 4 || root.mood == 5) ? 0.78 : 0.32;
+
+    // Helper: scale SVG unit (0..80) to px
+    pure function px(v: float) -> length {
+        return v * root.s * 1px;
+    }
+
+    // Floating bubble/halo anchor sits neatly above Kasi
+    width: 340px;
+    height: root.mascot-size + 128px;
+    background: transparent;
+
+    // ── Restore Pill (when Kasi is hidden) ────────────────────────────────────
+    if !root.visible-kasi : Rectangle {
+        x: parent.width - self.width;
+        y: parent.height - self.height - 6px;
+        width: 112px;
+        height: 36px;
+        border-radius: Theme.r-pill;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.accent-border;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.card-shadow;
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            padding-left: 12px;
+            padding-right: 12px;
+
+            Icon {
+                y: (parent.height - self.height) / 2;
+                name: "sparkle";
+                size: 14px;
+                tint: Theme.hybrid-brand;
+            }
+            Text {
+                text: "Panggil Kasi";
+                font-family: Theme.font-sans;
+                font-size: 12px;
+                font-weight: 700;
+                color: Theme.text-main;
+                vertical-alignment: center;
+            }
+        }
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.action-hide(); }
+        }
+    }
+
+    // ── Speech Bubble ─────────────────────────────────────────────────────────
+    if root.visible-kasi && root.speech-visible && root.speech-text != "" : Rectangle {
+        x: max(4px, min(parent.width - self.width, parent.width - 236px + root.roam-offset-x));
+        y: root.halo-open ? 6px : 52px;
+        width: 224px;
+        height: 44px;
+        border-radius: Theme.r-2xl;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.accent-border;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.pop-shadow;
+        opacity: root.speech-visible ? 1.0 : 0.0;
+        animate opacity, y {
+            duration: Theme.reduced-motion ? 0ms : 200ms;
+            easing: cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        Text {
+            x: 12px;
+            y: 4px;
+            width: parent.width - 24px;
+            height: parent.height - 8px;
+            text: root.speech-text;
+            font-family: Theme.font-sans;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: Theme.text-main;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    // ── Kasi Halo Action Bar ──────────────────────────────────────────────────
+    if root.visible-kasi && root.halo-open : Rectangle {
+        x: max(0px, min(parent.width - self.width, parent.width - 332px + root.roam-offset-x));
+        y: parent.height - root.mascot-size - 68px;
+        width: 332px;
+        height: 60px;
+        border-radius: Theme.r-card;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 22px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.pop-shadow;
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 4px;
+
+            // Affection meter row
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 6px;
+
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: "heart";
+                    size: 11px;
+                    tint: Theme.danger;
+                    filled: root.affection >= 50;
+                }
+                Text {
+                    text: "Sayang";
+                    font-family: Theme.font-sans;
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 1;
+                    height: 5px;
+                    border-radius: 3px;
+                    background: Theme.surface-2;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * max(0.0, min(1.0, root.affection / 100.0));
+                        height: parent.height;
+                        border-radius: 3px;
+                        background: Theme.danger;
+                        animate width { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    }
+                }
+                Text {
+                    text: root.affection + "%";
+                    font-family: Theme.font-mono;
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    color: Theme.text-main;
+                    vertical-alignment: center;
+                }
+            }
+
+            // 6 Quick actions
+            HorizontalLayout {
+                spacing: 4px;
+
+                for act[i] in [
+                    { label: "Elus", icon: "heart" },
+                    { label: "Koin", icon: "coin" },
+                    { label: "Ikan", icon: "fish" },
+                    { label: "Salto", icon: "sparkle" },
+                    { label: "Trik", icon: "search" },
+                    { label: "Tutup", icon: "eye-off" },
+                ] : Rectangle {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    border-radius: Theme.r-md;
+                    background: act-ta.has-hover ? Theme.accent-tint : Theme.surface-2;
+                    border-width: 1px;
+                    border-color: act-ta.has-hover ? Theme.accent-border : Theme.border;
+                    animate background, border-color { duration: 120ms; }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            name: act.icon;
+                            size: 11px;
+                            tint: i == 0 ? Theme.danger
+                                : i == 1 ? Theme.hybrid-amber
+                                : i == 2 ? Theme.hybrid-paid
+                                : i == 3 ? Theme.hybrid-spot
+                                : Theme.text-main;
+                        }
+                        Text {
+                            text: act.label;
+                            font-family: Theme.font-sans;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            color: Theme.text-main;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    act-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (i == 0) { root.action-pet(); }
+                            else if (i == 1) { root.action-coin(); }
+                            else if (i == 2) { root.action-fish(); }
+                            else if (i == 3) { root.action-flip(); }
+                            else if (i == 4) { root.action-trick(); }
+                            else { root.action-hide(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Vector Mascot Rig (exact 80x80 anatomy from Blueprint §3.2) ───────────
+    if root.visible-kasi : mascot-slot := Rectangle {
+        x: parent.width - root.mascot-size - 8px + root.roam-offset-x;
+        y: parent.height - root.mascot-size - 2px;
+        width: root.mascot-size;
+        height: root.mascot-size;
+        background: transparent;
+
+        // Floating vector particles around Kasi
+        for p in root.particles : Rectangle {
+            visible: p.active;
+            x: (root.mascot-size - 18px) / 2 + p.x * 1px;
+            y: (root.mascot-size - 18px) / 2 + p.y * 1px;
+            width: 18px;
+            height: 18px;
+            opacity: p.opacity;
+            transform-rotation: p.rotation * 1deg;
+            background: transparent;
+
+            // 0 = Heart
+            if p.kind == 0 : Path {
+                width: 18px; height: 18px;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                commands: "M12 20.5 C12 20.5 3.5 14.8 3.5 8.8 C3.5 5.8 5.8 3.8 8.3 3.8 C10 3.8 11.3 4.8 12 6 C12.7 4.8 14 3.8 15.7 3.8 C18.2 3.8 20.5 5.8 20.5 8.8 C20.5 14.8 12 20.5 12 20.5 Z";
+                fill: Theme.danger;
+            }
+            // 1 = Coin
+            if p.kind == 1 : Rectangle {
+                width: 18px; height: 18px;
+                background: transparent;
+                Path {
+                    width: 18px; height: 18px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                    commands: "M12 2.5 A9.5 9.5 0 1 0 12 21.5 A9.5 9.5 0 1 0 12 2.5 Z";
+                    fill: Theme.hybrid-amber;
+                    stroke: Theme.accent-ink;
+                    stroke-width: 1.2px;
+                }
+                Path {
+                    width: 18px; height: 18px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                    commands: "M12 8.2 V15.8";
+                    stroke: Theme.accent-ink;
+                    stroke-width: 1.8px;
+                    stroke-line-cap: round;
+                }
+            }
+            // 2 = Fish
+            if p.kind == 2 : Rectangle {
+                width: 18px; height: 18px;
+                background: transparent;
+                Path {
+                    width: 18px; height: 18px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                    commands: "M4 12 C8 6.5 15 6.5 18 12 C15 17.5 8 17.5 4 12 Z";
+                    fill: Theme.hybrid-paid;
+                }
+                Path {
+                    width: 18px; height: 18px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                    commands: "M17 12 L22 8 V16 Z";
+                    fill: Theme.hybrid-spot;
+                }
+            }
+            // 3 = Star
+            if p.kind == 3 : Path {
+                width: 18px; height: 18px;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                commands: "M12 2 L14.4 9.6 L22 12 L14.4 14.4 L12 22 L9.6 14.4 L2 12 L9.6 9.6 Z";
+                fill: Theme.hybrid-amber;
+                stroke: Theme.accent-ink;
+                stroke-width: 0.9px;
+            }
+            // 4 = Musical Note
+            if p.kind == 4 : Path {
+                width: 18px; height: 18px;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                commands: "M9 17.5 V6 L18 4.2 V15.5 M9.6 17.5 A2.6 2.6 0 1 1 4.4 17.5 A2.6 2.6 0 1 1 9.6 17.5 Z M18.6 15.5 A2.6 2.6 0 1 1 13.4 15.5 A2.6 2.6 0 1 1 18.6 15.5 Z";
+                stroke: Theme.hybrid-spot;
+                stroke-width: 1.8px;
+                stroke-line-cap: round;
+                fill: Theme.hybrid-spot;
+            }
+        }
+
+        // 1. Ground shadow (ellipse cx=40, cy=73, rx=19, ry=4)
+        Rectangle {
+            x: root.px(21.0);
+            y: root.px(69.0);
+            width: root.px(38.0);
+            height: root.px(8.0);
+            border-radius: root.px(4.0);
+            background: Theme.kasi-ground-shadow;
+            opacity: max(0.22, min(1.0, 1.0 + root.body-y / 28.0));
+        }
+
+        // ── Body Rig ──────────────────────────────────────────────────────────
+        body-rig := Rectangle {
+            x: 0px;
+            y: root.body-y * 1px;
+            width: parent.width;
+            height: parent.height;
+            background: transparent;
+            transform-rotation: root.body-rot * 1deg;
+            transform-scale-x: root.body-scale-x;
+            transform-scale-y: root.body-scale-y;
+            transform-origin: { x: root.px(40.0), y: root.px(46.0) };
+
+            // 2a. Tail rig (pivot 55, 58)
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                background: transparent;
+                transform-rotation: root.tail-rot * 1deg;
+                transform-origin: { x: root.px(55.0), y: root.px(58.0) };
+
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M54 61 C65 60 71 49 67 38";
+                    stroke: Theme.hybrid-brand;
+                    stroke-width: root.px(7.5);
+                    stroke-line-cap: round;
+                    fill: transparent;
+                }
+                Rectangle {
+                    x: root.px(63.8); y: root.px(34.8);
+                    width: root.px(6.4); height: root.px(6.4);
+                    border-radius: root.px(3.2);
+                    background: Theme.accent-ink;
+                }
+            }
+
+            // 2b. Torso
+            Path {
+                width: parent.width; height: parent.height;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                commands: "M23 64 C23 50 28 45 40 45 C52 45 57 50 57 64 C57 69 52 71 40 71 C28 71 23 69 23 64 Z";
+                fill: Theme.hybrid-brand;
+            }
+
+            // 2c. Belly (ellipse cx=40, cy=60.5, rx=10.5, ry=8.5)
+            Rectangle {
+                x: root.px(29.5); y: root.px(52.0);
+                width: root.px(21.0); height: root.px(17.0);
+                border-radius: root.px(8.5);
+                background: Theme.accent-ink;
+            }
+
+            // 2d. Collar
+            Path {
+                width: parent.width; height: parent.height;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                commands: "M26 48 Q40 53.5 54 48";
+                stroke: Theme.hybrid-spot;
+                stroke-width: root.px(3.6);
+                stroke-line-cap: round;
+                fill: transparent;
+            }
+
+            // 2e. Bell rig (pivot 40, 51)
+            Rectangle {
+                width: parent.width; height: parent.height;
+                background: transparent;
+                transform-rotation: root.bell-rot * 1deg;
+                transform-origin: { x: root.px(40.0), y: root.px(51.0) };
+
+                Rectangle {
+                    x: root.px(35.4); y: root.px(49.4);
+                    width: root.px(9.2); height: root.px(9.2);
+                    border-radius: root.px(4.6);
+                    background: Theme.hybrid-amber;
+                    border-width: root.px(1.1);
+                    border-color: Theme.accent-ink;
+                }
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M37.6 54.2 H42.4";
+                    stroke: Theme.kasi-pupil;
+                    stroke-width: root.px(1.3);
+                    stroke-line-cap: round;
+                }
+                Rectangle {
+                    x: root.px(39.0); y: root.px(55.0);
+                    width: root.px(2.0); height: root.px(2.0);
+                    border-radius: root.px(1.0);
+                    background: Theme.kasi-pupil;
+                }
+            }
+
+            // 2f. Paw left (cx=30, cy=67.5, rx=5.2, ry=3.8)
+            Rectangle {
+                y: root.paw-left-y * 1px;
+                width: parent.width; height: parent.height;
+                background: transparent;
+                Rectangle {
+                    x: root.px(24.8); y: root.px(63.7);
+                    width: root.px(10.4); height: root.px(7.6);
+                    border-radius: root.px(3.8);
+                    background: Theme.accent-ink;
+                }
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M28.5 67.5 v2 M31.5 67.5 v2";
+                    stroke: Theme.hybrid-brand.with-alpha(0.72);
+                    stroke-width: root.px(1.1);
+                    stroke-line-cap: round;
+                }
+            }
+
+            // 2g. Paw right (cx=50, cy=67.5, rx=5.2, ry=3.8) + wave support
+            Rectangle {
+                y: root.paw-right-y * 1px;
+                width: parent.width; height: parent.height;
+                background: transparent;
+                transform-rotation: root.paw-right-rot * 1deg;
+                transform-origin: { x: root.px(50.0), y: root.px(66.0) };
+                Rectangle {
+                    x: root.px(44.8); y: root.px(63.7);
+                    width: root.px(10.4); height: root.px(7.6);
+                    border-radius: root.px(3.8);
+                    background: Theme.accent-ink;
+                }
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M48.5 67.5 v2 M51.5 67.5 v2";
+                    stroke: Theme.hybrid-brand.with-alpha(0.72);
+                    stroke-width: root.px(1.1);
+                    stroke-line-cap: round;
+                }
+            }
+
+            // ── Head Rig (pivot 40, 42) ───────────────────────────────────────
+            head-rig := Rectangle {
+                width: parent.width; height: parent.height;
+                background: transparent;
+                transform-rotation: root.head-rot * 1deg;
+                transform-origin: { x: root.px(40.0), y: root.px(42.0) };
+
+                // Ear left (pivot 25, 22)
+                Rectangle {
+                    width: parent.width; height: parent.height;
+                    background: transparent;
+                    transform-rotation: root.ear-left-rot * 1deg;
+                    transform-origin: { x: root.px(25.0), y: root.px(22.0) };
+                    Path {
+                        width: parent.width; height: parent.height;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                        commands: "M20 27 L17 11 C16.6 8.5 19.2 7.5 21.2 9.2 L32 18 Z";
+                        fill: Theme.hybrid-brand;
+                    }
+                    Path {
+                        width: parent.width; height: parent.height;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                        commands: "M21 24 L19.4 13.5 L28.5 19.5 Z";
+                        fill: Theme.kasi-ear-inner;
+                    }
+                }
+
+                // Ear right (pivot 55, 22)
+                Rectangle {
+                    width: parent.width; height: parent.height;
+                    background: transparent;
+                    transform-rotation: root.ear-right-rot * 1deg;
+                    transform-origin: { x: root.px(55.0), y: root.px(22.0) };
+                    Path {
+                        width: parent.width; height: parent.height;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                        commands: "M60 27 L63 11 C63.4 8.5 60.8 7.5 58.8 9.2 L48 18 Z";
+                        fill: Theme.hybrid-brand;
+                    }
+                    Path {
+                        width: parent.width; height: parent.height;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                        commands: "M59 24 L60.6 13.5 L51.5 19.5 Z";
+                        fill: Theme.kasi-ear-inner;
+                    }
+                }
+
+                // Head (ellipse cx=40, cy=31, rx=22, ry=18.5)
+                Rectangle {
+                    x: root.px(18.0); y: root.px(12.5);
+                    width: root.px(44.0); height: root.px(37.0);
+                    border-radius: root.px(18.5);
+                    background: Theme.hybrid-brand;
+                }
+
+                // Tabby mark
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M40 14.5 v4.5 M35.5 15.8 l1.2 3.5 M44.5 15.8 l-1.2 3.5";
+                    stroke: Theme.accent-ink.with-alpha(0.48);
+                    stroke-width: root.px(1.6);
+                    stroke-line-cap: round;
+                }
+
+                // Muzzle (ellipse cx=40, cy=38.2, rx=10.2, ry=6)
+                Rectangle {
+                    x: root.px(29.8); y: root.px(32.2);
+                    width: root.px(20.4); height: root.px(12.0);
+                    border-radius: root.px(6.0);
+                    background: Theme.accent-ink;
+                }
+
+                // Blush cheeks
+                Rectangle {
+                    x: root.px(21.1); y: root.px(33.0);
+                    width: root.px(6.8); height: root.px(4.0);
+                    border-radius: root.px(2.0);
+                    background: Theme.danger.with-alpha(root.blush-alpha);
+                }
+                Rectangle {
+                    x: root.px(52.1); y: root.px(33.0);
+                    width: root.px(6.8); height: root.px(4.0);
+                    border-radius: root.px(2.0);
+                    background: Theme.danger.with-alpha(root.blush-alpha);
+                }
+
+                // Eyes — Open (with blinking & pupil tracking ±1.5 SVG units)
+                if root.is-open-eyes : Rectangle {
+                    width: parent.width; height: parent.height;
+                    background: transparent;
+                    transform-scale-y: root.blinking ? 0.14 : 1.0;
+                    transform-origin: { x: root.px(40.0), y: root.px(29.5) };
+
+                    // Left sclera + pupil + catchlights
+                    Rectangle {
+                        x: root.px(25.7); y: root.px(24.7);
+                        width: root.px(9.6); height: root.px(9.6);
+                        border-radius: root.px(4.8);
+                        background: Theme.kasi-sclera;
+                        border-width: root.px(0.9);
+                        border-color: Theme.accent-strong.with-alpha(0.35);
+                    }
+                    Rectangle {
+                        x: root.px(27.8 + root.pupil-x); y: root.px(26.8 + root.pupil-y);
+                        width: root.px(5.4); height: root.px(5.4);
+                        border-radius: root.px(2.7);
+                        background: Theme.kasi-pupil;
+                    }
+                    Rectangle {
+                        x: root.px(28.2 + root.pupil-x * 0.6); y: root.px(27.0 + root.pupil-y * 0.6);
+                        width: root.px(2.2); height: root.px(2.2);
+                        border-radius: root.px(1.1);
+                        background: Theme.kasi-sclera;
+                    }
+                    Rectangle {
+                        x: root.px(31.2 + root.pupil-x * 0.4); y: root.px(30.2 + root.pupil-y * 0.4);
+                        width: root.px(1.2); height: root.px(1.2);
+                        border-radius: root.px(0.6);
+                        background: Theme.kasi-sclera;
+                    }
+
+                    // Right sclera + pupil + catchlights
+                    Rectangle {
+                        x: root.px(44.7); y: root.px(24.7);
+                        width: root.px(9.6); height: root.px(9.6);
+                        border-radius: root.px(4.8);
+                        background: Theme.kasi-sclera;
+                        border-width: root.px(0.9);
+                        border-color: Theme.accent-strong.with-alpha(0.35);
+                    }
+                    Rectangle {
+                        x: root.px(46.8 + root.pupil-x); y: root.px(26.8 + root.pupil-y);
+                        width: root.px(5.4); height: root.px(5.4);
+                        border-radius: root.px(2.7);
+                        background: Theme.kasi-pupil;
+                    }
+                    Rectangle {
+                        x: root.px(47.2 + root.pupil-x * 0.6); y: root.px(27.0 + root.pupil-y * 0.6);
+                        width: root.px(2.2); height: root.px(2.2);
+                        border-radius: root.px(1.1);
+                        background: Theme.kasi-sclera;
+                    }
+                    Rectangle {
+                        x: root.px(50.2 + root.pupil-x * 0.4); y: root.px(30.2 + root.pupil-y * 0.4);
+                        width: root.px(1.2); height: root.px(1.2);
+                        border-radius: root.px(0.6);
+                        background: Theme.kasi-sclera;
+                    }
+                }
+
+                // Eyes — Bliss (happy / petting)
+                if root.is-bliss : Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M26 30.8 Q30.5 26 35 30.8 M45 30.8 Q49.5 26 54 30.8";
+                    stroke: Theme.accent-ink;
+                    stroke-width: root.px(2.3);
+                    stroke-line-cap: round;
+                    fill: transparent;
+                }
+
+                // Eyes — Star (coin / celebrate)
+                if root.is-star : Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M30.5 24 L32 28 L36 29.5 L32 31 L30.5 35 L29 31 L25 29.5 L29 28 Z M49.5 24 L51 28 L55 29.5 L51 31 L49.5 35 L48 31 L44 29.5 L48 28 Z";
+                    fill: Theme.hybrid-amber;
+                    stroke: Theme.accent-ink;
+                    stroke-width: root.px(1.0);
+                    stroke-line-join: round;
+                }
+
+                // Eyes — Sleep
+                if root.is-sleep : Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M26 29.5 Q30.5 33.8 35 29.5 M45 29.5 Q49.5 33.8 54 29.5";
+                    stroke: Theme.accent-ink;
+                    stroke-width: root.px(2.1);
+                    stroke-line-cap: round;
+                    fill: transparent;
+                }
+
+                // Audit Glasses (explain mode / Detective trick)
+                if root.show-glasses || root.mood == 2 : Rectangle {
+                    width: parent.width; height: parent.height;
+                    background: transparent;
+                    Rectangle {
+                        x: root.px(24.1); y: root.px(23.1);
+                        width: root.px(12.8); height: root.px(12.8);
+                        border-radius: root.px(6.4);
+                        border-width: root.px(1.7);
+                        border-color: Theme.accent-ink;
+                        background: transparent;
+                    }
+                    Rectangle {
+                        x: root.px(43.1); y: root.px(23.1);
+                        width: root.px(12.8); height: root.px(12.8);
+                        border-radius: root.px(6.4);
+                        border-width: root.px(1.7);
+                        border-color: Theme.accent-ink;
+                        background: transparent;
+                    }
+                    Path {
+                        width: parent.width; height: parent.height;
+                        viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                        commands: "M36.9 29.5 H43.1";
+                        stroke: Theme.accent-ink;
+                        stroke-width: root.px(1.7);
+                        stroke-line-cap: round;
+                    }
+                }
+
+                // Nose
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M38.2 35.2 H41.8 L40 37.5 Z";
+                    fill: Theme.danger;
+                }
+
+                // Mouth W (idle)
+                if !root.mouth-open && !root.is-star : Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M35.5 39.2 Q37.8 41.8 40 39 Q42.2 41.8 44.5 39.2";
+                    stroke: Theme.hybrid-brand;
+                    stroke-width: root.px(1.7);
+                    stroke-line-cap: round;
+                    fill: transparent;
+                }
+
+                // Mouth Open (boop / chomp / celebrate)
+                if root.mouth-open || root.is-star : Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M37 38.6 Q40 44.2 43 38.6 Z";
+                    fill: Theme.danger;
+                    stroke: Theme.hybrid-brand;
+                    stroke-width: root.px(1.3);
+                    stroke-line-join: round;
+                }
+
+                // Whiskers
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M21 33.5 L12 31.5 M20.5 36.8 L11.5 37.2 M59 33.5 L68 31.5 M59.5 36.8 L68.5 37.2";
+                    stroke: Theme.accent-strong.with-alpha(0.65);
+                    stroke-width: root.px(1.3);
+                    stroke-line-cap: round;
+                }
+
+                // Floating Zzz (sleepy mode)
+                if root.is-sleep : Path {
+                    y: root.zzz-phase * -8px;
+                    opacity: 1.0 - root.zzz-phase * 0.65;
+                    width: parent.width; height: parent.height;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 80; viewbox-height: 80;
+                    commands: "M56 12 H62 L56 18 H62 M64 6 H69 L64 11 H69";
+                    stroke: Theme.hybrid-spot;
+                    stroke-width: root.px(1.8);
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    fill: transparent;
+                }
+            }
+        }
+
+        // Interaction TouchArea (click = boop + toggle halo, right-click = halo)
+        kasi-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.booped();
+                root.toggle-halo();
+            }
+            changed has-hover => {
+                root.hover-changed(self.has-hover);
+            }
+        }
+    }
+}

@@ -1,0 +1,1132 @@
+import { CheckBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "../tokens.slint";
+import { Icon } from "../icons.slint";
+import { KineticCard, PillTabItem, SlidingPillBar } from "../motion.slint";
+import {
+    GroupAdminItem,
+    MasterCategoryItem,
+    MasterMemberItem,
+    SkippedMonthItem,
+    SuperAdminItem,
+} from "types.slint";
+
+component ActionChip inherits Rectangle {
+    in property <string> label: "";
+    in property <string> icon: "";
+    in property <color> fg: Theme.text-main;
+    in property <color> bg: Theme.surface-2;
+    in property <color> stroke: Theme.border;
+    in property <bool> enabled-btn: true;
+    callback clicked();
+
+    height: 30px;
+    border-radius: Theme.r-md;
+    background: enabled-btn ? (ta.has-hover ? bg.darker(0.04) : bg) : Theme.surface-2;
+    border-width: 1px;
+    border-color: enabled-btn ? stroke : Theme.border;
+    opacity: enabled-btn ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 5px;
+        alignment: center;
+        if root.icon != "" : Icon {
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: 13px;
+            tint: root.fg;
+        }
+        if root.label != "" : Text {
+            text: root.label;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: root.fg;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled-btn;
+        mouse-cursor: root.enabled-btn ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MasterView inherits VerticalLayout {
+    in property <bool> cascade-entered: true;
+    in property <bool> is-admin: false;
+    in property <bool> is-super-admin: false;
+    in property <string> active-group-id: "";
+    in property <string> active-group-name: "";
+
+    in-out property <int> active-tab: 0; // 0=Anggota, 1=Kategori, 2=Aturan Kas & Rekening, 3=Grup & Super Admin
+
+    // Members
+    in-out property <string> member-search: "";
+    in property <[MasterMemberItem]> members: [];
+    in-out property <string> new-member-name: "";
+    in-out property <string> new-member-wa: "";
+    in-out property <string> editing-member-id: "";
+    in-out property <string> edit-member-name: "";
+    in-out property <string> edit-member-wa: "";
+
+    // Categories
+    in property <[MasterCategoryItem]> categories: [];
+    in-out property <string> new-cat-name: "";
+    in-out property <bool> new-cat-is-income: true;
+
+    // Kas rules & payment account
+    in-out property <string> kas-start-input: "";
+    in-out property <string> skipped-month-input: "";
+    in property <[SkippedMonthItem]> skipped-months: [];
+    in-out property <string> pay-bank: "";
+    in-out property <string> pay-number: "";
+    in-out property <string> pay-holder: "";
+    in-out property <string> pay-whatsapp: "";
+
+    // Super Admin: Groups & Whitelist
+    in property <[GroupAdminItem]> group-admin-rows: [];
+    in-out property <string> new-group-name: "";
+    in-out property <string> new-group-pin: "";
+    in-out property <string> new-group-email: "";
+    in-out property <string> new-group-password: "";
+    in-out property <bool> new-group-skip-admin: true;
+
+    in-out property <string> selected-group-admin-id: "";
+    in-out property <string> selected-group-action: ""; // "rename" | "pin" | "cred"
+    in-out property <string> group-edit-name: "";
+    in-out property <string> group-edit-pin: "";
+    in-out property <string> group-edit-email: "";
+    in-out property <string> group-edit-password: "";
+
+    in property <[SuperAdminItem]> super-admins: [];
+    in-out property <string> new-super-admin-email: "";
+
+    // Callbacks
+    callback open-login();
+    callback tab-changed(int);
+
+    // Members callbacks
+    callback member-search-changed(string);
+    callback add-member(string, string);
+    callback toggle-member-status(string, string);
+    callback save-member-edit(string, string, string);
+    callback open-member-wa(string);
+    callback open-member-book(string);
+    callback request-delete-member(string, string);
+
+    // Categories callbacks
+    callback add-category(string, bool);
+    callback request-delete-category(string, string);
+
+    // Kas rules callbacks
+    callback save-kas-start(string);
+    callback add-skipped-month(string);
+    callback remove-skipped-month(string);
+    callback save-payment-account(string, string, string, string);
+
+    // Group & Super Admin callbacks
+    callback refresh-super-admin-data();
+    callback create-group(string, string, string, string, bool);
+    callback rename-group(string, string);
+    callback set-group-pin(string, string);
+    callback set-group-credentials(string, string, string);
+    callback request-delete-group(string, string);
+    callback add-super-admin(string);
+    callback request-revoke-super-admin(string);
+
+    spacing: 14px;
+
+    // ── Non-Admin Lock Gate ───────────────────────────────────────────────────
+    if !root.is-admin : KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 0;
+        VerticalLayout {
+            padding: 32px;
+            spacing: 14px;
+            alignment: center;
+            Rectangle {
+                width: 52px;
+                height: 52px;
+                border-radius: 14px;
+                background: Theme.accent-tint;
+                border-width: 1px;
+                border-color: Theme.accent-border;
+                x: (parent.width - self.width) / 2;
+                Icon {
+                    x: 14px;
+                    y: 14px;
+                    name: "lock";
+                    size: 24px;
+                    tint: Theme.accent;
+                }
+            }
+            Text {
+                text: "Area Khusus Pengurus";
+                font-size: 17px;
+                font-weight: 800;
+                color: Theme.text-main;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Kelola daftar anggota, kategori transaksi, aturan kas mulai, bulan libur, serta rekening pembayaran setelah masuk sebagai Pengurus.";
+                font-size: 12.5px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 38px;
+                    width: 180px;
+                    border-radius: Theme.r-lg;
+                    background: login-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 7px;
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            name: "shield";
+                            size: 16px;
+                            tint: Theme.accent-ink;
+                        }
+                        Text {
+                            text: "Masuk Pengurus";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.accent-ink;
+                            vertical-alignment: center;
+                        }
+                    }
+                    login-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-login(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Admin Master Data Workspace ───────────────────────────────────────────
+    if root.is-admin : VerticalLayout {
+        spacing: 14px;
+
+        // Header + Tabs
+        KineticCard {
+            entered: root.cascade-entered;
+            stagger-index: 0;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Data Master — " + root.active-group-name;
+                            font-size: 17px;
+                            font-weight: 800;
+                            color: Theme.text-main;
+                        }
+                        Text {
+                            text: "Perubahan dikirim ke server dan otomatis masuk antrean offline jika jaringan terputus.";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                        }
+                    }
+                    if root.is-super-admin && root.active-tab == 3 : ActionChip {
+                        label: "Muat Ulang";
+                        icon: "sync";
+                        clicked => { root.refresh-super-admin-data(); }
+                    }
+                }
+
+                SlidingPillBar {
+                    active-index <=> root.active-tab;
+                    item-min-width: 118px;
+                    items: root.is-super-admin ? [
+                        { label: "Anggota", icon: "users" },
+                        { label: "Kategori", icon: "table" },
+                        { label: "Aturan Kas & Rekening", icon: "settings" },
+                        { label: "Grup & Super Admin", icon: "crown" },
+                    ] : [
+                        { label: "Anggota", icon: "users" },
+                        { label: "Kategori", icon: "table" },
+                        { label: "Aturan Kas & Rekening", icon: "settings" },
+                    ];
+                    selected(idx) => { root.tab-changed(idx); }
+                }
+            }
+        }
+
+        // ── TAB 0: ANGGOTA ────────────────────────────────────────────────────
+        if root.active-tab == 0 : VerticalLayout {
+            spacing: 12px;
+
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Tambah Anggota Baru";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 2;
+                            height: 36px;
+                            placeholder-text: "Nama lengkap anggota";
+                            text <=> root.new-member-name;
+                        }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "No. WA (contoh: 0812...)";
+                            text <=> root.new-member-wa;
+                        }
+                        Rectangle {
+                            height: 36px;
+                            width: 148px;
+                            border-radius: Theme.r-lg;
+                            background: addm-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                Icon { y: 10px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
+                                Text { text: "Tambah Anggota"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
+                            }
+                            addm-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.add-member(root.new-member-name, root.new-member-wa);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 2;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Daftar Anggota (" + root.members.length + ")";
+                            font-size: 13.5px;
+                            font-weight: 800;
+                            color: Theme.text-main;
+                            vertical-alignment: center;
+                        }
+                        LineEdit {
+                            width: 240px;
+                            height: 34px;
+                            placeholder-text: "Cari nama atau WA...";
+                            text <=> root.member-search;
+                            edited(t) => { root.member-search-changed(t); }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    if root.members.length == 0 : Text {
+                        text: "Belum ada anggota yang cocok dengan pencarian.";
+                        font-size: 12.5px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                    }
+
+                    for mem in root.members : Rectangle {
+                        border-radius: Theme.r-lg;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: root.editing-member-id == mem.id ? Theme.accent-border : Theme.border;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            if root.editing-member-id != mem.id : HorizontalLayout {
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: mem.nama;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-main;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            height: 20px;
+                                            border-radius: Theme.r-pill;
+                                            background: mem.is-active ? Theme.income-bg : Theme.surface-3;
+                                            border-width: 1px;
+                                            border-color: mem.is-active ? Theme.income-border : Theme.border;
+                                            HorizontalLayout {
+                                                padding-left: 7px; padding-right: 7px;
+                                                Text {
+                                                    text: mem.status-aktif;
+                                                    font-size: 10.5px;
+                                                    font-weight: 700;
+                                                    color: mem.is-active ? Theme.income-strong : Theme.text-muted;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: mem.wa-display + " · " + mem.trx-count + " transaksi · " + mem.id;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        color: Theme.text-faint;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+                                    if mem.nomor-wa != "" : ActionChip {
+                                        label: "WA";
+                                        icon: "whatsapp";
+                                        fg: Theme.income-strong;
+                                        bg: Theme.income-bg;
+                                        stroke: Theme.income-border;
+                                        clicked => { root.open-member-wa(mem.nomor-wa); }
+                                    }
+                                    ActionChip {
+                                        label: "Buku";
+                                        icon: "report";
+                                        clicked => { root.open-member-book(mem.id); }
+                                    }
+                                    ActionChip {
+                                        label: mem.is-active ? "Nonaktifkan" : "Aktifkan";
+                                        clicked => { root.toggle-member-status(mem.id, mem.status-aktif); }
+                                    }
+                                    ActionChip {
+                                        label: "Edit";
+                                        icon: "edit";
+                                        clicked => {
+                                            root.editing-member-id = mem.id;
+                                            root.edit-member-name = mem.nama;
+                                            root.edit-member-wa = mem.nomor-wa;
+                                        }
+                                    }
+                                    ActionChip {
+                                        label: "Hapus";
+                                        icon: "trash";
+                                        fg: Theme.danger;
+                                        bg: Theme.danger-bg;
+                                        stroke: Theme.danger-border;
+                                        clicked => { root.request-delete-member(mem.id, mem.nama); }
+                                    }
+                                }
+                            }
+
+                            if root.editing-member-id == mem.id : HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit {
+                                    horizontal-stretch: 2;
+                                    height: 34px;
+                                    placeholder-text: "Nama anggota";
+                                    text <=> root.edit-member-name;
+                                }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    placeholder-text: "Nomor WA";
+                                    text <=> root.edit-member-wa;
+                                }
+                                ActionChip {
+                                    label: "Simpan";
+                                    icon: "check";
+                                    fg: Theme.accent-ink;
+                                    bg: Theme.accent;
+                                    stroke: Theme.accent;
+                                    clicked => {
+                                        root.save-member-edit(mem.id, root.edit-member-name, root.edit-member-wa);
+                                        root.editing-member-id = "";
+                                    }
+                                }
+                                ActionChip {
+                                    label: "Batal";
+                                    clicked => { root.editing-member-id = ""; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── TAB 1: KATEGORI ───────────────────────────────────────────────────
+        if root.active-tab == 1 : VerticalLayout {
+            spacing: 12px;
+
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Tambah Kategori Baru";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "Nama kategori (mis. Iuran Bulanan, Konsumsi)";
+                            text <=> root.new-cat-name;
+                        }
+                        ActionChip {
+                            label: "Masuk";
+                            fg: root.new-cat-is-income ? Theme.income-strong : Theme.text-muted;
+                            bg: root.new-cat-is-income ? Theme.income-bg : Theme.surface-2;
+                            stroke: root.new-cat-is-income ? Theme.income-border : Theme.border;
+                            clicked => { root.new-cat-is-income = true; }
+                        }
+                        ActionChip {
+                            label: "Keluar";
+                            fg: !root.new-cat-is-income ? Theme.text-main : Theme.text-muted;
+                            bg: !root.new-cat-is-income ? Theme.surface-3 : Theme.surface-2;
+                            stroke: !root.new-cat-is-income ? Theme.border-strong : Theme.border;
+                            clicked => { root.new-cat-is-income = false; }
+                        }
+                        Rectangle {
+                            height: 36px;
+                            width: 148px;
+                            border-radius: Theme.r-lg;
+                            background: addc-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                Icon { y: 10px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
+                                Text { text: "Tambah Kategori"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
+                            }
+                            addc-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.add-category(root.new-cat-name, root.new-cat-is-income);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 2;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    Text {
+                        text: "Daftar Kategori (" + root.categories.length + ")";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    if root.categories.length == 0 : Text {
+                        text: "Belum ada kategori tercatat.";
+                        font-size: 12.5px;
+                        color: Theme.text-muted;
+                    }
+
+                    for cat in root.categories : Rectangle {
+                        border-radius: Theme.r-lg;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding: 11px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: cat.nama;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: Theme.text-main;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        height: 20px;
+                                        border-radius: Theme.r-pill;
+                                        background: cat.is-income ? Theme.income-bg : Theme.surface-3;
+                                        border-width: 1px;
+                                        border-color: cat.is-income ? Theme.income-border : Theme.border;
+                                        HorizontalLayout {
+                                            padding-left: 7px; padding-right: 7px;
+                                            Text {
+                                                text: cat.tipe;
+                                                font-size: 10.5px;
+                                                font-weight: 700;
+                                                color: cat.is-income ? Theme.income-strong : Theme.text-main;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: cat.trx-count + " transaksi · " + cat.id;
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    color: Theme.text-faint;
+                                }
+                            }
+                            ActionChip {
+                                label: "Hapus";
+                                icon: "trash";
+                                fg: Theme.danger;
+                                bg: Theme.danger-bg;
+                                stroke: Theme.danger-border;
+                                clicked => { root.request-delete-category(cat.id, cat.nama); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── TAB 2: ATURAN KAS & REKENING ──────────────────────────────────────
+        if root.active-tab == 2 : VerticalLayout {
+            spacing: 12px;
+
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Awal Periode Kas (kasStart)";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    Text {
+                        text: "Menentukan bulan awal kewajiban iuran anggota. Format: MM-YYYY (contoh: 11-2025).";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            width: 180px;
+                            height: 36px;
+                            placeholder-text: "MM-YYYY";
+                            text <=> root.kas-start-input;
+                        }
+                        ActionChip {
+                            label: "Simpan Mulai Kas";
+                            icon: "check";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            stroke: Theme.accent;
+                            clicked => { root.save-kas-start(root.kas-start-input); }
+                        }
+                    }
+                }
+            }
+
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 2;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Bulan Libur Iuran (Skipped Months)";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            width: 180px;
+                            height: 36px;
+                            placeholder-text: "MM-YYYY";
+                            text <=> root.skipped-month-input;
+                        }
+                        ActionChip {
+                            label: "Tambah Bulan Libur";
+                            icon: "plus";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            stroke: Theme.accent;
+                            clicked => { root.add-skipped-month(root.skipped-month-input); }
+                        }
+                    }
+                    if root.skipped-months.length == 0 : Text {
+                        text: "Tidak ada bulan libur yang dikonfigurasi.";
+                        font-size: 12px;
+                        color: Theme.text-faint;
+                    }
+                    if root.skipped-months.length > 0 : HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for sm in root.skipped-months : Rectangle {
+                            height: 28px;
+                            border-radius: Theme.r-pill;
+                            background: Theme.warning-bg;
+                            border-width: 1px;
+                            border-color: Theme.warning-border;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 6px;
+                                spacing: 6px;
+                                Text {
+                                    text: sm.label;
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: Theme.warning;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    width: 16px;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.remove-skipped-month(sm.code); }
+                                    Icon {
+                                        x: 2px;
+                                        y: 7px;
+                                        name: "close";
+                                        size: 12px;
+                                        tint: Theme.warning;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 3;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Rekening Pembayaran Bendahara";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    Text {
+                        text: "Tampil pada draf pesan transfer mandiri WhatsApp anggota.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "Bank / E-Wallet (contoh: BCA, Dana)";
+                            text <=> root.pay-bank;
+                        }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "Nomor Rekening (angka saja)";
+                            text <=> root.pay-number;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "Atas Nama Pemilik Rekening";
+                            text <=> root.pay-holder;
+                        }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "WhatsApp Bendahara (0812...)";
+                            text <=> root.pay-whatsapp;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionChip {
+                            label: "Simpan Rekening";
+                            icon: "check";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            stroke: Theme.accent;
+                            clicked => {
+                                root.save-payment-account(
+                                    root.pay-bank,
+                                    root.pay-number,
+                                    root.pay-holder,
+                                    root.pay-whatsapp,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── TAB 3: GRUP & SUPER ADMIN ─────────────────────────────────────────
+        if root.active-tab == 3 && root.is-super-admin : VerticalLayout {
+            spacing: 12px;
+
+            // Create group
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Buat Grup Kas Baru";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 2;
+                            height: 36px;
+                            placeholder-text: "Nama grup baru";
+                            text <=> root.new-group-name;
+                        }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "PIN 4 digit (opsional)";
+                            text <=> root.new-group-pin;
+                        }
+                    }
+                    CheckBox {
+                        text: "Lewati pembuatan akun admin grup (hanya Super Admin)";
+                        checked <=> root.new-group-skip-admin;
+                    }
+                    if !root.new-group-skip-admin : HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "Email admin grup";
+                            text <=> root.new-group-email;
+                        }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            input-type: password;
+                            placeholder-text: "Kata sandi admin grup";
+                            text <=> root.new-group-password;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        ActionChip {
+                            label: "Buat Grup";
+                            icon: "plus";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            stroke: Theme.accent;
+                            clicked => {
+                                root.create-group(
+                                    root.new-group-name,
+                                    root.new-group-pin,
+                                    root.new-group-email,
+                                    root.new-group-password,
+                                    root.new-group-skip-admin,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Group list
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 2;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    Text {
+                        text: "Kelola Grup (" + root.group-admin-rows.length + ")";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+
+                    for grp in root.group-admin-rows : Rectangle {
+                        border-radius: Theme.r-lg;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: grp.is-active ? Theme.accent-border : Theme.border;
+                        VerticalLayout {
+                            padding: 11px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: grp.nama;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-main;
+                                        }
+                                        if grp.is-default : Rectangle {
+                                            height: 19px;
+                                            border-radius: Theme.r-pill;
+                                            background: Theme.accent-tint;
+                                            border-width: 1px;
+                                            border-color: Theme.accent-border;
+                                            HorizontalLayout {
+                                                padding-left: 7px; padding-right: 7px;
+                                                Text { text: "Utama"; font-size: 10px; font-weight: 700; color: Theme.nav-brand-ink; vertical-alignment: center; }
+                                            }
+                                        }
+                                        if grp.is-active : Rectangle {
+                                            height: 19px;
+                                            border-radius: Theme.r-pill;
+                                            background: Theme.income-bg;
+                                            border-width: 1px;
+                                            border-color: Theme.income-border;
+                                            HorizontalLayout {
+                                                padding-left: 7px; padding-right: 7px;
+                                                Text { text: "Aktif"; font-size: 10px; font-weight: 700; color: Theme.income-strong; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: "ID: " + grp.id + (grp.dibuat != "" ? (" · " + grp.dibuat) : "");
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        color: Theme.text-faint;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    ActionChip {
+                                        label: "Ganti Nama";
+                                        clicked => {
+                                            root.selected-group-admin-id = grp.id;
+                                            root.selected-group-action = "rename";
+                                            root.group-edit-name = grp.nama;
+                                        }
+                                    }
+                                    ActionChip {
+                                        label: "Atur PIN";
+                                        icon: "lock";
+                                        clicked => {
+                                            root.selected-group-admin-id = grp.id;
+                                            root.selected-group-action = "pin";
+                                            root.group-edit-pin = "";
+                                        }
+                                    }
+                                    ActionChip {
+                                        label: "Kredensial";
+                                        icon: "shield";
+                                        clicked => {
+                                            root.selected-group-admin-id = grp.id;
+                                            root.selected-group-action = "cred";
+                                            root.group-edit-email = "";
+                                            root.group-edit-password = "";
+                                        }
+                                    }
+                                    ActionChip {
+                                        label: "Hapus";
+                                        icon: "trash";
+                                        enabled-btn: !grp.is-default;
+                                        fg: Theme.danger;
+                                        bg: Theme.danger-bg;
+                                        stroke: Theme.danger-border;
+                                        clicked => { root.request-delete-group(grp.id, grp.nama); }
+                                    }
+                                }
+                            }
+
+                            if root.selected-group-admin-id == grp.id && root.selected-group-action == "rename" : HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    placeholder-text: "Nama grup baru";
+                                    text <=> root.group-edit-name;
+                                }
+                                ActionChip {
+                                    label: "Simpan";
+                                    fg: Theme.accent-ink;
+                                    bg: Theme.accent;
+                                    stroke: Theme.accent;
+                                    clicked => {
+                                        root.rename-group(grp.id, root.group-edit-name);
+                                        root.selected-group-admin-id = "";
+                                    }
+                                }
+                                ActionChip { label: "Batal"; clicked => { root.selected-group-admin-id = ""; } }
+                            }
+
+                            if root.selected-group-admin-id == grp.id && root.selected-group-action == "pin" : HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    placeholder-text: "PIN baru (kosongkan untuk hapus PIN)";
+                                    text <=> root.group-edit-pin;
+                                }
+                                ActionChip {
+                                    label: "Simpan PIN";
+                                    fg: Theme.accent-ink;
+                                    bg: Theme.accent;
+                                    stroke: Theme.accent;
+                                    clicked => {
+                                        root.set-group-pin(grp.id, root.group-edit-pin);
+                                        root.selected-group-admin-id = "";
+                                    }
+                                }
+                                ActionChip { label: "Batal"; clicked => { root.selected-group-admin-id = ""; } }
+                            }
+
+                            if root.selected-group-admin-id == grp.id && root.selected-group-action == "cred" : HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    placeholder-text: "Email admin grup baru";
+                                    text <=> root.group-edit-email;
+                                }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    input-type: password;
+                                    placeholder-text: "Kata sandi baru";
+                                    text <=> root.group-edit-password;
+                                }
+                                ActionChip {
+                                    label: "Simpan";
+                                    fg: Theme.accent-ink;
+                                    bg: Theme.accent;
+                                    stroke: Theme.accent;
+                                    clicked => {
+                                        root.set-group-credentials(grp.id, root.group-edit-email, root.group-edit-password);
+                                        root.selected-group-admin-id = "";
+                                    }
+                                }
+                                ActionChip { label: "Batal"; clicked => { root.selected-group-admin-id = ""; } }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Super Admin whitelist
+            KineticCard {
+                entered: root.cascade-entered;
+                stagger-index: 3;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Daftar Putih Super Admin";
+                        font-size: 13.5px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 36px;
+                            placeholder-text: "Email Super Admin baru";
+                            text <=> root.new-super-admin-email;
+                        }
+                        ActionChip {
+                            label: "Tambah Super Admin";
+                            icon: "plus";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            stroke: Theme.accent;
+                            clicked => { root.add-super-admin(root.new-super-admin-email); }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    for sa in root.super-admins : Rectangle {
+                        border-radius: Theme.r-lg;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 10px;
+                            Icon { y: 4px; name: "crown"; size: 15px; tint: sa.is-primary ? Theme.warning : Theme.text-muted; }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: sa.email;
+                                font-family: Theme.font-mono;
+                                font-size: 12px;
+                                color: Theme.text-main;
+                                vertical-alignment: center;
+                            }
+                            if sa.is-primary : Rectangle {
+                                height: 22px;
+                                border-radius: Theme.r-pill;
+                                background: Theme.warning-bg;
+                                border-width: 1px;
+                                border-color: Theme.warning-border;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px;
+                                    Text { text: "Utama"; font-size: 10.5px; font-weight: 700; color: Theme.warning; vertical-alignment: center; }
+                                }
+                            }
+                            ActionChip {
+                                label: "Cabut";
+                                icon: "trash";
+                                enabled-btn: !sa.is-primary;
+                                fg: Theme.danger;
+                                bg: Theme.danger-bg;
+                                stroke: Theme.danger-border;
+                                clicked => { root.request-revoke-super-admin(sa.email); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

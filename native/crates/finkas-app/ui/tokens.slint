@@ -1,0 +1,202 @@
+import "../assets/fonts/PlusJakartaSans.ttf";
+import "../assets/fonts/JetBrainsMono.ttf";
+
+export global Theme {
+    // ── Reactive inputs ───────────────────────────────────────────────────────
+    // 0 = cobalt (default), 1 = terracotta, 2 = charcoal, 3 = indigo
+    in-out property <int> palette-index: 0;
+    in-out property <bool> dark-mode: false;
+    in-out property <bool> privacy-mode: false;
+    in-out property <bool> reduced-motion: false;
+    in-out property <bool> ambient-enabled: true;
+    in-out property <bool> admin-mode: false;
+    // 60 FPS monotonic clock in seconds, driven by src/motion_engine.rs
+    in-out property <float> anim-tick: 0.0;
+
+    // ── Typography families ───────────────────────────────────────────────────
+    out property <string> font-sans: "Plus Jakarta Sans";
+    out property <string> font-mono: "JetBrains Mono";
+
+    // ── Typography scale ──────────────────────────────────────────────────────
+    out property <length> text-hero: 32px;
+    out property <length> text-title: 22px;
+    out property <length> text-heading: 18px;
+    out property <length> text-body: 14px;
+    out property <length> text-body-md: 13px;
+    out property <length> text-caption: 12px;
+    out property <length> text-stamp: 11px;
+
+    // ── Radii ─────────────────────────────────────────────────────────────────
+    out property <length> r-xs: 4px;
+    out property <length> r-sm: 6px;
+    out property <length> r-md: 8px;
+    out property <length> r-lg: 10px;
+    out property <length> r-xl: 12px;
+    out property <length> r-2xl: 14px;
+    out property <length> r-toast: 16px;
+    out property <length> r-card: 20px;
+    out property <length> r-pill: 999px;
+
+    // ── Spacing (4px base) ────────────────────────────────────────────────────
+    out property <length> sp-1: 4px;
+    out property <length> sp-2: 8px;
+    out property <length> sp-3: 12px;
+    out property <length> sp-4: 16px;
+    out property <length> sp-6: 24px;
+    out property <length> sp-8: 32px;
+    out property <length> sp-12: 48px;
+    out property <length> sp-18: 72px;
+
+    // ── Transition durations (respect reduced-motion) ─────────────────────────
+    out property <duration> t-fast: reduced-motion ? 0ms : 150ms;
+    out property <duration> t-color: reduced-motion ? 0ms : 220ms;
+    out property <duration> t-tab: reduced-motion ? 0ms : 280ms;
+    out property <duration> t-base: reduced-motion ? 0ms : 320ms;
+    out property <duration> t-glider: reduced-motion ? 0ms : 420ms;
+    out property <duration> t-enter: reduced-motion ? 0ms : 440ms;
+    out property <duration> t-odo: reduced-motion ? 0ms : 680ms;
+
+    // ── Core palette colors (4 palettes × Light / Dark) ───────────────────────
+    out property <color> bg: dark-mode
+        ? (palette-index == 1 ? #100E0D : palette-index == 2 ? #0B0C10 : palette-index == 3 ? #0C0B14 : #080D16)
+        : (palette-index == 1 ? #FAF8F6 : palette-index == 2 ? #F7F7F9 : palette-index == 3 ? #F6F6FB : #F4F7FB);
+
+    out property <color> surface: dark-mode
+        ? (palette-index == 1 ? #181514 : palette-index == 2 ? #13151C : palette-index == 3 ? #141222 : #101726)
+        : (palette-index == 1 ? #FEFDFB : palette-index == 2 ? #FCFCFD : palette-index == 3 ? #FCFCFE : #FAFCFE);
+
+    out property <color> surface-translucent: dark-mode
+        ? (palette-index == 1 ? rgba(24, 21, 20, 0.92) : palette-index == 2 ? rgba(19, 21, 28, 0.92) : palette-index == 3 ? rgba(20, 18, 34, 0.92) : rgba(16, 23, 38, 0.92))
+        : (palette-index == 1 ? rgba(254, 253, 251, 0.94) : palette-index == 2 ? rgba(252, 252, 253, 0.94) : palette-index == 3 ? rgba(252, 252, 254, 0.94) : rgba(250, 252, 254, 0.94));
+
+    out property <color> surface-2: dark-mode
+        ? (palette-index == 1 ? #211D1B : palette-index == 2 ? #1B1E28 : palette-index == 3 ? #1D1A30 : #172136)
+        : (palette-index == 1 ? #F3EFEA : palette-index == 2 ? #EFEFF3 : palette-index == 3 ? #ECECFA : #EBF1F8);
+
+    out property <color> surface-3: dark-mode
+        ? (palette-index == 1 ? #2B2522 : palette-index == 2 ? #252937 : palette-index == 3 ? #282442 : #202E4A)
+        : (palette-index == 1 ? #E8E2DA : palette-index == 2 ? #E4E4EA : palette-index == 3 ? #E0E0F5 : #DCE6F2);
+
+    out property <color> border: dark-mode
+        ? (palette-index == 1 ? #2E2825 : palette-index == 2 ? #262A38 : palette-index == 3 ? #2A2644 : #22304D)
+        : (palette-index == 1 ? #E4DDD4 : palette-index == 2 ? #DFDFE6 : palette-index == 3 ? #DCDCEE : #D5E0EE);
+
+    out property <color> border-strong: dark-mode
+        ? (palette-index == 1 ? #423934 : palette-index == 2 ? #393F54 : palette-index == 3 ? #3E3863 : #334770)
+        : (palette-index == 1 ? #CBC2B6 : palette-index == 2 ? #C4C4D0 : palette-index == 3 ? #BEBFE0 : #B4C6DF);
+
+    out property <color> text-main: dark-mode
+        ? (palette-index == 1 ? #F5F1EE : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #F3F1FC : #EEF4FC)
+        : (palette-index == 1 ? #181412 : palette-index == 2 ? #14151A : palette-index == 3 ? #141229 : #0B1526);
+
+    out property <color> text-muted: dark-mode
+        ? (palette-index == 1 ? #A89E97 : palette-index == 2 ? #9BA0B5 : palette-index == 3 ? #A19CC2 : #93A6C4)
+        : (palette-index == 1 ? #635A54 : palette-index == 2 ? #5A5D6C : palette-index == 3 ? #565375 : #4B5C74);
+
+    out property <color> text-faint: dark-mode
+        ? (palette-index == 1 ? #8C817A : palette-index == 2 ? #7D839A : palette-index == 3 ? #847EA8 : #788CAE)
+        : (palette-index == 1 ? #766B64 : palette-index == 2 ? #707486 : palette-index == 3 ? #6D6A8E : #52637A);
+
+    out property <color> accent: dark-mode
+        ? (palette-index == 1 ? #F97352 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #818CF8 : #60A5FA)
+        : (palette-index == 1 ? #C84628 : palette-index == 2 ? #181A20 : palette-index == 3 ? #4338CA : #0047E0);
+
+    out property <color> accent-strong: dark-mode
+        ? (palette-index == 1 ? #FB8A6E : palette-index == 2 ? #DCE0EC : palette-index == 3 ? #A5B4FC : #93C5FD)
+        : (palette-index == 1 ? #AE3A1F : palette-index == 2 ? #2A2D37 : palette-index == 3 ? #3730A3 : #0039B8);
+
+    out property <color> accent-ink: dark-mode
+        ? (palette-index == 1 ? #1B0904 : palette-index == 2 ? #0E1016 : palette-index == 3 ? #100E24 : #051229)
+        : (palette-index == 1 ? #FEFBF9 : palette-index == 2 ? #F8F8FA : palette-index == 3 ? #F9F9FE : #F8FAFE);
+
+    out property <color> accent-tint: dark-mode
+        ? (palette-index == 1 ? rgba(249, 115, 82, 0.16) : palette-index == 2 ? rgba(242, 243, 248, 0.14) : palette-index == 3 ? rgba(129, 140, 248, 0.16) : rgba(59, 130, 246, 0.16))
+        : (palette-index == 1 ? #FDECE7 : palette-index == 2 ? #EBEBEF : palette-index == 3 ? #EAE8FF : #E6EEFF);
+
+    out property <color> accent-border: dark-mode
+        ? (palette-index == 1 ? rgba(251, 146, 120, 0.36) : palette-index == 2 ? rgba(242, 243, 248, 0.30) : palette-index == 3 ? rgba(129, 140, 248, 0.36) : rgba(96, 165, 250, 0.36))
+        : (palette-index == 1 ? #F5B7A6 : palette-index == 2 ? #C8C9D4 : palette-index == 3 ? #BCB8FF : #A8C5FF);
+
+    out property <color> income: dark-mode
+        ? (palette-index == 1 ? #60A5FA : palette-index == 2 ? #60A5FA : palette-index == 3 ? #38BDF8 : #38BDF8)
+        : (palette-index == 1 ? #1D63DC : palette-index == 2 ? #2563EB : palette-index == 3 ? #0284C7 : #0284C7);
+
+    out property <color> income-strong: dark-mode
+        ? (palette-index == 1 ? #93C5FD : palette-index == 2 ? #93C5FD : palette-index == 3 ? #7DD3FC : #7DD3FC)
+        : (palette-index == 1 ? #154EB4 : palette-index == 2 ? #1D4ED8 : palette-index == 3 ? #0369A1 : #0369A1);
+
+    out property <color> income-bg: dark-mode
+        ? (palette-index == 1 ? rgba(59, 130, 246, 0.17) : palette-index == 2 ? rgba(96, 165, 250, 0.16) : palette-index == 3 ? rgba(56, 189, 248, 0.16) : rgba(56, 189, 248, 0.16))
+        : (palette-index == 1 ? #E8F1FF : palette-index == 2 ? #E6EEFF : palette-index == 3 ? #E0F2FE : #E0F2FE);
+
+    out property <color> income-border: dark-mode
+        ? (palette-index == 1 ? rgba(96, 165, 250, 0.36) : palette-index == 2 ? rgba(96, 165, 250, 0.36) : palette-index == 3 ? rgba(56, 189, 248, 0.36) : rgba(56, 189, 248, 0.36))
+        : (palette-index == 1 ? #ACC8FA : palette-index == 2 ? #B2CCFF : palette-index == 3 ? #99D5FB : #93D5FD);
+
+    out property <color> secondary: dark-mode
+        ? (palette-index == 1 ? #22D3EE : palette-index == 2 ? #F472B6 : palette-index == 3 ? #E879F9 : #818CF8)
+        : (palette-index == 1 ? #0E7490 : palette-index == 2 ? #BE185D : palette-index == 3 ? #A21CAF : #4F46E5);
+
+    // Indigo overrides warning tokens
+    out property <color> warning: dark-mode
+        ? (palette-index == 3 ? #FDBA74 : #fbbf24)
+        : (palette-index == 3 ? #9A3412 : #b45309);
+
+    out property <color> warning-bg: dark-mode
+        ? (palette-index == 3 ? rgba(251, 146, 60, 0.16) : rgba(251, 191, 36, 0.14))
+        : (palette-index == 3 ? #FFEDD5 : rgba(180, 83, 9, 0.12));
+
+    out property <color> warning-border: dark-mode
+        ? (palette-index == 3 ? rgba(251, 146, 60, 0.36) : rgba(251, 191, 36, 0.32))
+        : (palette-index == 3 ? #FDBA74 : rgba(180, 83, 9, 0.28));
+
+    // Danger tokens (destructive actions & errors ONLY — NEVER outflow!)
+    out property <color> danger: dark-mode ? #fb7185 : #be123c;
+    out property <color> danger-strong: dark-mode ? #fda4af : #be123c;
+    out property <color> danger-bg: dark-mode ? rgba(251, 113, 133, 0.14) : rgba(225, 29, 72, 0.10);
+    out property <color> danger-border: dark-mode ? rgba(251, 113, 133, 0.32) : rgba(225, 29, 72, 0.28);
+    out property <color> danger-ink: dark-mode ? #2b0a11 : #ffffff;
+
+    // ── Hybrid Kinetic & Kasi Mascot accents ──────────────────────────────────
+    out property <color> hybrid-brand: dark-mode
+        ? (palette-index == 1 ? #F97352 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #818CF8 : #3B82F6)
+        : (palette-index == 1 ? #E05A3A : palette-index == 2 ? #181A20 : palette-index == 3 ? #4338CA : #0052FF);
+
+    out property <color> hybrid-paid: dark-mode
+        ? (palette-index == 1 ? #60A5FA : palette-index == 2 ? #60A5FA : palette-index == 3 ? #38BDF8 : #38BDF8)
+        : (palette-index == 1 ? #1D63DC : palette-index == 2 ? #2563EB : palette-index == 3 ? #0284C7 : #0284C7);
+
+    out property <color> hybrid-spot: dark-mode
+        ? (palette-index == 1 ? #22D3EE : palette-index == 2 ? #F472B6 : palette-index == 3 ? #E879F9 : #818CF8)
+        : (palette-index == 1 ? #0E7490 : palette-index == 2 ? #BE185D : palette-index == 3 ? #A21CAF : #4F46E5);
+
+    out property <color> hybrid-amber: dark-mode
+        ? (palette-index == 1 ? #F59E0B : palette-index == 2 ? #FBBF24 : palette-index == 3 ? #FB923C : #FBBF24)
+        : (palette-index == 1 ? #C27803 : palette-index == 2 ? #B45309 : palette-index == 3 ? #C2410C : #D97706);
+
+    out property <color> outflow-spark: dark-mode ? #94A3B8 : #64748B;
+
+    // ── Nav / Role-switcher brand ink ─────────────────────────────────────────
+    out property <color> nav-brand-ink: dark-mode
+        ? (palette-index == 1 ? #FCA58E : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #A5B4FC : #93C5FD)
+        : (palette-index == 1 ? #A9351B : palette-index == 2 ? #181A20 : palette-index == 3 ? #3730A3 : #0040C9);
+
+    // ── Elevation shadows ─────────────────────────────────────────────────────
+    out property <color> card-shadow: dark-mode ? rgba(0, 0, 0, 0.55) : rgba(11, 21, 38, 0.08);
+    out property <color> pop-shadow: dark-mode ? rgba(0, 0, 0, 0.65) : rgba(11, 21, 38, 0.16);
+    out property <color> backdrop: dark-mode ? rgba(3, 8, 20, 0.68) : rgba(6, 20, 42, 0.58);
+
+    // ── Kasi ear inner blush ──────────────────────────────────────────────────
+    out property <color> kasi-ear-inner: dark-mode ? rgba(225, 29, 72, 0.34) : #F9D9DF;
+    out property <color> kasi-sclera: dark-mode ? #F8FAFC : #FEFBF9;
+    out property <color> kasi-pupil: dark-mode ? bg : text-main;
+    out property <color> kasi-ground-shadow: dark-mode ? rgba(0, 0, 0, 0.32) : rgba(11, 21, 38, 0.14);
+
+    // Helper: palette name in Indonesian/English
+    pure public function palette-name(idx: int) -> string {
+        if (idx == 1) { return "Terracotta"; }
+        if (idx == 2) { return "Charcoal"; }
+        if (idx == 3) { return "Indigo"; }
+        return "Cobalt";
+    }
+}

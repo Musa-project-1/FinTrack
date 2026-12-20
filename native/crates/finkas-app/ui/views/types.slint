@@ -1,0 +1,142 @@
+export struct GroupItem {
+    id: string,
+    nama: string,
+    locked: bool,
+    active: bool,
+}
+
+export struct DuesCellItem {
+    member-id: string,
+    month-index: int,
+    year: int,
+    status-code: int,        // 0 = exempt, 1 = paid, 2 = partial, 3 = unpaid
+    label: string,
+    tooltip: string,
+    is-future-or-skipped: bool,
+}
+
+export struct DuesRowItem {
+    member-id: string,
+    member-name: string,
+    nomor-wa: string,
+    arrears-text: string,
+    arrears-raw: int,
+    paid-total-text: string,
+    expected-total-text: string,
+    unpaid-months: int,
+    partial-months: int,
+    checked: bool,
+    cells: [DuesCellItem],
+}
+
+export struct HistoryRowItem {
+    id-transaksi: string,
+    date-text: string,
+    kategori-name: string,
+    anggota-name: string,
+    keterangan: string,
+    period-text: string,
+    amount-text: string,
+    is-income: bool,
+    is-pending: bool,
+    has-attachment: bool,
+    attachment-name: string,
+}
+
+export struct StatsBarItem {
+    short-name: string,
+    label: string,
+    inflow-ratio: float,
+    outflow-ratio: float,
+    running-ratio: float,
+    inflow-text: string,
+    outflow-text: string,
+    running-text: string,
+}
+
+export struct StatsBreakdownItem {
+    label: string,
+    amount-text: string,
+    percent: int,
+    is-compliance: bool,
+}
+
+export struct CashReportRowItem {
+    no: int,
+    date-text: string,
+    time-text: string,
+    id-transaksi: string,
+    kategori-name: string,
+    anggota-name: string,
+    keterangan: string,
+    inflow-text: string,
+    outflow-text: string,
+    balance-text: string,
+}
+
+export struct PaletteResultItem {
+    id: string,
+    kind: string,
+    title: string,
+    subtitle: string,
+    icon: string,
+}
+
+export struct SimpleOption {
+    id: string,
+    label: string,
+}
+
+export struct MasterMemberItem {
+    id: string,
+    nama: string,
+    nomor-wa: string,
+    wa-display: string,
+    status-aktif: string,
+    is-active: bool,
+    tanggal-gabung: string,
+    trx-count: int,
+}
+
+export struct MasterCategoryItem {
+    id: string,
+    nama: string,
+    tipe: string,
+    is-income: bool,
+    trx-count: int,
+}
+
+export struct SkippedMonthItem {
+    code: string,
+    label: string,
+}
+
+export struct GroupAdminItem {
+    id: string,
+    nama: string,
+    dibuat: string,
+    is-default: bool,
+    is-active: bool,
+}
+
+export struct SuperAdminItem {
+    email: string,
+    is-primary: bool,
+}
+
+export struct OfflineQueueItem {
+    id: int,
+    action-label: string,
+    action-code: string,
+    summary: string,
+    queued-at: string,
+    operation-tag: string,
+}
+
+export struct AuditLogItem {
+    timestamp: string,
+    aksi: string,
+    detail: string,
+    category: int,
+    badge-label: string,
+}

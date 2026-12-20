@@ -1,71 +1,112 @@
 # Finkas native builds
 
-The Tauri 2 shell in `src-tauri` embeds the dedicated desktop frontend built by `npm run build:native` (`native/ui/`, emitting into `native/dist/`). The TypeScript bridge in `src/svelte/core/native-bridge.ts` selects IPC only when the WebView provides a callable `__TAURI_INTERNALS__.invoke`. Web clients keep the PWA build (`npm run build`), fetch, IndexedDB, local sessions and the service worker. Native clients skip service worker registration and background sync.
+Finkas v2.0.0 runs as a **100% pure Rust + Slint** application (`crates/finkas-app`) backed by the shared pure-Rust domain crate (`crates/finkas-core`). It targets **Windows**, **Linux**, and **Android** with a single process, no WebView/Chromium runtime, and instant startup (~25–50 MB RAM on desktop).
 
-## Native v1.2.0 — Meja Kerja Bendahara
+The legacy Tauri 2 shell (`src-tauri`, v1.2.0) remains in the workspace during the transition and still builds cleanly, while releases now publish `finkas-app` v2.0.0.
 
-The desktop workspace uses a 4-zone Hybrid Kinetic layout: collapsible left sidebar (`DesktopSidebar`), top command bar (`DesktopTopBar` with `Ctrl+K` Command Palette), main ledger canvas, docked right inspector (`DesktopInspector`), and 28px status bar (`DesktopStatusBar`).
+## Workspace layout
 
-- **Views**: Status Iuran (13-column sticky matrix), Riwayat Kas, Statistik, Laporan Kas Bulanan (WIB with strict invalid-transaction export blocking), Master Data (Anggota, Kategori, Aturan Kas & Rekening, and Super Admin Grup/Whitelist), Antrean Offline (SQLite WAL inspection, retry, delete), Audit Log (Super Admin), and Pengaturan & Backup.
-- **Bulk Iuran & QuickPay**: Click any cell in the Dues Matrix to open the Member Inspector with inline QuickPay, or open **+ Catat Transaksi** (`Ctrl+N`) to batch-record iuran across multiple unpaid members (`tambahTransaksiMassal` with idempotent `operationId`).
-- **Shortcuts**: `Ctrl`/`Cmd` with `N` (new transaction), `K` (command palette), `R` (sync/refresh), `1`–`5` (Iuran, Riwayat, Statistik, Laporan Kas, Master Data), `Shift+P` (privacy mode, active even inside forms), and `Esc` (close overlay/inspector).
-- **Title, Tray & Focus Privacy**: Desktop windows show the active group in the title. Use **Buka Folder** after saving a CSV, JSON backup or receipt. The tray menu opens a new transaction, refreshes data or toggles privacy. Enable **Privasi Otomatis saat Jendela Tidak Aktif** under **Pengaturan & Backup** to mask balances while unfocused without overwriting your manual privacy setting.
-- **Backups**: On desktop, choose a private folder under **Auto-Backup Lokal (Pengurus)**. **Backup Sekarang** saves a server snapshot on demand. When enabled, automatic backups run after successful remote syncs for signed-in administrators with an empty offline queue (interval 1–720 hours, retention 1–100 files per group). **These JSON files contain plaintext ledger and attachment data.** Full Snapshot JSON v2 export/restore is also available with ≤20 MB, schema, and cross-group confirmation checks.
+| Path | Purpose |
+| --- | --- |
+| `crates/finkas-core` | Shared pure-Rust domain logic: API proxy, SQLite WAL offline queue, vault, external URL validation, accounting, dues matrix, CSV/HTML exports, attachments, auto-backup, and GitHub updater. |
+| `crates/finkas-app` | Primary **Finkas v2.0.0** GUI (`finkas` desktop binary + `finkas_app` Android `cdylib`) built with Slint 1.19, motion engine, Kasi mascot, and native OS integration. |
+| `packaging/windows` | Per-user Unicode NSIS installer script (`finkas.nsi`). |
+| `packaging/linux` | Freedesktop `.desktop` file and `package-linux.sh` (`.deb`, `.rpm`, portable `.tar.gz`). |
+| `packaging/android` | Self-contained Gradle + `NativeActivity` Android project (AGP 8.7.3, `id.finkas.app`). |
+| `src-tauri` | Legacy Tauri 2 shell (v1.2.0, kept building in workspace; not used for v2.0.0 release packages). |
+| `releases/` | Release notes published with `v*-native` GitHub tags. |
+
+## Features (`finkas-app` v2.0.0)
+
+- **Responsive Desktop & Mobile Layouts:**
+  - Desktop (`>= 860px`): Collapsible left sidebar, top bar with `Ctrl+K` Command Palette, main ledger canvas, docked right inspector, system tray icon, and 28px status bar.
+  - Mobile / Android (`< 860px`): Top bar group-picker sheet, safe-area insets for status/gesture bars, bottom navigation bar with **Lainnya** sheet for Master Data, Offline Queue, Audit Log, transaction entry, and Settings.
+- **Ledger & Admin Views:** Status Iuran (13-column matrix with bulk dues entry), Riwayat Kas (with formula-safe CSV export), Statistik (12-month cashflow and compliance charts), Laporan Kas Bulanan (WIB, blocks CSV/print on invalid entries), Master Data, Antrean Offline (per-group SQLite WAL queue), Audit Log (Super Admin), and Pengaturan & Backup.
+- **Motion & Kasi Mascot:** Ambient aurora, staggered card entrances, KPI odometer rolls, liquid save button, verified save medallion, toast queue, and interactive Kasi mascot with 60 FPS rig animation.
+- **Shortcuts (Desktop):** `Ctrl+N` (new transaction), `Ctrl+K` (command palette), `Ctrl+R` (refresh/sync), `Ctrl+1`–`5` (primary views), `Ctrl+Shift+P` (privacy mode), and `Esc` (close overlay/sheet).
 
 ## Data and security
 
-- `crates/finkas-core` provides the restricted API proxy, SQLite offline queue, vault, external URL checks and accounting tests. The server still authorizes each request. Never package server credentials.
-- The WebView stays local. Rust permits only the configured API endpoints, refuses redirects and limits external HTTPS links to WhatsApp, the public Finkas origins and Finkas GitHub releases. Google Super Admin sign-in is unavailable in native builds. Use the master password.
-- Startup migrates five legacy session fields out of WebView local storage. Windows uses the OS keyring. Linux can fall back to private files. **Android and the Linux file fallback store plaintext in app-private files.** Replace the Android fallback with Keystore-backed protection before distributing to users. Ledger caches and the SQLite queue also contain sensitive data.
-- Desktop exports use a save dialog. Android replaces same-named files atomically under the app's private `exports/` directory. Print previews use temporary HTML with a restrictive CSP. Opening private files in an external viewer can fail on Android.
+- `crates/finkas-core` restricts API calls to the configured HTTPS origin, rejects redirects, and validates external links (WhatsApp, public Finkas origins, and GitHub releases).
+- **App data directory:** Both v1.x and v2.0.0 share `id.finkas.app` (`%LOCALAPPDATA%\id.finkas.app` on Windows, `${XDG_DATA_HOME:-~/.local/share}/id.finkas.app` on Linux, and Android `internal_data_path()`), preserving offline queues, preferences, and backup configuration across upgrades.
+- **Vault modes:** Windows uses Credential Manager (`os-keyring`). Linux uses Secret Service when available and can fall back to private files. **Android currently uses plaintext app-private files (`FileVault`)** until Keystore-backed storage is implemented.
+- **Local backups:** Auto-backup and JSON v2 snapshots store plaintext ledger and attachment data. Choose a private or encrypted directory.
 
-## Windows
+## Building & running locally
 
-Use Node 26, WebView2, stable Rust MSVC and Visual Studio 2022 Build Tools with Desktop development with C++, `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` and a Windows 10 or 11 SDK. Run these commands in PowerShell from the repository root.
+### Windows (MSVC)
+
+Requires stable Rust MSVC and Visual Studio Build Tools (C++ workload + Windows 10/11 SDK).
 
 ```powershell
 rustup default stable-x86_64-pc-windows-msvc
-npm ci
-npm install --global @tauri-apps/cli@2.13.1
-Push-Location native/src-tauri
-tauri build --bundles nsis,msi
-Pop-Location
+cargo run --manifest-path native/Cargo.toml -p finkas-app --bin finkas
+cargo build --manifest-path native/Cargo.toml -p finkas-app --bin finkas --release
 ```
 
-The build hook compiles the frontend. Find installers in `native/target/release/bundle/`. For development run `tauri dev` from `native/src-tauri`. It serves the built frontend on port 4173.
+Release `finkas.exe` uses the Windows GUI subsystem (no console window) and embeds `assets/finkas.ico` and `assets/finkas.manifest`.
 
-The default API origin is `https://finkas.vercel.app`. Set `$env:FINKAS_API_BASE_URL = 'https://your-trusted-host.example'` before building to embed a different default, or before launching to override it at runtime. Use a trusted bare HTTPS origin without a path, query or credentials. Only debug builds accept HTTP on localhost or 127.0.0.1.
+### Windows (GNU / MSYS2 verification)
 
-### GNU verification on Windows
-
-In a separate PowerShell session, put the MSYS2 UCRT64 tools before Rust so GCC loads its own DLLs. Adjust the paths to your installation. The short path below points to `C:\Program Files (x86)\msys64`.
+In PowerShell with MSYS2 UCRT64 tools ahead of Rust on `PATH`:
 
 ```powershell
 $env:Path = "C:\PROGRA~2\msys64\ucrt64\bin;$HOME\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin;$env:Path"
-npm ci
-npm run check
-cargo test --manifest-path native/Cargo.toml --workspace
 cargo check --manifest-path native/Cargo.toml --workspace
+cargo test --manifest-path native/Cargo.toml --workspace
+cargo build --manifest-path native/Cargo.toml -p finkas-app --bin finkas
 cargo check --manifest-path native/Cargo.toml -p finkas-tauri --features tauri/custom-protocol
 ```
 
-## Release artifacts
+### Linux
 
-Run **Actions → Native release → Run workflow** with an optional `api_base_url`, or push a tag matching `v*-native`. The workflow in `.github/workflows/native-release.yml` verifies the frontend and Rust workspace, then uploads Windows NSIS and MSI, Linux DEB, RPM and AppImage, and Android APK and AAB artifacts to the run.
-
-Android uses NDK 28 and API 24 Clang for arm64, armv7 and x86_64. Set all four repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` for an aligned, signed APK and signed AAB. With any secret missing, the workflow builds only a debug APK for testing. Download and extract the Android artifact. Enable USB debugging on a test device, authorize the computer and run the following with Android SDK Platform Tools, substituting the actual APK path.
+Install system dependencies (Ubuntu 24.04 example):
 
 ```sh
-adb devices
-adb install -r path/to/finkas.apk
+sudo apt-get update
+sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
+  libfontconfig1-dev libgtk-3-dev libayatana-appindicator3-dev \
+  libssl-dev libsecret-1-dev libdbus-1-dev rpm
+cargo build --manifest-path native/Cargo.toml -p finkas-app --bin finkas --release
 ```
 
-Test PIN sign-in, restart, offline queue replay, repeated exports and print preview. Updates require the same signing key. Use a fresh test profile when switching keys to avoid losing queued transactions.
+### API origin configuration
 
-## Desktop updater
+The default API origin is `https://finkas.vercel.app`. Set `FINKAS_API_BASE_URL` to a bare trusted HTTPS origin at build time to embed a different default, or at runtime to override it. Debug builds also allow `http://localhost` and `http://127.0.0.1`.
 
-Use **Periksa Pembaruan** in About or **Tampilan & Bahasa**. Android and desktop builds without updater keys check GitHub Releases and offer **Unduh Rilis**. Signed desktop builds ask for confirmation before installation and restart.
+## Packaging
 
-Generate the key pair once on a trusted machine outside the checkout with `tauri signer generate -w finkas.key`. Keep a secure backup of the private key and password. Set GitHub Actions secrets `TAURI_SIGNING_PRIVATE_KEY` to the contents of `finkas.key`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password and `TAURI_UPDATER_PUBKEY` to the contents of `finkas.key.pub`. Use the same key pair for subsequent releases. CI enables updater artifacts only when both keys are present.
+### Windows NSIS installer
 
-Before publishing a signed release, attach a Tauri v2 `latest.json` manifest to the draft alongside the installers and their `.sig` files. Set `version` to the native version without the tag suffix. Under `platforms`, give `windows-x86_64` and `linux-x86_64` the HTTPS release asset `url` and matching `.sig` file contents as `signature` for the Windows installer and Linux AppImage. Verify the published manifest is available at `https://github.com/Musa-project-1/FinTrack/releases/latest/download/latest.json`. A missing manifest prevents signed builds from checking for updates.
+```powershell
+makensis `
+  "-DVERSION=2.0.0" `
+  "-DBINARY=$PWD\native\target\release\finkas.exe" `
+  "-DICON=$PWD\native\crates\finkas-app\assets\finkas.ico" `
+  "-DOUTFILE=$PWD\native\target\release\bundle\Finkas_2.0.0_x64-setup.exe" `
+  native\packaging\windows\finkas.nsi
+```
+
+### Linux `.deb`, `.rpm`, and portable `.tar.gz`
+
+```sh
+native/packaging/linux/package-linux.sh \
+  native/target/release/finkas \
+  2.0.0 \
+  native/target/release/bundle
+```
+
+### Android APK / AAB
+
+Requires JDK 21, Gradle 8.11.1, Android SDK (`platforms;android-36`, `platforms;android-35`, `build-tools;36.0.0`, `ndk;28.2.13676358`), `cargo-ndk`, and Rust targets `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`:
+
+```sh
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+  -o native/packaging/android/app/src/main/jniLibs \
+  build --manifest-path native/Cargo.toml -p finkas-app --lib --release
+gradle --project-dir native/packaging/android --no-daemon -PfinkasVersion=2.0.0 assembleDebug
+```
+
+## CI releases
+
+Run **Actions → Native release → Run workflow** with an optional `api_base_url`, or push a tag matching `v*-native`. `.github/workflows/native-release.yml` verifies web/API checks and the full Rust workspace, builds Windows (`.exe` NSIS), Linux (`.deb`, `.rpm`, `.tar.gz`), and Android (`.apk`, plus signed `.aab` when all four `ANDROID_*` signing secrets are configured), and publishes the release as **Latest** with notes from `native/releases/${GITHUB_REF_NAME}.md`.

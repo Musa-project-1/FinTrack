@@ -1,0 +1,276 @@
+import { Theme } from "../tokens.slint";
+import { Icon } from "../icons.slint";
+import { KineticCard } from "../motion.slint";
+import { StatsBarItem, StatsBreakdownItem } from "types.slint";
+
+export component StatsView inherits VerticalLayout {
+    in property <bool> cascade-entered: true;
+    in property <int> active-year: 2026;
+    in property <int> compliance-pct: 0;
+    in property <string> total-in-text: "Rp 0";
+    in property <string> total-out-text: "−Rp 0";
+    in property <string> ending-balance-text: "Rp 0";
+    in property <[StatsBarItem]> bars: [];
+    in property <[StatsBreakdownItem]> breakdown: [];
+
+    callback year-stepped(int);
+
+    spacing: 14px;
+
+    // ── Header + Year Stepper ──────────────────────────────────────────────
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 0;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: "Statistik Kas " + root.active-year;
+                        font-size: 17px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    Text {
+                        text: "Ringkasan arus kas bulanan, kepatuhan iuran, dan alokasi pengeluaran.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+                }
+
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.r-lg;
+                    background: Theme.surface-2;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 4px;
+                        Rectangle {
+                            width: 26px; height: 26px; y: 4px;
+                            border-radius: Theme.r-sm;
+                            background: prev-ta.has-hover ? Theme.surface-3 : transparent;
+                            Icon { x: 6px; y: 6px; name: "chevron-left"; size: 14px; tint: Theme.text-main; }
+                            prev-ta := TouchArea { mouse-cursor: pointer; clicked => { root.year-stepped(-1); } }
+                        }
+                        Text {
+                            text: root.active-year;
+                            font-family: Theme.font-mono;
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: Theme.text-main;
+                            vertical-alignment: center;
+                            min-width: 44px;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            width: 26px; height: 26px; y: 4px;
+                            border-radius: Theme.r-sm;
+                            background: next-ta.has-hover ? Theme.surface-3 : transparent;
+                            Icon { x: 6px; y: 6px; name: "chevron-right"; size: 14px; tint: Theme.text-main; }
+                            next-ta := TouchArea { mouse-cursor: pointer; clicked => { root.year-stepped(1); } }
+                        }
+                    }
+                }
+            }
+
+            // 3 Summary metrics
+            HorizontalLayout {
+                spacing: 10px;
+                for m in [
+                    { label: "Total Masuk", value: root.total-in-text, tone: 1 },
+                    { label: "Total Keluar", value: root.total-out-text, tone: 0 },
+                    { label: "Saldo Akhir", value: root.ending-balance-text, tone: 2 },
+                ] : Rectangle {
+                    horizontal-stretch: 1;
+                    height: 62px;
+                    border-radius: Theme.r-xl;
+                    background: Theme.surface-2;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 10px;
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: m.label;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                        }
+                        Text {
+                            text: Theme.privacy-mode ? "Rp ••••••" : m.value;
+                            font-family: Theme.font-mono;
+                            font-size: 15px;
+                            font-weight: 800;
+                            color: m.tone == 1 ? Theme.income : (m.tone == 2 ? Theme.accent-strong : Theme.text-main);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── 12-Month Inflow vs Outflow Bar Chart ───────────────────────────────
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 1;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Arus Kas Bulanan";
+                    font-size: 14px;
+                    font-weight: 800;
+                    color: Theme.text-main;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 5px;
+                        Rectangle { y: 4px; width: 10px; height: 10px; border-radius: 3px; background: Theme.income; }
+                        Text { text: "Masuk"; font-size: 11px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        Rectangle { y: 4px; width: 10px; height: 10px; border-radius: 3px; background: Theme.text-muted; }
+                        Text { text: "Keluar"; font-size: 11px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                    }
+                }
+            }
+
+            // Chart plotting area
+            Rectangle {
+                height: 196px;
+                background: transparent;
+
+                // Subtle horizontal baseline grid
+                for g in [0.0, 0.33, 0.66, 1.0] : Rectangle {
+                    y: (168px * (1.0 - g));
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                HorizontalLayout {
+                    height: 196px;
+                    spacing: 6px;
+                    for b in root.bars : VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+
+                        Rectangle {
+                            height: 168px;
+                            background: transparent;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 3px;
+
+                                // Inflow bar
+                                Rectangle {
+                                    width: 11px;
+                                    height: 168px;
+                                    background: transparent;
+                                    Rectangle {
+                                        y: parent.height - self.height;
+                                        width: 11px;
+                                        height: max(b.inflow-ratio > 0 ? 4px : 0px, 162px * b.inflow-ratio);
+                                        border-radius: 3px;
+                                        background: Theme.income;
+                                        animate height { duration: Theme.t-base; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                    }
+                                }
+
+                                // Outflow bar (neutral slate, never red!)
+                                Rectangle {
+                                    width: 11px;
+                                    height: 168px;
+                                    background: transparent;
+                                    Rectangle {
+                                        y: parent.height - self.height;
+                                        width: 11px;
+                                        height: max(b.outflow-ratio > 0 ? 4px : 0px, 162px * b.outflow-ratio);
+                                        border-radius: 3px;
+                                        background: Theme.text-muted;
+                                        animate height { duration: Theme.t-base; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: b.short-name;
+                            font-family: Theme.font-mono;
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: Theme.text-faint;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Compliance & Outflow Category Breakdown ────────────────────────────
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 2;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            Text {
+                text: "Kepatuhan & Rincian Kategori Keluar";
+                font-size: 14px;
+                font-weight: 800;
+                color: Theme.text-main;
+            }
+
+            for item in root.breakdown : VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: item.label;
+                        font-size: 12.5px;
+                        font-weight: item.is-compliance ? 800 : 600;
+                        color: Theme.text-main;
+                    }
+                    Text {
+                        text: (Theme.privacy-mode ? "Rp •••" : item.amount-text) + " · " + item.percent + "%";
+                        font-family: Theme.font-mono;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: item.is-compliance ? Theme.accent-strong : Theme.text-main;
+                    }
+                }
+                Rectangle {
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.surface-2;
+                    Rectangle {
+                        width: parent.width * (item.percent / 100.0);
+                        height: 8px;
+                        border-radius: 4px;
+                        background: item.is-compliance ? Theme.accent : Theme.text-muted;
+                        animate width { duration: Theme.t-base; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    }
+                }
+            }
+        }
+    }
+}

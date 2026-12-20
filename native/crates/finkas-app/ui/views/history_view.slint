@@ -1,0 +1,245 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../tokens.slint";
+import { Icon } from "../icons.slint";
+import { KineticCard } from "../motion.slint";
+import { HistoryRowItem } from "types.slint";
+
+export component HistoryView inherits VerticalLayout {
+    in property <bool> cascade-entered: true;
+    in property <bool> is-admin: false;
+    in property <bool> is-loading: false;
+    in-out property <string> search-query: "";
+    in property <int> flow-filter: 0; // 0 = Semua, 1 = Masuk, 2 = Keluar
+    in property <[HistoryRowItem]> rows: [];
+    in property <string> selected-id: "";
+
+    callback search-changed(string);
+    callback flow-filter-changed(int);
+    callback row-clicked(string);
+    callback export-csv();
+    callback open-new-composer();
+
+    spacing: 14px;
+
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 0;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: "Riwayat Transaksi";
+                        font-size: 17px;
+                        font-weight: 800;
+                        color: Theme.text-main;
+                    }
+                    Text {
+                        text: root.rows.length + " transaksi ditampilkan · klik baris untuk membuka struk di inspektor";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+                }
+
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.r-lg;
+                    background: csv-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        Icon { y: 9px; name: "download"; size: 15px; tint: Theme.text-main; }
+                        Text { text: "Ekspor CSV"; font-size: 12px; font-weight: 700; color: Theme.text-main; vertical-alignment: center; }
+                    }
+                    csv-ta := TouchArea { mouse-cursor: pointer; clicked => { root.export-csv(); } }
+                }
+
+                if root.is-admin : Rectangle {
+                    height: 34px;
+                    border-radius: Theme.r-lg;
+                    background: Theme.accent;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        Icon { y: 9px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
+                        Text { text: "Catat"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.open-new-composer(); } }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                LineEdit {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    placeholder-text: "Cari ID, keterangan, anggota, kategori...";
+                    text <=> root.search-query;
+                    edited(t) => { root.search-changed(t); }
+                }
+
+                for f[idx] in ["Semua", "Masuk", "Keluar"] : Rectangle {
+                    height: 34px;
+                    min-width: 78px;
+                    border-radius: Theme.r-lg;
+                    background: root.flow-filter == idx ? Theme.accent-tint : Theme.surface-2;
+                    border-width: 1px;
+                    border-color: root.flow-filter == idx ? Theme.accent : Theme.border;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Text {
+                            text: f;
+                            font-size: 12px;
+                            font-weight: root.flow-filter == idx ? 700 : 600;
+                            color: root.flow-filter == idx ? Theme.accent-strong : Theme.text-muted;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.flow-filter-changed(idx); } }
+                }
+            }
+        }
+    }
+
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 1;
+
+        VerticalLayout {
+            padding: 0px;
+
+            if root.rows.length == 0 : Rectangle {
+                height: 120px;
+                Text {
+                    text: root.is-loading ? "Memuat riwayat transaksi..." : "Belum ada transaksi yang sesuai filter.";
+                    font-size: 13px;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            for row in root.rows : Rectangle {
+                height: 60px;
+                background: row.id-transaksi == root.selected-id
+                    ? Theme.accent-tint
+                    : (r-ta.has-hover ? Theme.surface-2 : transparent);
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                r-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.row-clicked(row.id-transaksi); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 12px;
+
+                    // Flow indicator chip (neutral for outflow!)
+                    Rectangle {
+                        y: 14px;
+                        width: 32px;
+                        height: 32px;
+                        border-radius: Theme.r-md;
+                        background: row.is-income ? Theme.income-bg : Theme.surface-2;
+                        border-width: 1px;
+                        border-color: row.is-income ? Theme.income-border : Theme.border;
+                        Text {
+                            text: row.is-income ? "+" : "−";
+                            font-family: Theme.font-mono;
+                            font-size: 16px;
+                            font-weight: 800;
+                            color: row.is-income ? Theme.income : Theme.text-main;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: row.keterangan;
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                                overflow: elide;
+                            }
+                            if row.is-pending : Rectangle {
+                                height: 18px; y: 1px;
+                                border-radius: Theme.r-xs;
+                                background: Theme.warning-bg;
+                                border-width: 1px;
+                                border-color: Theme.warning-border;
+                                HorizontalLayout {
+                                    padding-left: 5px; padding-right: 5px;
+                                    Text { text: "Antrean"; font-size: 9.5px; font-weight: 700; color: Theme.warning; vertical-alignment: center; }
+                                }
+                            }
+                            if row.has-attachment : Icon {
+                                y: 2px;
+                                name: "paperclip";
+                                size: 13px;
+                                tint: Theme.accent-strong;
+                            }
+                        }
+
+                        Text {
+                            text: row.date-text + " · " + row.kategori-name
+                                + (row.anggota-name != "" ? " · " + row.anggota-name : "")
+                                + (row.period-text != "" ? " · " + row.period-text : "");
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Amount: green for inflow, strictly NEUTRAL Theme.text-main + true minus for outflow
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: Theme.privacy-mode ? "Rp ••••••" : row.amount-text;
+                            font-family: Theme.font-mono;
+                            font-size: 13.5px;
+                            font-weight: 800;
+                            color: row.is-income ? Theme.income : Theme.text-main;
+                            horizontal-alignment: right;
+                        }
+                        Text {
+                            text: row.id-transaksi;
+                            font-family: Theme.font-mono;
+                            font-size: 10px;
+                            color: Theme.text-faint;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

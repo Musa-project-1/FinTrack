@@ -1,0 +1,553 @@
+import { AboutSlint, CheckBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "../tokens.slint";
+import { Icon } from "../icons.slint";
+import { KineticCard, SlidingPillBar } from "../motion.slint";
+
+component SettingBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <string> icon: "";
+    in property <bool> primary: false;
+    in property <bool> enabled-btn: true;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Theme.r-lg;
+    background: !root.enabled-btn ? Theme.surface-2
+        : root.primary ? (ta.has-hover ? Theme.accent-strong : Theme.accent)
+        : (ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+    border-width: 1px;
+    border-color: !root.enabled-btn ? Theme.border
+        : root.primary ? Theme.accent
+        : Theme.border;
+    opacity: root.enabled-btn ? 1.0 : 0.48;
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "" : Icon {
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: 14px;
+            tint: !root.enabled-btn ? Theme.text-muted
+                : root.primary ? Theme.accent-ink : Theme.text-main;
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 700;
+            color: !root.enabled-btn ? Theme.text-muted
+                : root.primary ? Theme.accent-ink : Theme.text-main;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled-btn;
+        mouse-cursor: root.enabled-btn ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsView inherits VerticalLayout {
+    in property <bool> cascade-entered: true;
+    in property <bool> is-desktop: true;
+    in property <bool> is-admin: false;
+    in property <string> active-group-name: "";
+
+    // Display & Privacy
+    in-out property <int> theme-mode: 0; // 0=Terang, 1=Gelap, 2=Otomatis
+    in-out property <int> compact-mode: 0; // 0=Lengkap, 1=Ringkas
+    in property <bool> privacy-persisted: false;
+    in-out property <bool> auto-privacy-blur: false;
+    in-out property <bool> kasi-visible: true;
+
+    // Auto-Backup
+    in-out property <bool> backup-enabled: false;
+    in property <string> backup-folder: "";
+    in-out property <string> backup-interval-hours: "24";
+    in-out property <string> backup-max-files: "10";
+    in property <string> backup-last-at: "Belum pernah";
+    in property <bool> backup-busy: false;
+
+    // Snapshot v2
+    in property <int> pending-queue-count: 0;
+    in property <bool> snapshot-busy: false;
+
+    // About & Updates
+    in property <string> vault-mode: "os-keyring";
+    in property <string> update-status-text: "Versi terpasang: Finkas v2.0.0";
+    in property <string> update-notes: "";
+    in property <bool> update-available: false;
+    in property <bool> update-checking: false;
+
+    // Callbacks
+    callback select-palette(int);
+    callback set-theme-mode(int);
+    callback set-compact-mode(int);
+    callback toggle-privacy();
+    callback toggle-auto-privacy-blur();
+    callback toggle-reduced-motion();
+    callback toggle-ambient();
+    callback toggle-kasi();
+
+    callback pick-backup-folder();
+    callback save-backup-config(bool, string, string);
+    callback run-backup-now();
+
+    callback export-snapshot();
+    callback restore-snapshot();
+
+    callback check-updates();
+    callback open-release-url();
+
+    spacing: 14px;
+
+    // ── 1. Tampilan, Animasi & Privasi ────────────────────────────────────────
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 0;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            Text {
+                text: "Tampilan, Animasi & Privasi";
+                font-size: 16px;
+                font-weight: 800;
+                color: Theme.text-main;
+            }
+
+            // Palette swatches
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: "Palet Warna";
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for p[idx] in [
+                        { label: "Cobalt", swatch: #0047E0 },
+                        { label: "Terracotta", swatch: #C84628 },
+                        { label: "Charcoal", swatch: #181A20 },
+                        { label: "Indigo", swatch: #4338CA },
+                    ] : Rectangle {
+                        horizontal-stretch: 1;
+                        height: 38px;
+                        border-radius: Theme.r-lg;
+                        background: Theme.palette-index == idx ? Theme.accent-tint : Theme.surface-2;
+                        border-width: Theme.palette-index == idx ? 1.5px : 1px;
+                        border-color: Theme.palette-index == idx ? Theme.accent : Theme.border;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 7px;
+                            Rectangle {
+                                y: 12px; width: 14px; height: 14px; border-radius: 7px;
+                                background: p.swatch;
+                                border-width: 1px; border-color: rgba(255,255,255,0.4);
+                            }
+                            Text {
+                                text: p.label;
+                                font-size: 12px;
+                                font-weight: Theme.palette-index == idx ? 800 : 600;
+                                color: Theme.text-main;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-palette(idx); }
+                        }
+                    }
+                }
+            }
+
+            // Theme Mode & Number Format
+            HorizontalLayout {
+                spacing: 14px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Text { text: "Mode Tema"; font-size: 12px; font-weight: 700; color: Theme.text-muted; }
+                    SlidingPillBar {
+                        active-index <=> root.theme-mode;
+                        item-min-width: 78px;
+                        items: [
+                            { label: "Terang", icon: "sun" },
+                            { label: "Gelap", icon: "moon" },
+                            { label: "Otomatis", icon: "sparkle" },
+                        ];
+                        selected(i) => { root.set-theme-mode(i); }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Text { text: "Format Nominal"; font-size: 12px; font-weight: 700; color: Theme.text-muted; }
+                    SlidingPillBar {
+                        active-index <=> root.compact-mode;
+                        item-min-width: 84px;
+                        items: [
+                            { label: "Lengkap", icon: "" },
+                            { label: "Ringkas", icon: "" },
+                        ];
+                        selected(i) => { root.set-compact-mode(i); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // Privacy & Motion switches
+            VerticalLayout {
+                spacing: 8px;
+                CheckBox {
+                    text: "Mode Privasi — sembunyikan seluruh nominal Rupiah (Ctrl+Shift+P)";
+                    checked: root.privacy-persisted;
+                    toggled => { root.toggle-privacy(); }
+                }
+                CheckBox {
+                    text: "Samarkan otomatis saat jendela kehilangan fokus (tanpa mengubah preferensi tersimpan)";
+                    checked: root.auto-privacy-blur;
+                    toggled => { root.toggle-auto-privacy-blur(); }
+                }
+                CheckBox {
+                    text: "Kurangi animasi (Reduced Motion)";
+                    checked: Theme.reduced-motion;
+                    toggled => { root.toggle-reduced-motion(); }
+                }
+                CheckBox {
+                    text: "Latar Ambient Aurora";
+                    checked: Theme.ambient-enabled;
+                    toggled => { root.toggle-ambient(); }
+                }
+                CheckBox {
+                    text: "Tampilkan maskot Kasi di sudut workspace";
+                    checked: root.kasi-visible;
+                    toggled => { root.toggle-kasi(); }
+                }
+            }
+        }
+    }
+
+    // ── 2. Auto-Backup Lokal (Desktop, Pengurus) ──────────────────────────────
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 1;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Icon { y: 2px; name: "folder"; size: 17px; tint: Theme.accent; }
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Auto-Backup Lokal (Desktop)";
+                    font-size: 16px;
+                    font-weight: 800;
+                    color: Theme.text-main;
+                }
+                Text {
+                    text: "Backup terakhir: " + root.backup-last-at;
+                    font-family: Theme.font-mono;
+                    font-size: 11px;
+                    color: Theme.text-faint;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Plaintext security notice
+            Rectangle {
+                border-radius: Theme.r-lg;
+                background: Theme.warning-bg;
+                border-width: 1px;
+                border-color: Theme.warning-border;
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    Icon { y: 2px; name: "warning"; size: 15px; tint: Theme.warning; }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Catatan keamanan: Berkas snapshot JSON disimpan tanpa enkripsi (plaintext) di folder lokal pilihan Anda. Gunakan folder pribadi atau drive terenkripsi.";
+                        font-size: 11.5px;
+                        color: Theme.warning;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if !root.is-admin : Text {
+                text: "Masuk sebagai Pengurus untuk mengonfigurasi dan menjalankan Auto-Backup lokal.";
+                font-size: 12px;
+                color: Theme.text-muted;
+            }
+
+            if root.is-admin : VerticalLayout {
+                spacing: 10px;
+                CheckBox {
+                    text: "Aktifkan Backup Otomatis berkala untuk grup aktif";
+                    checked <=> root.backup-enabled;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        border-radius: Theme.r-lg;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 11px; padding-right: 11px;
+                            Text {
+                                text: root.backup-folder == "" ? "Belum ada folder backup dipilih" : root.backup-folder;
+                                font-family: Theme.font-mono;
+                                font-size: 11.5px;
+                                color: root.backup-folder == "" ? Theme.text-faint : Theme.text-main;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    SettingBtn {
+                        label: "Pilih Folder...";
+                        icon: "folder";
+                        clicked => { root.pick-backup-folder(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "Interval (1–720 jam)"; font-size: 11.5px; font-weight: 700; color: Theme.text-muted; }
+                        LineEdit {
+                            height: 34px;
+                            placeholder-text: "24";
+                            text <=> root.backup-interval-hours;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "Retensi Maksimum (1–100 berkas)"; font-size: 11.5px; font-weight: 700; color: Theme.text-muted; }
+                        LineEdit {
+                            height: 34px;
+                            placeholder-text: "10";
+                            text <=> root.backup-max-files;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    SettingBtn {
+                        label: "Simpan Pengaturan";
+                        icon: "check";
+                        primary: true;
+                        clicked => {
+                            root.save-backup-config(
+                                root.backup-enabled,
+                                root.backup-interval-hours,
+                                root.backup-max-files,
+                            );
+                        }
+                    }
+                    SettingBtn {
+                        label: root.backup-busy ? "Mencadangkan..." : "Backup Sekarang";
+                        icon: "download";
+                        enabled-btn: !root.backup-busy && root.backup-folder != "";
+                        clicked => { root.run-backup-now(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── 3. Snapshot JSON v2 (Ekspor & Pulihkan) ───────────────────────────────
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 2;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            Text {
+                text: "Snapshot JSON v2 — " + root.active-group-name;
+                font-size: 16px;
+                font-weight: 800;
+                color: Theme.text-main;
+            }
+            Text {
+                text: "Ekspor penuh seluruh anggota, kategori, transaksi, dan pengaturan grup ke berkas JSON v2. Pemulihan membatasi berkas maks. 20 MB serta memvalidasi skema & asal grup.";
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            if root.pending-queue-count > 0 : Rectangle {
+                border-radius: Theme.r-lg;
+                background: Theme.warning-bg;
+                border-width: 1px;
+                border-color: Theme.warning-border;
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    Icon { y: 1px; name: "warning"; size: 14px; tint: Theme.warning; }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Ekspor snapshot diblokir sementara: terdapat " + root.pending-queue-count + " mutasi offline yang belum disinkronkan pada grup aktif.";
+                        font-size: 11.5px;
+                        color: Theme.warning;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                SettingBtn {
+                    label: root.snapshot-busy ? "Memproses..." : "Ekspor Snapshot";
+                    icon: "download";
+                    primary: true;
+                    enabled-btn: root.is-admin && !root.snapshot-busy && root.pending-queue-count == 0;
+                    clicked => { root.export-snapshot(); }
+                }
+                SettingBtn {
+                    label: "Pulihkan Snapshot...";
+                    icon: "upload";
+                    enabled-btn: root.is-admin && !root.snapshot-busy;
+                    clicked => { root.restore-snapshot(); }
+                }
+            }
+        }
+    }
+
+    // ── 4. Tentang & Pembaruan ────────────────────────────────────────────────
+    KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 3;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 48px; height: 48px; border-radius: 12px;
+                    background: Theme.accent-tint;
+                    border-width: 1px; border-color: Theme.accent-border;
+                    Image {
+                        x: 6px; y: 6px; width: 36px; height: 36px;
+                        source: @image-url("../../assets/finkas-icon.png");
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Finkas v2.0.0";
+                            font-size: 16px;
+                            font-weight: 800;
+                            color: Theme.text-main;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 21px;
+                            border-radius: Theme.r-pill;
+                            background: root.vault-mode == "os-keyring" ? Theme.income-bg : Theme.warning-bg;
+                            border-width: 1px;
+                            border-color: root.vault-mode == "os-keyring" ? Theme.income-border : Theme.warning-border;
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px; spacing: 4px;
+                                Icon { y: 4px; name: "shield"; size: 12px; tint: root.vault-mode == "os-keyring" ? Theme.income-strong : Theme.warning; }
+                                Text {
+                                    text: "Vault: " + root.vault-mode;
+                                    font-family: Theme.font-mono;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: root.vault-mode == "os-keyring" ? Theme.income-strong : Theme.warning;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        text: "100% Pure Rust + Slint GUI · Offline-First · Tanpa WebView";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.update-status-text;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: root.update-available ? Theme.accent-strong : Theme.text-muted;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                SettingBtn {
+                    label: root.update-checking ? "Memeriksa..." : "Periksa Pembaruan";
+                    icon: "sync";
+                    enabled-btn: !root.update-checking;
+                    clicked => { root.check-updates(); }
+                }
+                if root.update-available : SettingBtn {
+                    label: "Buka Rilis";
+                    icon: "download";
+                    primary: true;
+                    clicked => { root.open-release-url(); }
+                }
+            }
+
+            if root.update-notes != "" : Rectangle {
+                border-radius: Theme.r-lg;
+                background: Theme.surface-2;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.update-notes;
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Text {
+                text: "Tipografi: Plus Jakarta Sans & JetBrains Mono (SIL Open Font License 1.1).";
+                font-size: 11.5px;
+                color: Theme.text-faint;
+            }
+
+            Rectangle {
+                height: 146px;
+                border-radius: Theme.r-2xl;
+                background: Theme.surface-2;
+                border-width: 1px;
+                border-color: Theme.border;
+                clip: true;
+                AboutSlint { width: parent.width; height: parent.height; }
+            }
+        }
+    }
+}

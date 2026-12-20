@@ -1,3 +1,5 @@
+import { previewNativePrint } from './export';
+import { isNativeApp, nativeSaveText } from 'finkas/core/native-bridge';
 /**
  * @module handlers/cash-report
  * UI controller for monthly cash report (Laporan Kas Bulanan).
@@ -154,7 +156,7 @@ export const printMonthlyCashReport = (targetMonth?: string, options: { allowInc
   const report = buildMonthlyCashReport(state, month);
 
   // Strict export blocking when ledger has invalid transactions
-  if (report.hasErrors && !options.allowIncomplete) {
+  if (report.hasErrors && (isNativeApp() || !options.allowIncomplete)) {
     if (typeof document !== 'undefined') {
       showToast('Laporan kas memiliki transaksi invalid. Cetak laporan dibatalkan demi integritas pembukuan.', 'error');
     }
@@ -165,6 +167,10 @@ export const printMonthlyCashReport = (targetMonth?: string, options: { allowInc
   const groupName = getGroupName(groupId) || 'Finkas';
   const html = formatReportToHTML(report, { groupName });
 
+  if (isNativeApp()) {
+    previewNativePrint(`Laporan Kas ${report.month}`, html);
+    return { report, html, printed: true, blocked: false };
+  }
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
     const pw = window.open('', '_blank');
     if (!pw) {
@@ -204,7 +210,7 @@ export const exportMonthlyCashCSV = (targetMonth?: string, options: { allowIncom
   const report = buildMonthlyCashReport(state, month);
 
   // Strict export blocking when ledger has invalid transactions
-  if (report.hasErrors && !options.allowIncomplete) {
+  if (report.hasErrors && (isNativeApp() || !options.allowIncomplete)) {
     if (typeof document !== 'undefined') {
       showToast('Laporan kas memiliki transaksi invalid. Ekspor CSV dibatalkan demi integritas pembukuan.', 'error');
     }
@@ -212,13 +218,20 @@ export const exportMonthlyCashCSV = (targetMonth?: string, options: { allowIncom
   }
 
   const csv = formatReportToCSV(report);
+  const filename = `Laporan_Kas_${report.month}.csv`;
+  const mimeType = 'text/csv;charset=utf-8';
+  const success = () => showToast(`Laporan kas ${report.month} (CSV) berhasil diunduh!`, 'success');
 
-  if (typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function') {
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  if (isNativeApp()) {
+    void nativeSaveText(filename, csv, mimeType).then(({ saved }) => {
+      if (saved) success();
+    }).catch(() => showToast('Gagal menyimpan file CSV.', 'error'));
+  } else if (typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function') {
+    const blob = new Blob([csv], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `Laporan_Kas_${report.month}.csv`);
+    link.setAttribute('download', filename);
     if (document.body) {
       document.body.appendChild(link);
     }
@@ -229,7 +242,7 @@ export const exportMonthlyCashCSV = (targetMonth?: string, options: { allowIncom
       document.body.removeChild(link);
     }
     URL.revokeObjectURL(url);
-    showToast(`Laporan kas ${report.month} (CSV) berhasil diunduh!`, 'success');
+    success();
   }
 
   return { report, csv, exported: true, blocked: false };

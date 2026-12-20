@@ -1,3 +1,4 @@
+import { isNativeApp } from 'finkas/core/native-bridge';
 /**
  * @module handlers/auth
  * Admin session UI: login, logout, Google Super Admin, and admin visibility.
@@ -460,6 +461,10 @@ const loadGoogleGsiScript = () => new Promise<void>((resolve, reject) => {
  * exchanges the returned token for a Super Admin session on the server.
  */
 export const loginGoogleSuperAdminAction = async () => {
+  if (isNativeApp()) {
+    showToast('Login Google Super Admin belum tersedia di aplikasi native v1.0. Gunakan kata sandi master.', 'info');
+    return;
+  }
   const stealthBtn = (document.getElementById("btn-login-google-stealth") as HTMLButtonElement | null);
   const originalText = stealthBtn ? stealthBtn.innerText : "";
   if (stealthBtn) {

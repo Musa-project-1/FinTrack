@@ -1,3 +1,4 @@
+import { writeClipboardText } from 'finkas/core/native-bridge';
 import type { Transaksi } from '../../types/finkas';
 import type { ReceiptInput } from '../stores/receipt.svelte';
 
@@ -90,7 +91,7 @@ export const copyReceipt = async (btn?: HTMLElement | null) => {
   if (!receipt) return;
   const text = [receipt.group, receipt.transaction.ID_Transaksi, receipt.dateLabel, receipt.transaction.Tipe_Arus, receipt.amount, ...receipt.rows.map(([label, value]) => `${label}: ${value}`), receipt.footer].join('\n');
   try {
-    await navigator.clipboard.writeText(text);
+    await writeClipboardText(text);
     flashCopyFeedback(btn, document.getElementById('receipt-body'));
     showToast('Struk disalin.');
   } catch {
@@ -131,7 +132,8 @@ export const downloadReceiptAttachment = async (button: HTMLButtonElement) => {
   try {
     const file = await downloadAttachmentBlob({ idTransaksi: receipt.transaction.ID_Transaksi, groupId: receipt.groupId });
     if (getActiveGroupId() === receipt.groupId) {
-      triggerBlobDownload(file.blob, file.name);
+      const saving = triggerBlobDownload(file.blob, file.name);
+      if (saving && !(await saving).saved) return;
       flashDownloadRing(button, 'Terunduh');
     }
   } catch (error) {

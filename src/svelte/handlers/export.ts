@@ -1,3 +1,4 @@
+import { isNativeApp, nativePrintHtml, nativeSaveText, writeClipboardText } from 'finkas/core/native-bridge';
 import type { Transaksi } from '../../types/finkas';
 import { getReceiptData, renderReceiptHtml } from './receipt';
 import { NAMA_BULAN } from "finkas/core/config";
@@ -9,6 +10,12 @@ import { closeModal } from "../ui/modal";
 import { flashCopyFeedback } from "../ui/keel";
 import { flashDownloadRing, isReducedMotion } from "../ui/ui-moments";
 import { trackEvent } from "finkas/core/analytics";
+
+export const previewNativePrint = (title: string, html: string) => {
+  void nativePrintHtml(title, html).then(({ opened }) => {
+    if (!opened) showToast('Pratinjau cetak tidak dapat dibuka.', 'warning');
+  }).catch(() => showToast('Gagal menyiapkan pratinjau cetak.', 'error'));
+};
 
 export const cetakStruk = (idTrx: string) => {
   const receipt = getReceiptData(idTrx);
@@ -28,6 +35,7 @@ export const cetakStruk = (idTrx: string) => {
     </style></head><body><header><h1>Finkas · Bukti Transaksi</h1><p>${escapeHtml(receipt.group)} · ${escapeHtml(receipt.transaction.ID_Transaksi)}</p></header>
     ${renderReceiptHtml(receipt)}</body></html>`;
 
+  if (isNativeApp()) return previewNativePrint('Struk Transaksi', html);
   const pw = window.open('', '_blank', 'width=400,height=600');
   if (!pw) return showToast('Izinkan pop-up untuk mencetak bukti transaksi.', 'warning');
   pw.document.open();
@@ -84,6 +92,7 @@ export const cetakLaporanTahunan = () => {
 
   const html = `<html><head><title>Laporan Rekap Iuran ${safeYear}</title><style>body{font-family:'Segoe UI',sans-serif;padding:20px;color:#111}h2{text-align:center;margin-bottom:5px}p{text-align:center;margin-top:0;color:#555;font-size:14px;margin-bottom:20px}table{width:100%;border-collapse:collapse;margin-top:10px;font-size:12px}th,td{border:1px solid #aaa;padding:8px 4px}th{background-color:#eee;text-transform:uppercase;font-size:11px;text-align:center}@media print{@page{size:landscape;margin:15mm}}</style></head><body><h2>Laporan Rekap Iuran Anggota</h2><p>Tahun: <b>${safeYear}</b> | Dicetak pada: ${new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}</p><table><thead><tr><th style="width:30px;">No</th><th style="text-align:left;padding-left:8px;width:180px;">Nama Anggota</th><th>Jan</th><th>Feb</th><th>Mar</th><th>Apr</th><th>Mei</th><th>Jun</th><th>Jul</th><th>Agu</th><th>Sep</th><th>Okt</th><th>Nov</th><th>Des</th></tr></thead><tbody>${tbodyHTML}${totalsRow}</tbody></table>${skippedNote}<p style="text-align:center;color:#777;font-size:11px;margin-top:10px;">Keterangan: &#10003; = Lunas &nbsp;|&nbsp; - = Bulan libur (tidak dihitung tunggakan)</p><div style="margin-top:50px;text-align:right;padding-right:60px;"><p style="text-align:right;color:#111;">Mengetahui,</p><br><br><br><p style="text-align:right;color:#111;"><b>Pengurus Kas</b></p></div></body></html>`;
 
+  if (isNativeApp()) return previewNativePrint(`Laporan Rekap Iuran ${safeYear}`, html);
   const pw = window.open('', '_blank');
   if (!pw) return showToast('Izinkan pop-up untuk mencetak laporan rekap.', 'warning');
   pw.document.open();
@@ -142,7 +151,7 @@ export const copyMonthlyRecap = async (btn?: HTMLElement | null) => {
   }
 
   try {
-    await navigator.clipboard.writeText(lines.join('\n'));
+    await writeClipboardText(lines.join('\n'));
     trackEvent('copy_wa_rekap', { bulan, tahun });
     flashCopyFeedback(btn, null, 'Rekap Tersalin (WA)');
     showToast('Rekap bulanan disalin! Tempel di grup WA.', 'success');
@@ -191,23 +200,34 @@ export const exportToCSV = (btn?: HTMLElement | null) => {
 
   // BOM (\uFEFF) agar Excel membaca UTF-8 dengan benar; ';' sesuai locale Excel Indonesia
   const content = '\uFEFF' + lines.join('\r\n');
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+  const filename = `Laporan_Kas_${new Date().toISOString().slice(0, 10)}.csv`;
+  const mimeType = 'text/csv;charset=utf-8';
+  if (isNativeApp()) {
+    return nativeSaveText(filename, content, mimeType).then(({ saved }) => {
+      if (saved) onSaved();
+    }).catch(() => showToast('Gagal menyimpan file CSV.', 'error'));
+  }
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  link.setAttribute('download', `Laporan_Kas_${new Date().toISOString().slice(0, 10)}.csv`);
+  link.setAttribute('download', filename);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
-  flashDownloadRing(btn, 'Terunduh');
-  trackEvent('export_csv', { count: state.transaksi.length });
-  showToast('File Excel (CSV) diunduh!');
-  if (btn?.closest?.('#modal-export') && !isReducedMotion()) {
-    const t = setTimeout(() => closeModal('modal-export'), 520);
-    (t as unknown as { unref?: () => void })?.unref?.();
-  } else {
-    closeModal('modal-export');
+  onSaved();
+
+  function onSaved() {
+    flashDownloadRing(btn, 'Terunduh');
+    trackEvent('export_csv', { count: state.transaksi.length });
+    showToast('File Excel (CSV) diunduh!');
+    if (btn?.closest?.('#modal-export') && !isReducedMotion()) {
+      const t = setTimeout(() => closeModal('modal-export'), 520);
+      (t as unknown as { unref?: () => void })?.unref?.();
+    } else {
+      closeModal('modal-export');
+    }
   }
 };
 
@@ -259,7 +279,7 @@ const doCreateGroupReminderMessage = async (btn?: HTMLElement | null) => {
   parts.push('\nYuk segera dilunasin ke bendahara! Terima kasih \u{1F64F}');
 
   try {
-    await navigator.clipboard.writeText(parts.join('\n'));
+    await writeClipboardText(parts.join('\n'));
     trackEvent('copy_wa_reminder', { count: results.length });
     flashCopyFeedback(btn, null, 'Tagihan Tersalin');
     showToast('Pesan pengingat disalin! Siap ditempel ke grup WA.', 'success');

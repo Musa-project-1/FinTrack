@@ -1,3 +1,5 @@
+import { fileToBase64, isNativeApp, nativeSaveBlob } from 'finkas/core/native-bridge';
+export { fileToBase64 };
 import type { Transaksi } from '../../types/finkas';
 
 type AttachmentRequest = { idTransaksi: string; groupId?: string | null };
@@ -96,30 +98,6 @@ export function validateClientAttachment(file: { name?: string; size: number; ty
 }
 
 /**
- * Convert a File/Blob to a clean, unpadded base64 string.
- */
-export function fileToBase64(file: Blob) {
-  return new Promise<string>((resolve, reject) => {
-    if (typeof FileReader === 'undefined') {
-      return reject(new Error('FileReader API tidak didukung pada lingkungan ini.'));
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result;
-      if (typeof result === 'string') {
-        const commaIdx = result.indexOf(',');
-        resolve(commaIdx !== -1 ? result.slice(commaIdx + 1).trim() : result.trim());
-      } else {
-        reject(new Error('Gagal membaca data berkas sebagai base64 string.'));
-      }
-    };
-    reader.onerror = () => reject(new Error('Terjadi kesalahan saat membaca berkas.'));
-    reader.readAsDataURL(file);
-  });
-}
-
-/**
  * Convert a base64 string to a native Blob object.
  */
 export function base64ToBlob(base64: string, mimeType = 'application/octet-stream') {
@@ -164,6 +142,7 @@ export function triggerBlobDownload(blob: Blob, filename = 'bukti-transaksi') {
   const safeType = resolveSafeDownloadMimeType(blob.type);
   const safeBlob = blob.type === safeType ? blob : new Blob([blob], { type: safeType });
   const safeName = sanitizeAttachmentFilename(filename);
+  if (isNativeApp()) return nativeSaveBlob(safeName, safeBlob, safeType);
   const url = URL.createObjectURL(safeBlob);
   const a = document.createElement('a');
   a.href = url;
@@ -430,7 +409,8 @@ export function initAttachmentControls(options: { container?: HTMLElement | stri
       downloadBtn.disabled = true;
       try {
         const { blob, name } = await downloadAttachmentBlob({ idTransaksi });
-        triggerBlobDownload(blob, name);
+        const saving = triggerBlobDownload(blob, name);
+        if (saving && !(await saving).saved) return;
         flashDownloadRing(downloadBtn, 'Terunduh');
       } catch (err) {
         toast((err instanceof Error ? err.message : String(err)) || 'Gagal mengunduh bukti.', 'error');

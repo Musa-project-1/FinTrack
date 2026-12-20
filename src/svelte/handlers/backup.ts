@@ -1,3 +1,4 @@
+import { confirmAction, isNativeApp, nativeSaveText } from 'finkas/core/native-bridge';
 import type { SnapshotEnvelope } from '../../types/finkas';
 import { normalizePaymentAccount, validatePaymentAccount } from 'finkas/core/payment-account';
 /**
@@ -64,10 +65,17 @@ export const exportJSONBackup = async (btn?: HTMLElement | null) => {
   const backupData = res.data.snapshot;
   const gid = getActiveGroupId();
   const jsonStr = JSON.stringify(backupData, null, 2);
-  const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
   const filename = `Finkas_Backup_${gid}_${new Date().toISOString().slice(0, 10)}.json`;
 
-  if (typeof document !== 'undefined' && document.createElement) {
+  const mimeType = 'application/json;charset=utf-8';
+  if (isNativeApp()) {
+    try {
+      if (!(await nativeSaveText(filename, jsonStr, mimeType)).saved) return;
+    } catch {
+      return showToast('Gagal menyimpan file backup.', 'error');
+    }
+  } else if (typeof document !== 'undefined' && document.createElement) {
+    const blob = new Blob([jsonStr], { type: mimeType });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = filename;
@@ -268,24 +276,24 @@ export const restoreJSONBackup = (file: File) => {
         `• ${safeAttachments.length} Bukti Pembayaran\n\n` +
         `Seluruh data server akan DIGANTIKAN. Tindakan ini tidak dapat dibatalkan.`;
 
-      if (typeof window === 'undefined' || typeof window.confirm !== 'function') {
+      if (!isNativeApp() && (typeof window === 'undefined' || typeof window.confirm !== 'function')) {
         return showToast('Konfirmasi interaktif tidak tersedia; restore dibatalkan.', 'error');
       }
 
-      if (!window.confirm(confirmMsg)) return;
+      if (!await confirmAction(confirmMsg)) return;
       if (missingGroupId) {
         const missingMsg =
           `PERINGATAN ID GRUP HILANG:\n` +
           `File backup ini tidak mencantumkan ID grup asal.\n` +
           `Data grup "${activeName}" (${targetGid}) akan digantikan sepenuhnya. Tetap lanjutkan?`;
-        if (!window.confirm(missingMsg)) return;
+        if (!await confirmAction(missingMsg)) return;
       } else if (isCrossGroup) {
         const crossMsg =
           `PERINGATAN LINTAS GRUP:\n` +
           `Backup ini berasal dari grup "${srcGroup}" (${srcGid}), ` +
           `tetapi grup aktif adalah "${activeName}" (${targetGid}).\n\n` +
           `Seluruh data grup tujuan akan digantikan dengan data dari backup ini. Tetap lanjutkan?`;
-        if (!window.confirm(crossMsg)) return;
+        if (!await confirmAction(crossMsg)) return;
       }
 
       if (getActiveGroupId() !== targetGid) {

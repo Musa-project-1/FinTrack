@@ -8,8 +8,9 @@
  */
 
 import {
-  setState, saveCache, loadCache, getActiveGroupId, clearCache, resetLedgerState, resolveSessionToken
+  hydrateNativeSessions, setState, saveCache, loadCache, getActiveGroupId, clearCache, resetLedgerState, resolveSessionToken
 } from "finkas/core/state";
+import { getPublicOrigin, isNativeApp, nativeOpenExternal, primeNativeRuntime } from "finkas/core/native-bridge";
 import { fetchInitialData } from "finkas/core/api";
 import { showToast, setConnectionStatus, isOnline } from "finkas/core/utils";
 import { syncOfflineTransactions, countQueuedTransactions } from "finkas/core/offline";
@@ -182,6 +183,20 @@ export async function initApp(forceRemote = false, isUserInitiated = false): Pro
 }
 
 async function startWorkspace() {
+  if (isNativeApp()) {
+    await Promise.all([primeNativeRuntime(), hydrateNativeSessions()]);
+    document.addEventListener('click', event => {
+      if (!(event.target instanceof Element)) return;
+      const link = event.target.closest<HTMLAnchorElement>(
+        'a[href^="https://wa.me/"], a[target="_blank"][href^="https://"]'
+      );
+      if (!link) return;
+      const origin = getPublicOrigin();
+      if (!link.href.startsWith('https://wa.me/') && link.href !== origin && !link.href.startsWith(origin + '/')) return;
+      event.preventDefault();
+      void nativeOpenExternal(link.href).catch(() => showToast('Gagal membuka tautan.', 'error'));
+    });
+  }
   initWorkspace();
   initDuesPagination();
   initHistoryPagination();
@@ -249,7 +264,7 @@ async function startWorkspace() {
     showToast('Anda sedang offline. Transaksi akan disimpan lokal.', 'error');
   });
 
-  if ('serviceWorker' in navigator) {
+  if (!isNativeApp() && 'serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (event) => {
       if (event.source !== navigator.serviceWorker.controller) return;
       if (event.data?.type === 'SYNC_OFFLINE_QUEUE') {

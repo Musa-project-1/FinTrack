@@ -8,7 +8,8 @@
 import { resetPinInput, syncPinInput, wirePinInput } from '../ui/pin-input';
 import { API, ACTIVE_GROUP_KEY, ACTIVE_GROUP_NAME_KEY, ONBOARDING_SEEN_KEY, GROUP_OPEN_KEY } from 'finkas/core/config';
 import { apiPost } from 'finkas/core/api-client';
-import { setGroupSession } from 'finkas/core/state';
+import { isNativeApp, primeNativeRuntime } from 'finkas/core/native-bridge';
+import { hydrateNativeSessions, setGroupSession } from 'finkas/core/state';
 import { syncOnboardingGroupList } from '../onboarding/mount';
 import { initSkyJourney } from './journey';
 import { INITIAL_DEMO_SALDO, initOnboardingStage } from './onboarding-stage';
@@ -191,7 +192,8 @@ export async function submitPin(): Promise<void> {
     const res = await apiPost<{ sessionToken: string }>(API.VERIFY_PIN, { groupId: active.id, pin });
 
     if (res && res.status && res.data?.sessionToken) {
-      setGroupSession(active.id, res.data.sessionToken);
+      const saving = setGroupSession(active.id, res.data.sessionToken);
+      if (saving) await saving;
       enterApp();
       return;
     }
@@ -402,9 +404,10 @@ const initializePage = () => {
 };
 
 let booted = false;
-export function bootOnboardingPage(): void {
+export async function bootOnboardingPage(): Promise<void> {
   if (booted || typeof document === 'undefined') return;
   booted = true;
+  if (isNativeApp()) await Promise.all([primeNativeRuntime(), hydrateNativeSessions()]);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initializePage);
   else initializePage();
 }

@@ -1,4 +1,5 @@
 import type { AppState, Transaksi } from '../../types/finkas';
+import { isNativeApp, nativeVaultGet, nativeVaultSet, nativeVaultDelete } from './native-bridge';
 import { billingPeriod } from './dues';
 import { normalizePaymentAccount } from './payment-account';
 /**
@@ -6,7 +7,7 @@ import { normalizePaymentAccount } from './payment-account';
  * Centralized application state, cache persistence and session handling.
  *
  * Data reads and writes are authorized by short-lived signed session tokens
- * issued by the API. Tokens live in localStorage (persist across tabs/sessions)
+ * issued by the API. Tokens live in web localStorage or the native vault
  * and are sent as `sessionToken` on every request.
  */
 
@@ -355,37 +356,94 @@ export const resetLedgerState = ({ clearActiveGroup = true }: { clearActiveGroup
 
 /* ── Session tokens ──────────────────────────────────────────────── */
 
-let groupSessions: Record<string, string> = Object.create(null);
-
-try {
-  const raw = getLocalStorage()?.getItem(GROUP_SESSIONS_KEY);
-  if (raw) {
-    const parsed = parseSafeJson(raw, 4);
+const parseGroupSessions = (raw: string) => {
+  const sessions: Record<string, string> = Object.create(null);
+  try {
+    const parsed = raw && parseSafeJson(raw, 4);
     if (isPlainRecord(parsed)) {
       for (const [gid, token] of Object.entries(parsed)) {
-        if (isValidGroupId(gid) && typeof token === 'string' && token) {
-          groupSessions[gid] = token;
-        }
+        if (isValidGroupId(gid) && typeof token === 'string' && token) sessions[gid] = token;
       }
     }
-  }
-} catch (err) {
-  groupSessions = Object.create(null);
+  } catch {}
+  return sessions;
+};
+
+const readWebSession = (key: string) => isNativeApp() ? '' : safelyRead(key);
+let groupSessions = parseGroupSessions(readWebSession(GROUP_SESSIONS_KEY));
+let adminSessionToken = readWebSession(ADMIN_SESSION_KEY);
+let adminRole = readWebSession(ADMIN_ROLE_KEY);
+let adminUserEmail = readWebSession(ADMIN_EMAIL_KEY);
+let adminViewMode: 'admin' | 'anggota' = readWebSession(ADMIN_VIEW_MODE_KEY) === 'anggota' ? 'anggota' : 'admin';
+
+const vaultKeys = {
+  [ADMIN_SESSION_KEY]: 'admin_session',
+  [GROUP_SESSIONS_KEY]: 'group_sessions',
+  [ADMIN_ROLE_KEY]: 'admin_role',
+  [ADMIN_EMAIL_KEY]: 'admin_email',
+  [ADMIN_VIEW_MODE_KEY]: 'admin_view_mode'
+} as const;
+type SessionKey = keyof typeof vaultKeys;
+
+// Serialize writes so a slow login cannot restore a session after logout.
+let vaultWrites = Promise.resolve();
+
+export async function hydrateNativeSessions(): Promise<void> {
+  if (!isNativeApp()) return;
+  await vaultWrites;
+  const load = async (key: SessionKey) => {
+    const legacy = safelyRead(key);
+    const vaultKey = vaultKeys[key];
+    try {
+      const value = await nativeVaultGet(vaultKey);
+      if (value == null && legacy) await nativeVaultSet(vaultKey, legacy);
+      return value ?? legacy;
+    } catch {
+      console.warn('[finkas] Cannot load native session field:', vaultKey);
+      return legacy;
+    } finally {
+      try { getLocalStorage()?.removeItem(key); } catch {
+        console.warn('[finkas] Cannot remove legacy session field:', key);
+      }
+    }
+  };
+  const [token, groups, role, email, mode] = await Promise.all([
+    load(ADMIN_SESSION_KEY), load(GROUP_SESSIONS_KEY), load(ADMIN_ROLE_KEY),
+    load(ADMIN_EMAIL_KEY), load(ADMIN_VIEW_MODE_KEY)
+  ]);
+  adminSessionToken = token;
+  groupSessions = parseGroupSessions(groups);
+  adminRole = role;
+  adminUserEmail = email;
+  adminViewMode = mode === 'anggota' ? 'anggota' : 'admin';
+  emitStateListeners('session');
 }
 
-const persistGroupSessions = () => {
+const persistSessionField = (key: SessionKey, value: string) => {
   try {
-    getLocalStorage()?.setItem(GROUP_SESSIONS_KEY, JSON.stringify(groupSessions));
+    const storage = getLocalStorage();
+    if (isNativeApp()) {
+      const vaultKey = vaultKeys[key];
+      const write = vaultWrites.then(() => value ? nativeVaultSet(vaultKey, value) : nativeVaultDelete(vaultKey));
+      vaultWrites = write.catch(() => console.warn('[finkas] Cannot persist native session field:', vaultKey));
+      storage?.removeItem(key);
+      return write;
+    }
+    if (value) storage?.setItem(key, value);
+    else storage?.removeItem(key);
   } catch (err) {
-    console.warn('[finkas] Cannot persist group sessions:', (err instanceof Error ? err.message : String(err)));
+    console.warn('[finkas] Cannot persist session field:', key, (err instanceof Error ? err.message : String(err)));
   }
 };
+
+const persistGroupSessions = () => persistSessionField(GROUP_SESSIONS_KEY,
+  isNativeApp() && !Object.keys(groupSessions).length ? '' : JSON.stringify(groupSessions));
 
 /** Store the token that authorizes access to a group. */
 export const setGroupSession = (gid: string, token: string) => {
   if (!isValidGroupId(gid) || typeof token !== 'string' || !token) return;
   groupSessions[gid] = token;
-  persistGroupSessions();
+  return persistGroupSessions();
 };
 
 /** Token authorizing access to a group, or '' when it has not been unlocked. */
@@ -403,24 +461,6 @@ export const clearGroupSession = (gid: string) => {
 export const clearAllGroupSessions = () => {
   groupSessions = Object.create(null);
   persistGroupSessions();
-};
-
-let adminSessionToken: string = safelyRead(ADMIN_SESSION_KEY);
-
-let adminRole: string = safelyRead(ADMIN_ROLE_KEY);
-
-let adminUserEmail: string = safelyRead(ADMIN_EMAIL_KEY);
-
-let adminViewMode: 'admin' | 'anggota' = safelyRead(ADMIN_VIEW_MODE_KEY) === 'anggota' ? 'anggota' : 'admin';
-
-const persistSessionField = (key: string, value: string) => {
-  try {
-    const storage = getLocalStorage();
-    if (value) storage?.setItem(key, value);
-    else storage?.removeItem(key);
-  } catch (err) {
-    console.warn('[finkas] Cannot persist session field:', key, (err instanceof Error ? err.message : String(err)));
-  }
 };
 
 /** The admin session token, or '' when not signed in. */

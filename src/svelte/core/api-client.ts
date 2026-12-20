@@ -6,6 +6,7 @@
  * token (see core/state.ts) and the server decides what it is allowed to do.
  */
 
+import { isNativeApp, nativeApiPost } from './native-bridge';
 import { API } from './config';
 import {
   clearAdminSession,
@@ -38,6 +39,7 @@ export const resolveGroupId = (payload?: {groupId?: string}): string =>
  * error — resolves to the parsed body with the status attached. */
 export const apiPost = async <T>(endpoint: string, body: object): Promise<ApiResponse<T>|null> => {
   try {
+    if (isNativeApp()) return await nativeApiPost<T>(endpoint, body);
     const res = await fetch(endpoint, {
       method: 'POST',
       credentials: 'omit',

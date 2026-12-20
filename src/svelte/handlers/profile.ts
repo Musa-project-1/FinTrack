@@ -1,3 +1,4 @@
+import { writeClipboardText } from 'finkas/core/native-bridge';
 import type { ProfileInput } from '../stores/profile.svelte';
 import { syncMemberProfile } from '../mount';
 import { getPinnedMemberId } from '../stores/spotlight.svelte';
@@ -26,7 +27,7 @@ export const copyPassbook = async (btn?: HTMLElement | null) => {
     .join('\n');
   const dialog = document.getElementById('modal-profil-anggota');
   try {
-    await navigator.clipboard.writeText(text);
+    await writeClipboardText(text);
     flashCopyFeedback(btn, dialog?.querySelector<HTMLElement>('.profil-hero') ?? null);
     showToast('Ringkasan Buku Iuran disalin.');
   } catch {

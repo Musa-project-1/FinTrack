@@ -1,10 +1,11 @@
 /**
  * @module offline-store
- * Pure IndexedDB persistence adapter for offline transactions and queueing.
+ * Native and IndexedDB persistence adapter for offline transactions and queueing.
  *
  * Zero UI or network dependencies — acts as a clean storage adapter at the seam.
  */
 
+import { isNativeApp, nativeOfflineAdd, nativeOfflineList, nativeOfflineDelete } from './native-bridge';
 import { OFFLINE_DB_NAME, OFFLINE_DB_VERSION, OFFLINE_STORE_NAME } from './config';
 
 /** Open (or create) the IndexedDB instance for offline queueing. */
@@ -27,6 +28,7 @@ export const openOfflineDB = (): Promise<IDBDatabase> => {
 
 /** Add a payload item to the offline IndexedDB store. */
 export const addOfflineItem = async (item: object): Promise<IDBValidKey> => {
+  if (isNativeApp()) return nativeOfflineAdd(item);
   const db = await openOfflineDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
@@ -37,7 +39,7 @@ export const addOfflineItem = async (item: object): Promise<IDBValidKey> => {
   });
 };
 
-interface OfflineItem {
+export interface OfflineItem {
   id: number;
   queuedAt: string;
   payload: {
@@ -59,6 +61,7 @@ interface OfflineItem {
 
 /** Retrieve all queued items from the offline store. */
 export const getOfflineItems = async (): Promise<OfflineItem[]> => {
+  if (isNativeApp()) return nativeOfflineList();
   const db = await openOfflineDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(OFFLINE_STORE_NAME, 'readonly');
@@ -71,6 +74,7 @@ export const getOfflineItems = async (): Promise<OfflineItem[]> => {
 
 /** Delete a single queued item from the offline store by its key. */
 export const deleteOfflineItem = async (id: number): Promise<void> => {
+  if (isNativeApp()) return nativeOfflineDelete(id);
   const db = await openOfflineDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');

@@ -1,3 +1,4 @@
+import { confirmAction, getPublicOrigin, isNativeApp, writeClipboardText } from 'finkas/core/native-bridge';
 import { resetPinInput, syncPinInput, wirePinInput } from "../ui/pin-input";
 /**
  * @module handlers/groups
@@ -331,7 +332,7 @@ export const copyGroupWhatsAppAction = async (btn?: HTMLElement | null, options?
     return;
   }
   const { nama, pin, email, pwd } = latestCreds;
-  const origin = window.location.origin;
+  const origin = getPublicOrigin();
 
   const lines = [
     `*AKUN KAS & IURAN FINKAS*`,
@@ -348,8 +349,8 @@ export const copyGroupWhatsAppAction = async (btn?: HTMLElement | null, options?
   if (hasPwd) {
     if (options?.includePassword === true) {
       includePwd = true;
-    } else if (typeof window !== "undefined" && typeof window.confirm === "function") {
-      includePwd = window.confirm(
+    } else if (isNativeApp() || (typeof window !== "undefined" && typeof window.confirm === "function")) {
+      includePwd = await confirmAction(
         "Sertakan kata sandi admin dalam teks polos ke clipboard?\n\nPilih OK untuk menyertakan password, atau Batal untuk menyalin tanpa password."
       );
     }
@@ -367,7 +368,7 @@ export const copyGroupWhatsAppAction = async (btn?: HTMLElement | null, options?
   const text = lines.join("\n");
 
   try {
-    await navigator.clipboard.writeText(text);
+    await writeClipboardText(text);
     flashCopyFeedback(btn, document.querySelector<HTMLElement>("#modal-group-credentials .cred-card-box"));
     showToast("Format WhatsApp berhasil disalin ke clipboard!", "success");
   } catch (err) {
@@ -547,7 +548,7 @@ export const submitAddSuperAdminAction = async (e?: Event) => {
 
 /** Hapus email superadmin. */
 export const removeSuperAdminAction = async (email: string | null) => {
-  if (!window.confirm(`Cabut akses Super Admin untuk ${email}?`)) return;
+  if (!await confirmAction(`Cabut akses Super Admin untuk ${email}?`)) return;
   const res = await removeSuperAdminApi(email ?? "");
   if (res.httpStatus === 403 || res.message?.includes("tidak valid") || res.message?.includes("berakhir")) {
     clearAdminSession();

@@ -3,6 +3,7 @@
  * IndexedDB offline queue and synchronization logic.
  */
 
+import { isNativeApp } from './native-bridge';
 import {
   openOfflineDB,
   addOfflineItem,
@@ -58,7 +59,7 @@ const computeInitiatorScope = async (groupId: string): Promise<string> => {
 
 /** Return counts only, excluding legacy rows without a group. */
 export const countQueuedTransactionsByGroup = async () => {
-  if (typeof indexedDB === 'undefined') return {};
+  if (!isNativeApp() && typeof indexedDB === 'undefined') return {};
   try {
     const counts = new Map<string, number>();
     for (const item of await getOfflineItems()) {
@@ -143,7 +144,7 @@ export const queueOfflinePayload = async (payload: {groupId?: string, action?: s
   await addOfflineItem(queuedPayload);
   await emitQueueStatus(targetGid, 'queued');
 
-  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof window !== 'undefined' && 'SyncManager' in window) {
+  if (!isNativeApp() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof window !== 'undefined' && 'SyncManager' in window) {
     try {
       const registration = await navigator.serviceWorker.ready;
       await registration?.sync?.register('finkas-sync-offline');

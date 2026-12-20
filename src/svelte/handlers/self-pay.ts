@@ -1,3 +1,4 @@
+import { writeClipboardText } from 'finkas/core/native-bridge';
 import type { Anggota, DuesLedger, DuesMonth } from '../../types/finkas';
 import type { SelfPayInput } from '../stores/self-pay.svelte';
 import { syncSelfPayMonths } from '../mount';
@@ -155,8 +156,7 @@ export const copySelfPay = async (kind?: string, btn?: HTMLElement | null) => {
   const text = kind === 'account' ? accountNumber : kind === 'amount' && transferAmount ? String(transferAmount) : summary;
   if (!text) return;
   try {
-    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-    await navigator.clipboard.writeText(text);
+    await writeClipboardText(text);
     const surface = btn?.closest?.<HTMLElement>('.self-pay-section')
       || btn?.closest?.<HTMLElement>('.self-pay-preview-wrap')?.querySelector?.<HTMLElement>('.self-pay-preview')
       || null;

@@ -5,6 +5,7 @@
  * Split Ledger Dossier (01-05), and Architectural Colophon WIB footer.
  */
 import { THEME_KEY } from 'finkas/core/config';
+import { writeClipboardText } from 'finkas/core/native-bridge';
 import { initHorizonSpline } from './onboarding-horizon';
 
 export { initHorizonSpline };
@@ -364,7 +365,7 @@ export const initFeatureDossier = ({ reducedMotion, horizonCtrl }: MotionOptions
   let copyTimer = 0;
   copyBtn?.addEventListener('click', () => {
     try {
-      navigator.clipboard?.writeText?.(waText?.textContent || '').catch(() => {});
+      writeClipboardText(waText?.textContent || '').catch(() => {});
     } catch (_) {}
     clearTimeout(copyTimer);
     const lbl = copyBtn.querySelector('span');

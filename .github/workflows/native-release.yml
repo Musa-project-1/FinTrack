@@ -64,9 +64,11 @@ jobs:
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - run: rustup default stable-x86_64-pc-windows-msvc
       - run: npm ci && npm run build
-      - run: npm install --global @tauri-apps/cli@2.13.1
-      - run: tauri build --bundles nsis,msi
+      - shell: bash
         working-directory: native/src-tauri
+        run: |
+          cargo --version && rustc --version
+          npx --yes @tauri-apps/cli@2.13.1 build --bundles nsis,msi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           if-no-files-found: error
@@ -95,8 +97,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - run: npm ci && npm run build
-      - run: npm install --global @tauri-apps/cli@2.13.1
-      - run: tauri build --bundles deb,rpm,appimage
+      - run: npx --yes @tauri-apps/cli@2.13.1 build --bundles deb,rpm,appimage
         working-directory: native/src-tauri
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
@@ -129,16 +130,37 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-      - run: |
-          sdkmanager "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS" "platforms;android-36"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Prepare the runner's Android SDK
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [[ ! -d "$SDK_ROOT" ]]; then
+            echo "Android SDK directory not found: $SDK_ROOT" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.android" "$HOME/.config/.android"
+          export ANDROID_USER_HOME="$HOME/.android" ANDROID_HOME="$SDK_ROOT" ANDROID_SDK_ROOT="$SDK_ROOT"
+          printf '%s\n' "ANDROID_USER_HOME=$ANDROID_USER_HOME" "ANDROID_HOME=$ANDROID_HOME" \
+            "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMGR" ]]; then
+            SDKMGR=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -executable -print -quit)
+          fi
+          if [[ ! -x "$SDKMGR" ]]; then
+            echo "sdkmanager not found in $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          printf '%s\n' "$(dirname "$SDKMGR")" "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDKMGR" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMGR" --sdk_root="$SDK_ROOT" "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS" "platforms;android-36"
+          printf '%s\n' "NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" \
+            "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - run: npm ci && npm run build
-      - run: npm install --global @tauri-apps/cli@2.13.1
-      - run: tauri android init --ci
+      - run: npx --yes @tauri-apps/cli@2.13.1 android init --ci
         working-directory: native/src-tauri
       - name: Build APK and app bundle
         working-directory: native/src-tauri
@@ -147,7 +169,7 @@ jobs:
         run: |
           args=()
           if [[ "$SIGN_RELEASE" != true ]]; then args+=(--debug); fi
-          tauri android build --ci --apk --aab "${args[@]}" --target aarch64 armv7 x86_64
+          npx --yes @tauri-apps/cli@2.13.1 android build --ci --apk --aab "${args[@]}" --target aarch64 --target armv7 --target x86_64
           echo "SIGN_RELEASE=$SIGN_RELEASE" >> "$GITHUB_ENV"
       - name: Sign release artifacts
         if: env.SIGN_RELEASE == 'true'
@@ -185,3 +207,48 @@ jobs:
           path: |
             native/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
             native/src-tauri/gen/android/app/build/outputs/bundle/**/*.aab
+
+  publish-release:
+    needs: [verify-core, build-windows, build-linux, build-android]
+    if: >-
+      ${{ always() && startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref, '-native') &&
+      needs.verify-core.result == 'success' && (needs.build-windows.result == 'success' ||
+      needs.build-linux.result == 'success' || needs.build-android.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Attach installers to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s globstar nullglob
+          mkdir release-installers
+          installers=()
+          for file in release-assets/**/*.{exe,msi,deb,rpm,AppImage,apk,aab}; do
+            [[ -f "$file" ]] || continue
+            installer="release-installers/${file##*/}"
+            if [[ -e "$installer" ]]; then
+              echo "Duplicate installer name: ${file##*/}" >&2
+              exit 1
+            fi
+            cp -- "$file" "$installer"
+            installers+=("$installer")
+          done
+          if ((${#installers[@]} == 0)); then
+            echo "No installer files found in release-assets" >&2
+            exit 1
+          fi
+
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${installers[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${installers[@]}" --draft --verify-tag \
+              --title "Finkas Native $GITHUB_REF_NAME" --generate-notes
+          fi

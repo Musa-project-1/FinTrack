@@ -15,7 +15,7 @@ import { isNativeApp, nativeSaveText } from 'finkas/core/native-bridge';
 
 import { syncCashReport } from '../mount';
 import { getState, getActiveGroupId, getGroupName } from 'finkas/core/state';
-import { getInput, formatRp, showToast } from 'finkas/core/utils';
+import { getInput, formatRp, showToast, revealFileAction } from 'finkas/core/utils';
 import {
   buildMonthlyCashReport,
   formatReportToCSV,
@@ -220,11 +220,11 @@ export const exportMonthlyCashCSV = (targetMonth?: string, options: { allowIncom
   const csv = formatReportToCSV(report);
   const filename = `Laporan_Kas_${report.month}.csv`;
   const mimeType = 'text/csv;charset=utf-8';
-  const success = () => showToast(`Laporan kas ${report.month} (CSV) berhasil diunduh!`, 'success');
+  const success = (path?: string | null) => showToast(`Laporan kas ${report.month} (CSV) berhasil diunduh!`, 'success', revealFileAction(path));
 
   if (isNativeApp()) {
-    void nativeSaveText(filename, csv, mimeType).then(({ saved }) => {
-      if (saved) success();
+    void nativeSaveText(filename, csv, mimeType).then(({ saved, path }) => {
+      if (saved) success(path);
     }).catch(() => showToast('Gagal menyimpan file CSV.', 'error'));
   } else if (typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof Blob !== 'undefined' && typeof URL?.createObjectURL === 'function') {
     const blob = new Blob([csv], { type: mimeType });

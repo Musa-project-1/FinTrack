@@ -1,4 +1,6 @@
-import { confirmAction, isNativeApp, nativeSaveText } from 'finkas/core/native-bridge';
+import {
+  confirmAction, getCachedRuntimeInfo, isNativeApp, nativeAutoBackupGetConfig, nativeAutoBackupRun, nativeOfflineList, nativeSaveText
+} from 'finkas/core/native-bridge';
 import type { SnapshotEnvelope } from '../../types/finkas';
 import { normalizePaymentAccount, validatePaymentAccount } from 'finkas/core/payment-account';
 /**
@@ -18,13 +20,49 @@ import {
   parseSafeJson
 } from 'finkas/core/state';
 import { postToBackend, logAuditEvent } from 'finkas/core/api';
+import { dataRequest } from 'finkas/core/api-client';
 import { requestAppRefresh } from 'finkas/core/mutation';
-import { showToast, isOnline } from 'finkas/core/utils';
+import { showToast, isOnline, revealFileAction } from 'finkas/core/utils';
 import { getOfflineItems } from 'finkas/core/offline-store';
 import { closeModal } from '../ui/modal';
 import { flashDownloadRing, isReducedMotion } from '../ui/ui-moments';
 
 const MAX_BACKUP_FILE_BYTES = 20 * 1024 * 1024;
+
+const runningBackups = new Set<string>();
+export const runAutoBackupIfDue = (groupId = getActiveGroupId()) => runLocalBackup(groupId, false);
+export const runManualAutoBackupNow = () => runLocalBackup(getActiveGroupId(), true);
+
+async function runLocalBackup(groupId: string, manual: boolean) {
+  if (!isNativeApp() || getCachedRuntimeInfo()?.isDesktop === false) return;
+  const skip = (message: string) => { if (manual) showToast(message, 'warning'); };
+  if (!groupId || groupId !== getActiveGroupId() || !getIsAdminSession()) return skip('Masuk sebagai pengurus untuk membuat backup.');
+  if (!isOnline()) return skip('Hubungkan perangkat ke internet untuk membuat backup.');
+  if (runningBackups.has(groupId)) return skip('Backup sedang berjalan.');
+  runningBackups.add(groupId);
+  try {
+    const config = await nativeAutoBackupGetConfig();
+    if (!manual && !config.enabled) return;
+    if (!config.folder) return skip('Pilih folder backup terlebih dahulu.');
+    const last = Date.parse(config.lastBackupAtByGroup[groupId]);
+    if (!manual && Date.now() - last < config.intervalHours * 3600000) return;
+    if ((await nativeOfflineList(groupId)).length) return skip('Sinkronkan antrean offline terlebih dahulu.');
+    if (getActiveGroupId() !== groupId || !getIsAdminSession()) return;
+    const res = await dataRequest<{ snapshot: SnapshotEnvelope }>({ action: 'exportSnapshot', groupId, needsWrite: true });
+    if (getActiveGroupId() !== groupId || !getIsAdminSession()) return;
+    if (!res?.status) return showToast('Gagal mengambil backup dari server.', 'error');
+    const snapshot = res.data?.snapshot;
+    if (!snapshot?.data || !Object.keys(snapshot.data).length) return skip('Snapshot kosong.');
+    if (snapshot.group?.id && snapshot.group.id !== groupId) return showToast('Grup backup tidak sesuai.', 'error');
+    const result = await nativeAutoBackupRun(groupId, JSON.stringify(snapshot, null, 2));
+    if (manual) showToast('Backup lokal berhasil disimpan.', 'success', revealFileAction(result.savedPath));
+    document.dispatchEvent(new CustomEvent('finkas:backup-saved'));
+  } catch {
+    showToast('Backup lokal gagal. Periksa folder dan koneksi.', 'error');
+  } finally {
+    runningBackups.delete(groupId);
+  }
+}
 
 /**
  * Export full JSON snapshot of Finkas database for disaster recovery directly from server.
@@ -68,9 +106,12 @@ export const exportJSONBackup = async (btn?: HTMLElement | null) => {
   const filename = `Finkas_Backup_${gid}_${new Date().toISOString().slice(0, 10)}.json`;
 
   const mimeType = 'application/json;charset=utf-8';
+  let savedPath;
   if (isNativeApp()) {
     try {
-      if (!(await nativeSaveText(filename, jsonStr, mimeType)).saved) return;
+      const result = await nativeSaveText(filename, jsonStr, mimeType);
+      if (!result.saved) return;
+      savedPath = result.path;
     } catch {
       return showToast('Gagal menyimpan file backup.', 'error');
     }
@@ -89,7 +130,7 @@ export const exportJSONBackup = async (btn?: HTMLElement | null) => {
   const trxCount = backupData.stats?.totalTransaksi ?? backupData.data?.transaksi?.length ?? 0;
   const attCount = backupData.stats?.totalAttachments ?? backupData.data?.attachments?.length ?? 0;
   logAuditEvent('BACKUP_DATABASE', `Backup snapshot diunduh (${trxCount} transaksi, ${attCount} bukti)`);
-  showToast('File backup JSON berhasil diunduh dari server!', 'success');
+  showToast('File backup JSON berhasil diunduh dari server!', 'success', revealFileAction(savedPath));
   if (btn?.closest?.('#modal-export') && !isReducedMotion()) {
     const t = setTimeout(() => closeModal('modal-export'), 520);
     (t as unknown as { unref?: () => void })?.unref?.();

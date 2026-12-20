@@ -2,10 +2,18 @@
 
 The Tauri 2 shell in `src-tauri` embeds the same Vite `dist/` used by the PWA. The TypeScript bridge in `src/svelte/core/native-bridge.ts` selects IPC only when the WebView provides a callable `__TAURI_INTERNALS__.invoke`. Web clients keep fetch, IndexedDB, local sessions and the service worker. Native clients skip service worker registration and background sync.
 
+## Native v1.1
+
+The app opens the group picker on first launch. Desktop windows show the active group in the title. Use **Buka Folder** after saving a CSV, JSON backup or receipt. The tray menu opens a new transaction, refreshes data or toggles privacy. Desktop shortcuts use Ctrl or Cmd with N for transactions, 1/2/3 for dues, history and statistics, R for refresh and Shift+P for privacy. Only the privacy shortcut stays active inside forms and dialogs.
+
+OS notifications report completed offline uploads and new remote changes without exposing balances. Enable **Privasi Otomatis saat Jendela Tidak Aktif** under **Tampilan & Bahasa** to mask balances while unfocused. Refocusing restores manual privacy.
+
+On desktop, choose a private folder under **Auto-Backup Lokal (Pengurus)**. **Backup Sekarang** saves a server snapshot on demand. When enabled, automatic backups run after successful remote syncs for signed-in administrators with an empty offline queue. The interval is 1–720 hours (default 24). Retention is 1–100 files per group (default 10). Older matching files are pruned. **These JSON files contain plaintext ledger and attachment data.** Restrict access to the folder.
+
 ## Data and security
 
 - `crates/finkas-core` provides the restricted API proxy, SQLite offline queue, vault, external URL checks and accounting tests. The server still authorizes each request. Never package server credentials.
-- The WebView stays local. Rust permits only the configured API endpoints, refuses redirects and limits external HTTPS links to WhatsApp and the public Finkas origins. Google Super Admin sign-in is unavailable in native v1.0. Use the master password.
+- The WebView stays local. Rust permits only the configured API endpoints, refuses redirects and limits external HTTPS links to WhatsApp, the public Finkas origins and Finkas GitHub releases. Google Super Admin sign-in is unavailable in native builds. Use the master password.
 - Startup migrates five legacy session fields out of WebView local storage. Windows uses the OS keyring. Linux can fall back to private files. **Android and the Linux file fallback store plaintext in app-private files.** Replace the Android fallback with Keystore-backed protection before distributing to users. Ledger caches and the SQLite queue also contain sensitive data.
 - Desktop exports use a save dialog. Android replaces same-named files atomically under the app's private `exports/` directory. Print previews use temporary HTML with a restrictive CSP. Opening private files in an external viewer can fail on Android.
 
@@ -43,7 +51,7 @@ cargo check --manifest-path native/Cargo.toml -p finkas-tauri --features tauri/c
 
 Run **Actions → Native release → Run workflow** with an optional `api_base_url`, or push a tag matching `v*-native`. The workflow in `.github/workflows/native-release.yml` verifies the frontend and Rust workspace, then uploads Windows NSIS and MSI, Linux DEB, RPM and AppImage, and Android APK and AAB artifacts to the run.
 
-Set all four repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` for release signing. With any secret missing, the workflow produces debug builds for testing. Download and extract the Android artifact. Enable USB debugging on a test device, authorize the computer and run the following with Android SDK Platform Tools, substituting the actual APK path.
+Android uses NDK 28 and API 24 Clang for arm64, armv7 and x86_64. Set all four repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` for an aligned, signed APK and signed AAB. With any secret missing, the workflow builds only a debug APK for testing. Download and extract the Android artifact. Enable USB debugging on a test device, authorize the computer and run the following with Android SDK Platform Tools, substituting the actual APK path.
 
 ```sh
 adb devices
@@ -51,3 +59,11 @@ adb install -r path/to/finkas.apk
 ```
 
 Test PIN sign-in, restart, offline queue replay, repeated exports and print preview. Updates require the same signing key. Use a fresh test profile when switching keys to avoid losing queued transactions.
+
+## Desktop updater
+
+Use **Periksa Pembaruan** in About or **Tampilan & Bahasa**. Android and desktop builds without updater keys check GitHub Releases and offer **Unduh Rilis**. Signed desktop builds ask for confirmation before installation and restart.
+
+Generate the key pair once on a trusted machine outside the checkout with `tauri signer generate -w finkas.key`. Keep a secure backup of the private key and password. Set GitHub Actions secrets `TAURI_SIGNING_PRIVATE_KEY` to the contents of `finkas.key`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password and `TAURI_UPDATER_PUBKEY` to the contents of `finkas.key.pub`. Use the same key pair for subsequent releases. CI enables updater artifacts only when both keys are present.
+
+Before publishing a signed release, attach a Tauri v2 `latest.json` manifest to the draft alongside the installers and their `.sig` files. Set `version` to the native version without the tag suffix. Under `platforms`, give `windows-x86_64` and `linux-x86_64` the HTTPS release asset `url` and matching `.sig` file contents as `signature` for the Windows installer and Linux AppImage. Verify the published manifest is available at `https://github.com/Musa-project-1/FinTrack/releases/latest/download/latest.json`. A missing manifest prevents signed builds from checking for updates.

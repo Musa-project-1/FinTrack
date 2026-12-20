@@ -1,16 +1,25 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use finkas_core::{
-    external_url::validate_external_url, ApiProxy, ApiResponse, OfflineQueue, SecretVault,
+    auto_backup::{write_backup, AutoBackupConfig, AutoBackupStore},
+    external_url::validate_external_url,
+    ApiProxy, ApiResponse, OfflineQueue, SecretVault,
 };
 use serde_json::{json, Value};
-use std::{io::Write, sync::Mutex};
-#[cfg(mobile)]
-use tauri::Manager;
-use tauri::{AppHandle, State};
+use std::{
+    collections::{HashSet, VecDeque},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
+#[cfg(desktop)]
+use tauri_plugin_updater::UpdaterExt;
 
+type Backups<'a> = State<'a, Mutex<AutoBackupStore>>;
 type Queue<'a> = State<'a, Mutex<OfflineQueue>>;
 type Vault<'a> = State<'a, Mutex<Box<dyn SecretVault>>>;
 
@@ -19,9 +28,281 @@ fn error(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-pub fn finkas_runtime_info(app: AppHandle, api: State<'_, ApiProxy>) -> Value {
-    json!({"platform":std::env::consts::OS, "version":app.package_info().version.to_string(),
-        "apiBaseUrl":api.origin(), "publicOrigin":api.public_origin()})
+pub fn finkas_runtime_info(
+    app: AppHandle,
+    api: State<'_, ApiProxy>,
+    vault: Vault<'_>,
+) -> Result<Value, String> {
+    Ok(json!({
+        "platform": std::env::consts::OS,
+        "version": app.package_info().version.to_string(),
+        "apiBaseUrl": api.origin(),
+        "publicOrigin": api.public_origin(),
+        "isDesktop": cfg!(desktop),
+        "vaultMode": vault.lock().map_err(error)?.mode(),
+        "updaterSigned": crate::updater_signed(),
+    }))
+}
+
+fn display_text(text: &str, limit: usize) -> String {
+    text.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(limit)
+        .collect()
+}
+
+#[test]
+fn display_text_strips_controls_and_limits_unicode_characters() {
+    assert_eq!(display_text("  Kas\0\n界abc  ", 4), "Kas界");
+    assert_eq!(display_text(&"界".repeat(401), 400).chars().count(), 400);
+}
+
+#[tauri::command]
+pub fn finkas_set_window_title(app: AppHandle, title: String) -> Result<(), String> {
+    #[cfg(desktop)]
+    app.get_webview_window("main")
+        .ok_or("Main window unavailable")?
+        .set_title(&display_text(&title, 120))
+        .map_err(error)?;
+    #[cfg(mobile)]
+    let _ = (app, title);
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct RevealAllowlist(Mutex<VecDeque<PathBuf>>);
+
+impl RevealAllowlist {
+    fn record(&self, path: &Path) -> Result<(), String> {
+        let mut paths = self.0.lock().map_err(error)?;
+        paths.push_front(path.to_owned());
+        paths.truncate(64);
+        Ok(())
+    }
+
+    #[cfg(any(desktop, test))]
+    fn lookup(&self, path: &Path) -> Result<PathBuf, String> {
+        self.0
+            .lock()
+            .map_err(error)?
+            .iter()
+            .find(|saved| saved.as_os_str() == path.as_os_str())
+            .cloned()
+            .ok_or_else(|| "Invalid file path".into())
+    }
+}
+
+#[test]
+fn reveal_only_recent_saves() {
+    let paths = RevealAllowlist::default();
+    for i in 0..64 {
+        paths.record(Path::new(&format!("{i}.json"))).unwrap();
+    }
+    let first = Path::new("0.json");
+    assert_eq!(paths.lookup(first).unwrap(), first);
+    paths.record(Path::new("64.json")).unwrap();
+    assert!(paths.lookup(first).is_err());
+    assert!(paths.lookup(Path::new("1.json")).is_ok());
+    assert!(paths.lookup(Path::new("64.json")).is_ok());
+    assert!(paths.lookup(Path::new("other.json")).is_err());
+    assert!(paths.lookup(Path::new(r"\\host\share\file")).is_err());
+}
+
+#[tauri::command]
+pub async fn finkas_reveal_file(app: AppHandle, path: String) -> Result<bool, String> {
+    #[cfg(desktop)]
+    {
+        let path = app.state::<RevealAllowlist>().lookup(Path::new(&path))?;
+        if !path.is_file() {
+            return Err("Invalid file path".into());
+        }
+        app.opener().reveal_item_in_dir(&path).map_err(error)?;
+        Ok(true)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, path);
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub async fn finkas_notify(app: AppHandle, title: String, body: String) -> Result<bool, String> {
+    Ok(app
+        .notification()
+        .builder()
+        .title(display_text(&title, 120))
+        .body(display_text(&body, 400))
+        .show()
+        .is_ok())
+}
+
+#[tauri::command]
+pub async fn finkas_auto_backup_get_config(store: Backups<'_>) -> Result<AutoBackupConfig, String> {
+    store.lock().map_err(error)?.load().map_err(error)
+}
+
+#[derive(Default)]
+pub struct PickedFolders(Mutex<HashSet<PathBuf>>);
+
+#[tauri::command]
+pub async fn finkas_auto_backup_pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(desktop)]
+    if let Some(folder) = app.dialog().file().blocking_pick_folder() {
+        let path = folder.into_path().map_err(error)?;
+        let path = path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "Invalid folder path")?;
+        app.state::<PickedFolders>()
+            .0
+            .lock()
+            .map_err(error)?
+            .insert(PathBuf::from(&path));
+        return Ok(Some(path));
+    }
+    #[cfg(mobile)]
+    let _ = app;
+    Ok(None)
+}
+
+fn validate_backup_folder(
+    enabled: bool,
+    folder: Option<&str>,
+    current: Option<&str>,
+    picked: &PickedFolders,
+) -> Result<(), String> {
+    let Some(folder) = folder else {
+        return if enabled {
+            Err("Missing backup folder".into())
+        } else {
+            Ok(())
+        };
+    };
+    let path = Path::new(folder);
+    if current != Some(folder)
+        && !picked
+            .0
+            .lock()
+            .map_err(error)?
+            .get(path)
+            .is_some_and(|chosen| chosen.as_os_str() == path.as_os_str())
+    {
+        return Err("Invalid backup folder".into());
+    }
+    if enabled && !path.is_dir() {
+        return Err("Invalid backup folder".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn backup_folder_requires_picker_or_current_config() {
+    let picked = PickedFolders::default();
+    let validate =
+        |enabled, folder, current| validate_backup_folder(enabled, folder, current, &picked);
+    assert!(validate(true, None, None).is_err());
+    assert!(validate(false, None, None).is_ok());
+    assert!(validate(false, Some(r"\\host\share"), None).is_err());
+    assert!(validate(true, Some("."), None).is_err());
+    assert!(validate(true, Some("."), Some(".")).is_ok());
+    picked.0.lock().unwrap().insert(PathBuf::from("."));
+    assert!(validate(true, Some("."), None).is_ok());
+}
+
+#[tauri::command]
+pub async fn finkas_auto_backup_set_config(
+    store: Backups<'_>,
+    picked: State<'_, PickedFolders>,
+    enabled: bool,
+    folder: Option<String>,
+    interval_hours: u32,
+    max_files: usize,
+) -> Result<AutoBackupConfig, String> {
+    let store = store.lock().map_err(error)?;
+    let current = store.load().map_err(error)?;
+    validate_backup_folder(
+        enabled,
+        folder.as_deref(),
+        current.folder.as_deref(),
+        &picked,
+    )?;
+    store
+        .save(AutoBackupConfig {
+            enabled,
+            folder,
+            interval_hours,
+            max_files,
+            ..current
+        })
+        .map_err(error)
+}
+
+#[tauri::command]
+pub async fn finkas_auto_backup_run(
+    store: Backups<'_>,
+    reveals: State<'_, RevealAllowlist>,
+    group_id: String,
+    snapshot_json: String,
+) -> Result<Value, String> {
+    let store = store.lock().map_err(error)?;
+    let mut config = store.load().map_err(error)?;
+    let folder = config.folder.as_deref().ok_or("Missing backup folder")?;
+    let result = write_backup(
+        Path::new(folder),
+        &group_id,
+        &snapshot_json,
+        config.max_files,
+    )
+    .map_err(error)?;
+    config
+        .last_backup_at_by_group
+        .insert(group_id, result.timestamp.clone());
+    store.save(config).map_err(error)?;
+    reveals.record(&result.saved_path)?;
+    Ok(json!(result))
+}
+
+#[tauri::command]
+pub async fn finkas_check_update(app: AppHandle) -> Result<Value, String> {
+    let version = app.package_info().version.to_string();
+    #[cfg(desktop)]
+    if crate::updater_signed() {
+        use finkas_core::updater::{UpdateCheckResult, GITHUB_RELEASES_WEB};
+        let update = app.updater().map_err(error)?.check().await.map_err(error)?;
+        return Ok(json!(UpdateCheckResult {
+            available: update.is_some(),
+            current_version: version,
+            latest_version: update.as_ref().map(|u| u.version.clone()),
+            release_url: GITHUB_RELEASES_WEB.into(),
+            notes: update
+                .and_then(|u| u.body)
+                .map(|s| s.chars().take(1200).collect()),
+            can_install_in_app: true,
+        }));
+    }
+    Ok(json!(
+        finkas_core::updater::check_github_release(&version, None).await?
+    ))
+}
+
+#[tauri::command]
+pub async fn finkas_install_update(app: AppHandle) -> Result<bool, String> {
+    #[cfg(desktop)]
+    if crate::updater_signed() {
+        let Some(update) = app.updater().map_err(error)?.check().await.map_err(error)? else {
+            return Ok(false);
+        };
+        update
+            .download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(error)?;
+        app.restart();
+    }
+    #[cfg(mobile)]
+    let _ = app;
+    Err("Pembaruan otomatis bertanda tangan belum dikonfigurasi pada build ini.".into())
 }
 
 #[tauri::command]
@@ -149,6 +430,8 @@ pub async fn finkas_save_file(
     tmp.write_all(&bytes).map_err(error)?;
     tmp.as_file().sync_all().map_err(error)?;
     tmp.persist(&path).map_err(error)?;
+    #[cfg(desktop)]
+    app.state::<RevealAllowlist>().record(&path)?;
     Ok(json!({"saved":true,"path":path}))
 }
 

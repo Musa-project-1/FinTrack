@@ -1,7 +1,15 @@
 <script lang="ts">
+  import { isNativeApp, nativeRuntimeInfo, getCachedRuntimeInfo } from 'finkas/core/native-bridge';
+  import NativeUpdateButton from './NativeUpdateButton.svelte';
   import { appStore } from '../../stores/app.svelte';
   import { closeModal } from '../../ui/modal';
   import { handleStealthBadgeClick, logoutAdminAction } from '../../handlers/auth';
+
+  const nativeApp = isNativeApp();
+  let runtime = $state.raw(nativeApp ? getCachedRuntimeInfo() : null);
+  if (nativeApp) void nativeRuntimeInfo().then(info => runtime = info).catch(() => {});
+  const version = $derived(nativeApp ? runtime?.version || '1.1.0' : '1.0.0');
+  const platform = $derived(runtime?.platform || '');
 
   const onClose = (id: string) => (e: MouseEvent) => { e.stopPropagation(); closeModal(id); };
   const onStealth = (e: MouseEvent) => { e.stopPropagation(); handleStealthBadgeClick(); };
@@ -136,7 +144,7 @@
 
         <div class="about-title-row">
           <h2 class="about-name" id="modal-about-title">Finkas</h2>
-          <span class="about-ver-pill">v1.0.0</span>
+          <span class="about-ver-pill">v{version}</span>
         </div>
         <p class="about-tagline">Pembukuan kas kelompok yang sederhana dan jujur.</p>
       </div>
@@ -151,18 +159,25 @@
         <dl class="about-meta">
           <div class="about-meta-row">
             <dt class="about-meta-label"><i class="ph ph-tag" aria-hidden="true"></i><span>Versi</span></dt>
-            <dd class="about-meta-val">1.0.0</dd>
+            <dd class="about-meta-val">{version}</dd>
           </div>
           <div class="about-meta-row">
             <dt class="about-meta-label"><i class="ph ph-devices" aria-hidden="true"></i><span>Platform</span></dt>
-            <dd class="about-meta-val">Progressive Web App</dd>
+            <dd class="about-meta-val">{#if !nativeApp}Progressive Web App{:else if !runtime}Finkas Native{:else if platform === 'android'}Finkas Android{:else}Finkas Desktop ({platform.charAt(0).toUpperCase() + platform.slice(1)}){/if}</dd>
           </div>
+          {#if nativeApp && runtime}
+            <div class="about-meta-row">
+              <dt class="about-meta-label"><i class="ph ph-database" aria-hidden="true"></i><span>Penyimpanan</span></dt>
+              <dd class="about-meta-val">{runtime.vaultMode === 'os-keyring' ? 'OS Keyring' : 'Vault Privat'} · SQLite WAL</dd>
+            </div>
+          {/if}
           <div class="about-meta-row">
             <dt class="about-meta-label"><i class="ph ph-cloud-check" aria-hidden="true"></i><span>Backend</span></dt>
             <dd class="about-meta-val">Cloud Firestore</dd>
           </div>
         </dl>
 
+        {#if nativeApp}<NativeUpdateButton />{/if}
         <p class="about-copy">&copy; 2025 Finkas. Dibuat dengan <i class="ph-fill ph-heart about-heart" aria-hidden="true"></i> untuk pengelolaan kas yang lebih baik.</p>
       </div>
 
@@ -181,9 +196,7 @@
   :global {
     /* === HYBRID KINETIC ADMIN SIGN-IN SHEET (#modal-login) === */
 
-    #modal-login:modal {
-      overscroll-behavior: contain;
-    }
+    #modal-login:modal { overscroll-behavior: contain; }
 
     #modal-login::backdrop {
       overflow: hidden;
@@ -252,9 +265,7 @@
       outline-offset: 2px;
     }
 
-    #modal-login .auth-header-copy {
-      min-width: 0;
-    }
+    #modal-login .auth-header-copy { min-width: 0; }
 
     #modal-login .auth-header-copy h2 {
       font-family: var(--font-display);
@@ -491,13 +502,8 @@
       transition: color 180ms ease;
     }
 
-    #modal-login .auth-input-shell:focus-within .auth-input-icon {
-      color: var(--accent-strong);
-    }
-
-    #modal-login .auth-input-shell:has(input[aria-invalid="true"]) .auth-input-icon {
-      color: var(--danger);
-    }
+    #modal-login .auth-input-shell:focus-within .auth-input-icon { color: var(--accent-strong); }
+    #modal-login .auth-input-shell:has(input[aria-invalid="true"]) .auth-input-icon { color: var(--danger); }
 
     #modal-login .auth-input {
       flex: 1;

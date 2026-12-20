@@ -1,7 +1,63 @@
 <script lang="ts">
   import { closeModal } from '../../ui/modal';
   import { setBgTexture, setLanguage, setPalette, setTheme } from '../../ui/theme';
-  import { setCurrencyFormat, setIndicatorStyle } from '../../handlers/navigation';
+  import { getAutoPrivacyOnBlur, setAutoPrivacyOnBlur, setCurrencyFormat, setIndicatorStyle } from '../../handlers/navigation';
+  import { onMount } from 'svelte';
+  import {
+    isNativeApp, nativeRuntimeInfo, nativeAutoBackupGetConfig, nativeAutoBackupPickFolder,
+    nativeAutoBackupSetConfig, type AutoBackupConfig
+  } from 'finkas/core/native-bridge';
+  import { showToast } from 'finkas/core/utils';
+  import { appStore } from '../../stores/app.svelte';
+  import { runManualAutoBackupNow } from '../../handlers/backup';
+  import NativeUpdateButton from './NativeUpdateButton.svelte';
+
+  const nativeApp = isNativeApp();
+  let isDesktop = $state(false);
+  let config = $state.raw<AutoBackupConfig>();
+  let busy = $state(false);
+  const lastBackup = $derived(config?.lastBackupAtByGroup[appStore.activeGroupId]);
+
+  async function loadBackup() {
+    if (!isDesktop) return;
+    try {
+      config = await nativeAutoBackupGetConfig();
+    } catch {
+      showToast('Gagal membaca pengaturan backup.', 'error');
+    }
+  }
+
+  if (nativeApp) onMount(() => {
+    void nativeRuntimeInfo().then(info => {
+      isDesktop = info.isDesktop;
+      return loadBackup();
+    }).catch(() => {});
+    document.addEventListener('finkas:backup-saved', loadBackup);
+    return () => document.removeEventListener('finkas:backup-saved', loadBackup);
+  });
+
+  async function saveBackup(change: Partial<AutoBackupConfig>) {
+    if (!config || busy) return;
+    busy = true;
+    try {
+      const next = { ...config, ...change };
+      if (change.folder === null || (next.enabled && !next.folder)) {
+        next.folder = await nativeAutoBackupPickFolder();
+        if (!next.folder) return;
+      }
+      config = await nativeAutoBackupSetConfig(next);
+    } catch {
+      showToast('Gagal menyimpan pengaturan backup.', 'error');
+    } finally {
+      config = { ...config };
+      busy = false;
+    }
+  }
+
+  function changeLimit(input: HTMLInputElement, key: 'intervalHours' | 'maxFiles') {
+    if (input.checkValidity()) void saveBackup({ [key]: input.valueAsNumber });
+    else if (config) input.value = String(config[key]);
+  }
 
   const onClose = (e: MouseEvent) => { e.stopPropagation(); closeModal('modal-tampilan'); };
   const onLang = (lang: 'id' | 'en') => (e: MouseEvent) => { e.stopPropagation(); setLanguage(lang); };
@@ -198,6 +254,43 @@
 <input checked id="kasi-enabled" role="switch" type="checkbox">
 </label>
 </section>
+{#if nativeApp}
+  <section class="tampilan-section native-settings-section" aria-labelledby="native-settings-label">
+    <span class="tampilan-sec-label" id="native-settings-label">Aplikasi Native</span>
+    <label class="kasi-setting" for="native-auto-privacy-blur">
+      <span class="tampilan-card-title">Privasi Otomatis saat Jendela Tidak Aktif</span>
+      <input id="native-auto-privacy-blur" type="checkbox" role="switch" checked={getAutoPrivacyOnBlur()}
+        onchange={e => setAutoPrivacyOnBlur(e.currentTarget.checked)}>
+    </label>
+    {#if isDesktop && config}
+      <fieldset disabled={busy || !appStore.isAdminSession} class="native-backup">
+        <label class="kasi-setting" for="native-auto-backup-enabled">
+          <span class="tampilan-card-title">Auto-Backup Lokal (Pengurus)</span>
+          <input id="native-auto-backup-enabled" type="checkbox" role="switch" checked={config.enabled}
+            onchange={e => saveBackup({ enabled: e.currentTarget.checked })}>
+        </label>
+        <div class="native-row">
+          <span class="native-folder">{appStore.isAdminSession ? config.folder || 'Belum ada folder' : 'Masuk sebagai pengurus'}</span>
+          <button type="button" class="btn btn-secondary" onclick={() => saveBackup({ folder: null })}>Pilih Folder</button>
+        </div>
+        <div class="native-row">
+          <label>Interval (jam)
+            <input type="number" min="1" max="720" required value={config.intervalHours} onchange={e => changeLimit(e.currentTarget, 'intervalHours')}>
+          </label>
+          <label>Maks. berkas per grup
+            <input type="number" min="1" max="100" required value={config.maxFiles} onchange={e => changeLimit(e.currentTarget, 'maxFiles')}>
+          </label>
+        </div>
+        <div class="native-row">
+          <small>Backup terakhir · {lastBackup ? new Date(lastBackup).toLocaleString('id-ID') : 'Belum pernah'}</small>
+          <button type="button" class="btn btn-secondary" disabled={!config.folder}
+            onclick={runManualAutoBackupNow}>Backup Sekarang</button>
+        </div>
+      </fieldset>
+    {/if}
+    <div class="native-row"><strong>Pembaruan Aplikasi</strong><NativeUpdateButton /></div>
+  </section>
+{/if}
     </div>
     <div class="hybrid-settings-footer">
       <span id="tampilan-footer-note">Pengaturan tersimpan otomatis di perangkat ini.</span>
@@ -207,6 +300,45 @@
 </dialog>
 
 <style>
+  .native-settings-section, .native-backup {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+    color: var(--text-main);
+    font-size: 13px;
+  }
+  .native-backup {
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface-2);
+  }
+  .native-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .native-folder, .native-row small {
+    flex: 1 1 140px;
+    overflow-wrap: anywhere;
+    color: var(--text-muted);
+  }
+  .native-folder, .native-row input {
+    font-family: var(--font-mono);
+  }
+  .native-row input {
+    width: 5rem;
+    padding: 6px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    color: var(--text-main);
+    background: var(--surface);
+    accent-color: var(--accent);
+  }
+
   :global {
     /* === TAMPILAN SEGMENTED MODAL (VERCEL / LINEAR BENCHMARK) === */
     .tampilan-segmented-modal {

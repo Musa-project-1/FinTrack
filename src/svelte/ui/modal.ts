@@ -4,6 +4,7 @@
  */
 
 import { promoteToastLayer } from 'finkas/core/utils';
+import { isNativeApp } from 'finkas/core/native-bridge';
 
 export {
   filterKategori, updateCounterOps, updateCounterIuran, pilihSemuaIuran,
@@ -34,6 +35,18 @@ const canTransitionDisplay = () => {
 
 export const getActiveModalId = () => activeModalStack.at(-1)?.id;
 
+// A modal makes buttons outside its subtree inert, even in a visible popover.
+let toastHome: HTMLElement | null = null;
+function positionNativeToasts() {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  toastHome ??= container.parentElement;
+  const dialog = activeModalStack.at(-1);
+  (dialog ?? toastHome)?.append(container);
+  if (!dialog) toastHome = null;
+  promoteToastLayer(container);
+}
+
 const syncMenuButtonExpanded = (open: boolean) => {
   const menuBtn = document.getElementById('btn-header-menu');
   if (!menuBtn) return;
@@ -45,6 +58,7 @@ const finishClose = (el: HTMLDialogElement) => {
   const index = activeModalStack.indexOf(el);
   if (index === -1) return;
   activeModalStack.splice(index, 1);
+  if (isNativeApp()) positionNativeToasts();
   el.classList.remove('active');
   if (el.id === 'modal-menu') syncMenuButtonExpanded(false);
   if (el.id === 'modal-confirm-action') pendingConfirmAction = null;
@@ -115,8 +129,9 @@ export const openModal = (id: string) => {
   safeFocus?.setAttribute('autofocus', '');
   el.showModal();
   if (safeFocus && !hadAutofocus) safeFocus.removeAttribute('autofocus');
-  promoteToastLayer();
+  if (!isNativeApp()) promoteToastLayer();
   activeModalStack.push(el);
+  if (isNativeApp()) positionNativeToasts();
   el.classList.add('active');
   if (id === 'modal-menu') syncMenuButtonExpanded(true);
   document.body.classList.add('modal-open');

@@ -18,6 +18,7 @@
  */
 
 import { checkGroupUpdate } from './api';
+import { isNativeApp, nativeNotify } from './native-bridge';
 import { isOnline, showToast } from './utils';
 import { getActiveGroupId, getState, isPlainRecord, isValidGroupId } from './state';
 
@@ -36,6 +37,7 @@ interface GroupSyncState {
 }
 
 const groupSyncStates: Map<string, GroupSyncState> = new Map();
+const lastNotifiedAt = new Map<string, string | null>();
 
 /** Get or create the sync state record for a given group. */
 const getOrCreateGroupSyncState = (groupId: string|null): GroupSyncState => {
@@ -209,6 +211,10 @@ export async function checkForUpdate() {
   }
 
   if (hasUpdate) {
+    if (isNativeApp() && !currentState.hasRemoteUpdate && lastNotifiedAt.get(checkGroupId) !== updatedAt) {
+      lastNotifiedAt.set(checkGroupId, updatedAt);
+      void nativeNotify('Finkas — Data Kas Diperbarui', 'Ada catatan kas baru dari pengurus lain. Buka Finkas untuk memuat ulang.').catch(() => {});
+    }
     markHasUpdate(checkGroupId);
   }
 }

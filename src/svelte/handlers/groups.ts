@@ -1,4 +1,4 @@
-import { confirmAction, getPublicOrigin, isNativeApp, writeClipboardText } from 'finkas/core/native-bridge';
+import { confirmAction, getPublicOrigin, isNativeApp, nativeSetWindowTitle, writeClipboardText } from 'finkas/core/native-bridge';
 import { resetPinInput, syncPinInput, wirePinInput } from "../ui/pin-input";
 /**
  * @module handlers/groups
@@ -23,6 +23,7 @@ import {
   resetLedgerState,
   setActiveGroupId,
   setGroups,
+  subscribeState,
   setGroupSession
 } from "finkas/core/state";
 import {
@@ -683,12 +684,24 @@ export const submitRemoveGroup = async (id: string, typedName: string) => {
   } finally { setGroupFlowBusy(false); }
 };
 
+export function syncNativeWindowTitle(groupName?: string) {
+  if (isNativeApp()) void nativeSetWindowTitle(groupName ? `Finkas — ${groupName}` : 'Finkas').catch(() => {});
+}
+
 /** Init UI multi-grup saat boot. */
 export const initGroupsUI = (onGroupChanged?: () => void) => {
   window.addEventListener("finkas:group-changed", () => { onGroupChanged?.(); });
 
   const activeGid = getActiveGroupId();
   const savedName = localStorage.getItem(ACTIVE_GROUP_NAME_KEY) || "";
+  if (isNativeApp()) {
+    syncNativeWindowTitle(activeGid ? savedName : undefined);
+    subscribeState(change => {
+      if (change !== 'groups') return;
+      const active = getGroups().find(group => group.id === getActiveGroupId());
+      if (active) syncNativeWindowTitle(active.nama);
+    });
+  }
   if (savedName) document.getElementById("app-group-name")?.replaceChildren(document.createTextNode(savedName));
 
   if (activeGid) {
@@ -696,7 +709,9 @@ export const initGroupsUI = (onGroupChanged?: () => void) => {
     window.dispatchEvent(new CustomEvent("finkas:group-changed", { detail: { groupId: activeGid, previousGroupId: "" } }));
   } else {
     const hasSeenOnboarding = localStorage.getItem(ONBOARDING_SEEN_KEY);
-    if (!hasSeenOnboarding) {
+    if (isNativeApp()) {
+      localStorage.setItem(ONBOARDING_SEEN_KEY, '1');
+    } else if (!hasSeenOnboarding) {
       window.location.replace("onboarding.html");
       return;
     }

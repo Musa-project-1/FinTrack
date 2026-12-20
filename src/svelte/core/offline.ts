@@ -319,6 +319,7 @@ export const syncOfflineTransactions = (onSuccess?: () => void): Promise<void> =
         ? `Sinkronisasi selesai: ${successCount} transaksi dicatat, ${duplicateCount} dilewati (sudah lunas).`
         : `Terkirim ${successCount} transaksi tertunda.`;
       showToast(skippedOtherGroup > 0 ? `${msg} ${skippedOtherGroup} antrean grup lain menunggu.` : msg, 'success');
+      if (isNativeApp() && successCount > 0) window.dispatchEvent(new CustomEvent('finkas:offline-synced'));
       if (onSuccess) onSuccess();
     } else if (skippedOtherGroup > 0) {
       showToast(`${skippedOtherGroup} antrean milik grup lain – pindah grup untuk mengirim.`, 'info');

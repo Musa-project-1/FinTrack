@@ -3,7 +3,7 @@ import type { Transaksi } from '../../types/finkas';
 import { getReceiptData, renderReceiptHtml } from './receipt';
 import { NAMA_BULAN } from "finkas/core/config";
 import { getState, currentRekapYear } from "finkas/core/state";
-import { formatRp, showToast, escapeHtml } from "finkas/core/utils";
+import { formatRp, showToast, escapeHtml, revealFileAction } from "finkas/core/utils";
 import { createDuesLedger, billingPeriod } from "finkas/core/dues";
 import { escapeCsvFormula } from "finkas/core/cash-report";
 import { closeModal } from "../ui/modal";
@@ -203,8 +203,8 @@ export const exportToCSV = (btn?: HTMLElement | null) => {
   const filename = `Laporan_Kas_${new Date().toISOString().slice(0, 10)}.csv`;
   const mimeType = 'text/csv;charset=utf-8';
   if (isNativeApp()) {
-    return nativeSaveText(filename, content, mimeType).then(({ saved }) => {
-      if (saved) onSaved();
+    return nativeSaveText(filename, content, mimeType).then(({ saved, path }) => {
+      if (saved) onSaved(path);
     }).catch(() => showToast('Gagal menyimpan file CSV.', 'error'));
   }
   const blob = new Blob([content], { type: mimeType });
@@ -218,10 +218,10 @@ export const exportToCSV = (btn?: HTMLElement | null) => {
   URL.revokeObjectURL(url);
   onSaved();
 
-  function onSaved() {
+  function onSaved(path?: string | null) {
     flashDownloadRing(btn, 'Terunduh');
     trackEvent('export_csv', { count: state.transaksi.length });
-    showToast('File Excel (CSV) diunduh!');
+    showToast('File Excel (CSV) diunduh!', 'success', revealFileAction(path));
     if (btn?.closest?.('#modal-export') && !isReducedMotion()) {
       const t = setTimeout(() => closeModal('modal-export'), 520);
       (t as unknown as { unref?: () => void })?.unref?.();

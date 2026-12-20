@@ -14,7 +14,7 @@ type AttachmentFile = { base64: string; type: string; name: string; size: number
  *
  * Files are limited to JPEG, PNG, WebP, and PDF up to 512 KiB.
  */
-import { buttonIcon, isOnline, showToast } from 'finkas/core/utils';
+import { buttonIcon, isOnline, showToast, revealFileAction } from 'finkas/core/utils';
 import { getActiveGroupId, getState } from 'finkas/core/state';
 import { dataRequest } from 'finkas/core/api-client';
 import { flashDownloadRing } from '../ui/ui-moments';
@@ -142,7 +142,10 @@ export function triggerBlobDownload(blob: Blob, filename = 'bukti-transaksi') {
   const safeType = resolveSafeDownloadMimeType(blob.type);
   const safeBlob = blob.type === safeType ? blob : new Blob([blob], { type: safeType });
   const safeName = sanitizeAttachmentFilename(filename);
-  if (isNativeApp()) return nativeSaveBlob(safeName, safeBlob, safeType);
+  if (isNativeApp()) return nativeSaveBlob(safeName, safeBlob, safeType).then(result => {
+    if (result.saved) showToast('Bukti transaksi berhasil diunduh.', 'success', revealFileAction(result.path));
+    return result;
+  });
   const url = URL.createObjectURL(safeBlob);
   const a = document.createElement('a');
   a.href = url;

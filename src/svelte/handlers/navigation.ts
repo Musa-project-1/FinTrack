@@ -3,6 +3,7 @@ import { getActiveIndicatorStyle, saveIndicatorStyle, STAMP_META } from '../ui/d
 import { setCurrentHistoryFilter, setCurrentRekapYear } from "finkas/core/state";
 import { getInput, getSelect, htmlElements, handleNominalInput } from "finkas/core/utils";
 import { syncCdrop } from "../ui/cdrop";
+import { isNativeApp } from 'finkas/core/native-bridge';
 import {
   openModal, closeModal, closeGroupScopedModals, getActiveModalId, switchTab,
   filterKategori, updateCounterOps, updateCounterIuran,
@@ -90,6 +91,23 @@ export const setupRekapSearchListener = () => {
    ══════════════════════════════════════════════════════════════════ */
 
 let privacyPopTimer: ReturnType<typeof setTimeout> | undefined;
+const AUTO_PRIVACY_KEY = 'finkas_native_auto_privacy_blur';
+export const getAutoPrivacyOnBlur = () => isNativeApp() && localStorage.getItem(AUTO_PRIVACY_KEY) === '1';
+export function setAutoPrivacyOnBlur(enabled: boolean) {
+  if (isNativeApp()) localStorage.setItem(AUTO_PRIVACY_KEY, enabled ? '1' : '0');
+}
+
+let maskedOnBlur = false;
+export function handleNativeFocus(focused: boolean) {
+  if (!isNativeApp()) return;
+  if (focused && maskedOnBlur) {
+    maskedOnBlur = false;
+    applyPrivacyMode();
+  } else if (!focused && getAutoPrivacyOnBlur() && !document.body.classList.contains('privacy-mode')) {
+    maskedOnBlur = true;
+    document.body.classList.add('privacy-mode');
+  }
+}
 
 export const applyPrivacyMode = (animate = false) => {
   try {

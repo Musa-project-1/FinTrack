@@ -193,6 +193,18 @@
       font-weight: 500;
     }
 
+    .toast-action-btn {
+      align-self: flex-start;
+      padding: 6px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-2);
+      color: var(--text-main);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
     .toast-close-btn {
       background: transparent;
       border: 1px solid transparent;

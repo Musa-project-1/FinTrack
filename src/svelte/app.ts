@@ -8,9 +8,9 @@
  */
 
 import {
-  hydrateNativeSessions, setState, saveCache, loadCache, getActiveGroupId, clearCache, resetLedgerState, resolveSessionToken
+  hydrateNativeSessions, setState, saveCache, loadCache, getActiveGroupId, getIsAdminView, clearCache, resetLedgerState, resolveSessionToken
 } from "finkas/core/state";
-import { getPublicOrigin, isNativeApp, nativeOpenExternal, primeNativeRuntime } from "finkas/core/native-bridge";
+import { getCachedRuntimeInfo, getPublicOrigin, isNativeApp, nativeNotify, nativeOpenExternal, onNativeEvent, primeNativeRuntime } from "finkas/core/native-bridge";
 import { fetchInitialData } from "finkas/core/api";
 import { showToast, setConnectionStatus, isOnline } from "finkas/core/utils";
 import { syncOfflineTransactions, countQueuedTransactions } from "finkas/core/offline";
@@ -23,16 +23,16 @@ import {
   applyBgTexturePreference, applyArrearsTonePreference, applyProgressFormatPreference,
   applyLanguagePreference
 } from "./ui/theme";
-import { updateCounterIuran, closeMobileMenu, closeHeaderDropdown } from "./ui/modal";
+import { updateCounterIuran, closeMobileMenu, closeHeaderDropdown, openModal } from "./ui/modal";
 import { renderAll, renderChart, renderTableRekap } from "./stores/workspace-sync";
 
 import {
   handleUI, initLoginModal, initRoleSwitcher, submitLoginAdmin, loginGoogleSuperAdminAction
 } from "./handlers/auth";
 import {
-  setupRekapSearchListener, applyPrivacyMode, setupMenuSearchListener, initAppFormAndInputListeners
+  setupRekapSearchListener, applyPrivacyMode, setPrivacyMode, handleNativeFocus, setupMenuSearchListener, initAppFormAndInputListeners
 } from "./handlers/navigation";
-import { submitQuickPay, submitIuran, submitOperasional, submitEditTransaksi } from "./handlers/transactions";
+import { bukaModalTransaksi, submitQuickPay, submitIuran, submitOperasional, submitEditTransaksi } from "./handlers/transactions";
 import {
   renderMasterAnggotaTable, renderMasterKategoriTable,
   submitTambahAnggota, submitTambahKategori, submitEditMasterAnggota
@@ -44,7 +44,7 @@ import { initPaymentAccount } from "./handlers/payment-account";
 import { initReceipt } from "./handlers/receipt";
 import { initAttachmentControls } from "./handlers/attachments";
 import { initSaveStatus } from "./ui/save-status";
-import { restoreJSONBackup } from "./handlers/backup";
+import { restoreJSONBackup, runAutoBackupIfDue } from "./handlers/backup";
 import { initCustomDropdowns } from "./ui/cdrop";
 import { initTransactionModalControls } from "./ui/transaction-form";
 import { initEditModalControls } from "./ui/edit-wizard";
@@ -58,9 +58,9 @@ import { getLastGroupDirection, initHybridMotion, runGroupSwitchTransition, spin
 import { initBento } from "./ui/bento-dashboard";
 import { initSpotlight } from "./stores/spotlight.svelte";
 import { initBulkDues } from "./ui/bulk-dues";
-import { initWorkspace } from "./ui/workspace";
+import { initWorkspace, switchWorkspace } from "./ui/workspace";
 import { initGestures } from "./ui/gestures";
-import { openGroupPicker, initGroupsUI } from "./handlers/groups";
+import { openGroupPicker, initGroupsUI, syncNativeWindowTitle } from "./handlers/groups";
 import { attachAppActionRouter } from "./action-router";
 
 let isLoading = false;
@@ -127,6 +127,7 @@ const loadWorkspace = async (forceRemote = false, isUserInitiated = false): Prom
         if (isUserInitiated) spinDashboardOdometers();
       }
       setConnectionStatus(true);
+      if (isNativeApp()) void runAutoBackupIfDue(group);
       return true;
     } else {
       if (resJSON?.unauthorized) {
@@ -182,9 +183,50 @@ export async function initApp(forceRemote = false, isUserInitiated = false): Pro
   await loadWorkspace(forceRemote, isUserInitiated);
 }
 
+type TrayAction = 'new-transaction' | 'sync' | 'toggle-privacy';
+
+function handleTrayAction(action: TrayAction) {
+  if (action === 'new-transaction') {
+    if (getIsAdminView()) bukaModalTransaksi();
+    else openModal('modal-login');
+  } else if (action === 'sync') {
+    void initApp(true, true);
+  } else if (action === 'toggle-privacy') {
+    setPrivacyMode(localStorage.getItem('finkas_privacy_mode') === 'on' ? 'off' : 'on');
+  }
+}
+
+function handleNativeShortcut(e: KeyboardEvent) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const key = e.key.toLowerCase();
+  if (e.shiftKey && key === 'p') {
+    e.preventDefault();
+    handleTrayAction('toggle-privacy');
+    return;
+  }
+  const active = document.activeElement;
+  if (e.shiftKey || active?.matches('input, textarea, select') ||
+      (active instanceof HTMLElement && active.isContentEditable) || document.querySelector('dialog[open]')) return;
+  if (!['n', 'r', '1', '2', '3'].includes(key)) return;
+  e.preventDefault();
+  if (key === 'n') handleTrayAction('new-transaction');
+  else if (key === 'r') handleTrayAction('sync');
+  else switchWorkspace(['iuran', 'history', 'stats'][Number(key) - 1]);
+}
+
 async function startWorkspace() {
   if (isNativeApp()) {
     await Promise.all([primeNativeRuntime(), hydrateNativeSessions()]);
+    if (getCachedRuntimeInfo()?.isDesktop !== false) {
+      document.addEventListener('keydown', handleNativeShortcut);
+      void onNativeEvent<TrayAction>('finkas-tray-action', handleTrayAction).catch(() => {});
+    }
+    void onNativeEvent<boolean>('finkas-window-focus', handleNativeFocus).catch(() => {});
+    window.addEventListener('blur', () => handleNativeFocus(false));
+    window.addEventListener('focus', () => handleNativeFocus(true));
+    window.addEventListener('finkas:offline-synced', () => {
+      void nativeNotify('Finkas — Sinkronisasi Selesai', 'Transaksi offline berhasil dikirim ke server.').catch(() => {});
+    });
     document.addEventListener('click', event => {
       if (!(event.target instanceof Element)) return;
       const link = event.target.closest<HTMLAnchorElement>(
@@ -238,6 +280,7 @@ async function startWorkspace() {
   initGestures();
 
   window.addEventListener('finkas:group-changed', () => {
+    if (isNativeApp()) syncNativeWindowTitle(getActiveGroupId() ? localStorage.getItem(ACTIVE_GROUP_NAME_KEY) || undefined : undefined);
     if (document.getElementById('modal-offline-queue')?.classList.contains('active')) renderOfflineQueueList();
   });
 
@@ -273,7 +316,7 @@ async function startWorkspace() {
     });
   }
 
-  window.addEventListener('beforeinstallprompt', (e) => {
+  if (!isNativeApp()) window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     window.__pwaPrompt = e;
     const btn = document.getElementById('btn-pwa-install');

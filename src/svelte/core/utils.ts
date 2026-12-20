@@ -1,4 +1,5 @@
 import type { Transaksi } from '../../types/finkas';
+import { getCachedRuntimeInfo, isNativeApp, nativeRevealFile } from './native-bridge';
 /**
  * @module utils
  * Pure utility functions: formatting, DOM helpers, toast notifications.
@@ -108,8 +109,19 @@ const syncToastPopoverState = (container: HTMLElement | null) => {
   try { container.hidePopover?.(); } catch (_) {}
 };
 
+export function revealFileAction(path?: string | null) {
+  if (!path || !isNativeApp() || getCachedRuntimeInfo()?.isDesktop === false) return;
+  return { action: {
+    label: 'Buka Folder',
+    onClick: () => { void nativeRevealFile(path).catch(() => showToast('Gagal membuka folder.', 'error')); }
+  } };
+}
+
 /** Show a floating toast notification. */
-export const showToast = (message: string|undefined, type: 'success'|'error'|'warning'|'info' = 'success', options: {title?: string, badge?: string, icon?: string, duration?: number} = {}) => {
+export const showToast = (message: string|undefined, type: 'success'|'error'|'warning'|'info' = 'success', options: {
+  title?: string, badge?: string, icon?: string, duration?: number,
+  action?: { label: string; onClick: () => void }
+} = {}) => {
   const container = document.getElementById('toast-container');
   if (!container) return;
 
@@ -119,7 +131,8 @@ export const showToast = (message: string|undefined, type: 'success'|'error'|'wa
   const safeType = ['error', 'warning', 'info'].includes(type) ? type : 'success';
   const toastKey = `${safeType}:${options?.title || ''}:${text}`;
   const now = Date.now();
-  if (toastKey === lastToastKey && now - lastToastTime < 1000) return;
+  const action = options?.action && isNativeApp() ? options.action : undefined;
+  if (!action && toastKey === lastToastKey && now - lastToastTime < 1000) return;
   lastToastKey = toastKey;
   lastToastTime = now;
 
@@ -178,14 +191,24 @@ export const showToast = (message: string|undefined, type: 'success'|'error'|'wa
   label.className = 'toast-label';
   label.textContent = text;
   body.appendChild(label);
+  if (action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'toast-action-btn';
+    button.textContent = action.label;
+    button.addEventListener('click', () => { hide(); action.onClick(); }, { once: true });
+    body.appendChild(button);
+  }
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'toast-close-btn';
   closeBtn.setAttribute('aria-label', 'Tutup');
-  closeBtn.innerHTML = '<i class="ph ph-x"></i>';
+  const closeIcon = document.createElement('i');
+  closeIcon.className = 'ph ph-x';
+  closeBtn.appendChild(closeIcon);
 
-  const duration = options?.duration || 3500;
+  const duration = options?.duration || (action ? 8000 : 3500);
   const progress = document.createElement('div');
   progress.className = 'toast-progress';
   progress.style.animationDuration = `${duration}ms`;

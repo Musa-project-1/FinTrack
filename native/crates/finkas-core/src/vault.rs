@@ -8,6 +8,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub trait SecretVault: Send {
+    fn mode(&self) -> &'static str;
     fn get(&self, key: &str) -> Result<Option<String>>;
     fn set(&mut self, key: &str, value: &str) -> Result<()>;
     fn delete(&mut self, key: &str) -> Result<()>;
@@ -26,6 +27,9 @@ fn checked(key: &str) -> Result<&str> {
 pub struct MemoryVault(HashMap<String, String>);
 
 impl SecretVault for MemoryVault {
+    fn mode(&self) -> &'static str {
+        "memory"
+    }
     fn get(&self, key: &str) -> Result<Option<String>> {
         Ok(self.0.get(checked(key)?).cloned())
     }
@@ -49,6 +53,9 @@ fn entry(key: &str) -> Result<keyring::Entry> {
 
 #[cfg(not(target_os = "android"))]
 impl SecretVault for KeyringVault {
+    fn mode(&self) -> &'static str {
+        "os-keyring"
+    }
     fn get(&self, key: &str) -> Result<Option<String>> {
         match entry(key)?.get_secret() {
             Ok(value) => Ok(Some(String::from_utf8(value)?)),
@@ -84,6 +91,9 @@ impl FileVault {
 }
 
 impl SecretVault for FileVault {
+    fn mode(&self) -> &'static str {
+        "private-file"
+    }
     fn get(&self, key: &str) -> Result<Option<String>> {
         match fs::read_to_string(self.0.join(checked(key)?)) {
             Ok(value) => Ok(Some(value)),
@@ -170,6 +180,7 @@ mod tests {
     fn private_files_survive_reopen() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = FileVault::open(dir.path())?;
+        assert_eq!(store.mode(), "private-file");
         exercise(&mut store)?;
         store.set("admin_session", "session")?;
         #[cfg(unix)]

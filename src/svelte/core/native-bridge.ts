@@ -2,7 +2,12 @@ import type { ApiResponse } from './api-client';
 import type { OfflineItem } from './offline-store';
 
 type NativeWindow = Window & {
-  __TAURI_INTERNALS__?: { invoke<T>(command: string, args?: object): Promise<T> };
+  __TAURI_INTERNALS__?: {
+    invoke<T>(command: string, args?: object): Promise<T>;
+    transformCallback?<T>(callback: (event: { payload: T }) => void): number;
+    unregisterCallback?(id: number): void;
+  };
+  __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener(event: string, id: number): void };
 };
 
 const internals = () => (window as NativeWindow).__TAURI_INTERNALS__;
@@ -11,19 +16,25 @@ export const isNativeApp = (): boolean =>
 
 const invoke = <T>(command: string, args?: object) => internals()!.invoke<T>(command, args);
 
-interface RuntimeInfo {
+export interface RuntimeInfo {
   platform: string;
   version: string;
   apiBaseUrl: string;
   publicOrigin: string;
+  isDesktop: boolean;
+  vaultMode: 'os-keyring' | 'private-file';
+  updaterSigned: boolean;
 }
 
 let runtime: Promise<RuntimeInfo> | undefined;
+let cachedRuntime: RuntimeInfo | null = null;
+export const getCachedRuntimeInfo = () => cachedRuntime;
 let publicOrigin = 'https://finkas.vercel.app';
 
 export const nativeRuntimeInfo = () => runtime ??= invoke<RuntimeInfo>('finkas_runtime_info')
   .then(info => {
     publicOrigin = info.publicOrigin || publicOrigin;
+    cachedRuntime = info;
     return info;
   })
   .catch(error => {
@@ -92,3 +103,49 @@ export const nativeConfirm = (title: string, message: string) =>
   invoke<boolean>('finkas_confirm', { title, message });
 export const confirmAction = (message: string, title = 'Finkas') =>
   isNativeApp() ? nativeConfirm(title, message).catch(() => false) : window.confirm(message);
+
+export const nativeSetWindowTitle = (title: string) => invoke<void>('finkas_set_window_title', { title });
+export const nativeRevealFile = (path: string) => invoke<boolean>('finkas_reveal_file', { path });
+export const nativeNotify = (title: string, body: string) => invoke<boolean>('finkas_notify', { title, body });
+
+export interface AutoBackupConfig {
+  enabled: boolean;
+  folder: string | null;
+  intervalHours: number;
+  maxFiles: number;
+  lastBackupAtByGroup: Record<string, string>;
+}
+
+export const nativeAutoBackupGetConfig = () => invoke<AutoBackupConfig>('finkas_auto_backup_get_config');
+export const nativeAutoBackupPickFolder = () => invoke<string | null>('finkas_auto_backup_pick_folder');
+export const nativeAutoBackupSetConfig = ({ enabled, folder, intervalHours, maxFiles }: Omit<AutoBackupConfig, 'lastBackupAtByGroup'>) =>
+  invoke<AutoBackupConfig>('finkas_auto_backup_set_config', { enabled, folder, intervalHours, maxFiles });
+export const nativeAutoBackupRun = (groupId: string, snapshotJson: string) =>
+  invoke<{ savedPath: string; prunedCount: number; timestamp: string }>('finkas_auto_backup_run', { groupId, snapshotJson });
+
+export const nativeCheckUpdate = () => invoke<{
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string;
+  notes: string | null;
+  canInstallInApp: boolean;
+}>('finkas_check_update');
+export const nativeInstallUpdate = () => invoke<boolean>('finkas_install_update');
+
+export async function onNativeEvent<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
+  const api = isNativeApp() && internals();
+  if (!api || !api.transformCallback) return () => {};
+  const callback = api.transformCallback<T>(({ payload }) => handler(payload));
+  try {
+    const eventId = await api.invoke<number>('plugin:event|listen', { event, target: { kind: 'Any' }, handler: callback });
+    return () => {
+      (window as NativeWindow).__TAURI_EVENT_PLUGIN_INTERNALS__?.unregisterListener(event, eventId);
+      api.unregisterCallback?.(callback);
+      void api.invoke('plugin:event|unlisten', { event, eventId }).catch(() => {});
+    };
+  } catch (error) {
+    api.unregisterCallback?.(callback);
+    throw error;
+  }
+}

@@ -176,5 +176,8 @@ export struct ComposerMemberItem {
     nama: string,
     arrears-raw: int,
     arrears-text: string,
+    status-kind: int,     // 0 = unpaid, 1 = partial, 2 = paid (Lunas), 3 = exempt/skipped (Belum Wajib / Libur)
+    status-label: string, // e.g. "Rp 30.000" / "Belum Bayar" / "Sisa Rp 5.000" / "Lunas" / "Belum Wajib" / "Libur"
+    disabled: bool,       // true when status-kind == 2 or 3 (cannot be selected or billed for this month)
     selected: bool,
 }

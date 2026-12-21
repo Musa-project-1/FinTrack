@@ -67,6 +67,7 @@ export component RightInspector inherits Rectangle {
     callback toggle-dark-mode();
     callback toggle-privacy-mode();
     callback toggle-ambient();
+    callback select-ambient-style(int);
     callback toggle-reduced-motion();
     callback kasi-action-pet();
     callback kasi-action-coin();
@@ -590,6 +591,84 @@ export component RightInspector inherits Rectangle {
                     }
 
                     Text {
+                        text: "GAYA LATAR AMBIENT";
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
+                        color: Theme.text-faint;
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for st[idx] in [
+                                { label: "Aurora", id: 0 },
+                                { label: "Mesh Glow", id: 1 },
+                                { label: "Dot Matrix", id: 2 },
+                            ] : Rectangle {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                border-radius: 8px;
+                                background: Theme.ambient-enabled && Theme.ambient-style == st.id
+                                    ? Theme.accent-tint
+                                    : (ast1-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                border-width: 1px;
+                                border-color: Theme.ambient-enabled && Theme.ambient-style == st.id
+                                    ? Theme.accent-border
+                                    : transparent;
+                                animate background, border-color { duration: Theme.t-fast; }
+                                Text {
+                                    text: st.label;
+                                    font-size: 11px;
+                                    font-weight: Theme.ambient-enabled && Theme.ambient-style == st.id ? 700 : 500;
+                                    color: Theme.ambient-enabled && Theme.ambient-style == st.id ? Theme.accent-strong : Theme.text-main;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                ast1-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-ambient-style(st.id); }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for st in [
+                                { label: "Horizon", id: 3 },
+                                { label: "Prisma", id: 4 },
+                            ] : Rectangle {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                border-radius: 8px;
+                                background: Theme.ambient-enabled && Theme.ambient-style == st.id
+                                    ? Theme.accent-tint
+                                    : (ast2-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                border-width: 1px;
+                                border-color: Theme.ambient-enabled && Theme.ambient-style == st.id
+                                    ? Theme.accent-border
+                                    : transparent;
+                                animate background, border-color { duration: Theme.t-fast; }
+                                Text {
+                                    text: st.label;
+                                    font-size: 11px;
+                                    font-weight: Theme.ambient-enabled && Theme.ambient-style == st.id ? 700 : 500;
+                                    color: Theme.ambient-enabled && Theme.ambient-style == st.id ? Theme.accent-strong : Theme.text-main;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                ast2-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-ambient-style(st.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
                         text: "GERAK & VISUAL";
                         font-family: Theme.font-mono;
                         font-size: 10.5px;
@@ -811,7 +890,7 @@ export component RightInspector inherits Rectangle {
                                     font-size: 10.5px;
                                     font-weight: 600;
                                     letter-spacing: 0.7px;
-                                    color: root.rec-is-income ? Theme.income : Theme.text-muted;
+                                    color: root.rec-is-income ? Theme.income : Theme.outflow-strong;
                                     vertical-alignment: center;
                                 }
                                 Rectangle {
@@ -820,7 +899,7 @@ export component RightInspector inherits Rectangle {
                                     border-radius: Theme.r-pill;
                                     background: root.rec-is-pending
                                         ? Theme.warning-bg
-                                        : (root.rec-is-income ? Theme.income-bg : Theme.surface);
+                                        : (root.rec-is-income ? Theme.income-bg : Theme.outflow-bg);
                                     HorizontalLayout {
                                         padding-left: 8px;
                                         padding-right: 8px;
@@ -831,7 +910,7 @@ export component RightInspector inherits Rectangle {
                                             size: 11px;
                                             tint: root.rec-is-pending
                                                 ? Theme.warning
-                                                : (root.rec-is-income ? Theme.income-strong : Theme.text-muted);
+                                                : (root.rec-is-income ? Theme.income-strong : Theme.outflow-strong);
                                         }
                                         Text {
                                             text: root.rec-is-pending ? "ANTREAN" : (root.rec-is-income ? "KAS SAH" : "TERCATAT");
@@ -841,7 +920,7 @@ export component RightInspector inherits Rectangle {
                                             letter-spacing: 0.4px;
                                             color: root.rec-is-pending
                                                 ? Theme.warning
-                                                : (root.rec-is-income ? Theme.income-strong : Theme.text-muted);
+                                                : (root.rec-is-income ? Theme.income-strong : Theme.outflow-strong);
                                             vertical-alignment: center;
                                         }
                                     }
@@ -853,7 +932,7 @@ export component RightInspector inherits Rectangle {
                                 font-size: 22px;
                                 font-weight: 700;
                                 letter-spacing: -0.4px;
-                                color: root.rec-is-income ? Theme.income : Theme.text-main;
+                                color: root.rec-is-income ? Theme.income : Theme.outflow-strong;
                             }
                             Text {
                                 text: root.rec-date;
@@ -1003,7 +1082,7 @@ export component RightInspector inherits Rectangle {
                                     width: 34px; height: 30px; border-radius: 8px;
                                     background: del-att-ta.has-hover ? Theme.danger-bg.darker(0.06) : Theme.danger-bg;
                                     border-width: 0px;
-                                    Icon { x: 10px; y: 8px; name: "trash"; size: 13px; tint: Theme.danger; }
+                                    Icon { x: 10px; y: 8px; name: "trash"; size: 13px; tint: Theme.danger-strong; }
                                     del-att-ta := TouchArea { mouse-cursor: pointer; clicked => { root.delete-attachment(); } }
                                 }
                             }
@@ -1032,8 +1111,8 @@ export component RightInspector inherits Rectangle {
                             animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
                                 alignment: center; spacing: 6px;
-                                Icon { y: 11px; name: "trash"; size: 14px; tint: Theme.danger; }
-                                Text { text: "Hapus"; font-size: 12px; font-weight: 600; color: Theme.danger; vertical-alignment: center; }
+                                Icon { y: 11px; name: "trash"; size: 14px; tint: Theme.danger-strong; }
+                                Text { text: "Hapus"; font-size: 12px; font-weight: 600; color: Theme.danger-strong; vertical-alignment: center; }
                             }
                             rm-ta := TouchArea { mouse-cursor: pointer; clicked => { root.request-delete-receipt(); } }
                         }

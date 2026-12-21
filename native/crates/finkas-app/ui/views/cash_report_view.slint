@@ -209,13 +209,13 @@ export component CashReportView inherits VerticalLayout {
                     HorizontalLayout {
                         padding: 10px;
                         spacing: 8px;
-                        Icon { y: 1px; name: "shield"; size: 16px; tint: Theme.danger; }
+                        Icon { y: 1px; name: "shield"; size: 16px; tint: Theme.danger-strong; }
                         Text {
                             horizontal-stretch: 1;
                             text: root.error-summary;
                             font-size: 12px;
                             font-weight: 700;
-                            color: Theme.danger;
+                            color: Theme.danger-strong;
                             wrap: word-wrap;
                         }
                     }
@@ -227,7 +227,7 @@ export component CashReportView inherits VerticalLayout {
                     for item in [
                         { label: "Saldo Awal", val: root.opening-text, tone: 0 },
                         { label: "Pemasukan", val: root.income-text, tone: 1 },
-                        { label: "Pengeluaran", val: root.expense-text, tone: 0 },
+                        { label: "Pengeluaran", val: root.expense-text, tone: 3 },
                         { label: "Saldo Akhir", val: root.closing-text, tone: 2 },
                     ] : Rectangle {
                         horizontal-stretch: 1;
@@ -245,7 +245,11 @@ export component CashReportView inherits VerticalLayout {
                                 font-family: Theme.font-mono;
                                 font-size: 13.5px;
                                 font-weight: 600;
-                                color: item.tone == 1 ? Theme.income-strong : (item.tone == 2 ? Theme.accent-strong : Theme.text-main);
+                                color: item.tone == 1
+                                    ? Theme.income-strong
+                                    : (item.tone == 2
+                                        ? Theme.accent-strong
+                                        : (item.tone == 3 ? Theme.outflow-strong : Theme.text-main));
                                 overflow: elide;
                             }
                         }
@@ -301,7 +305,7 @@ export component CashReportView inherits VerticalLayout {
                             VerticalLayout {
                                 padding: 10px; alignment: center; spacing: 2px;
                                 Text { text: "Pengeluaran"; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
-                                Text { text: Theme.privacy-mode ? "Rp •••" : root.expense-text; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: Theme.text-main; overflow: elide; }
+                                Text { text: Theme.privacy-mode ? "Rp •••" : root.expense-text; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: Theme.outflow-strong; overflow: elide; }
                             }
                         }
                     }
@@ -402,12 +406,12 @@ export component CashReportView inherits VerticalLayout {
                             color: r.inflow-text == "—" ? Theme.text-faint : Theme.income-strong;
                             horizontal-alignment: right; vertical-alignment: center;
                         }
-                        // Strictly neutral Theme.text-main + true minus for outflow
+                        // Rose-red outflow + true minus (distinct from vermilion danger)
                         Text {
                             width: 96px;
                             text: Theme.privacy-mode && r.outflow-text != "—" ? "Rp •••" : r.outflow-text;
                             font-family: Theme.font-mono; font-size: 12px; font-weight: 600;
-                            color: r.outflow-text == "—" ? Theme.text-faint : Theme.text-main;
+                            color: r.outflow-text == "—" ? Theme.text-faint : Theme.outflow-strong;
                             horizontal-alignment: right; vertical-alignment: center;
                         }
                         Text {
@@ -498,7 +502,7 @@ export component CashReportView inherits VerticalLayout {
                         font-family: Theme.font-mono;
                         font-size: 12.5px;
                         font-weight: 700;
-                        color: r.inflow-text != "—" ? Theme.income-strong : Theme.text-main;
+                        color: r.inflow-text != "—" ? Theme.income-strong : Theme.outflow-strong;
                         vertical-alignment: center;
                     }
                 }

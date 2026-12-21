@@ -81,7 +81,7 @@ impl KpiRollState {
     }
 
     pub fn roll_to(&mut self, target: i64) {
-        if self.target == target && !self.active {
+        if self.target == target {
             return;
         }
         self.start = self.current;
@@ -969,8 +969,22 @@ mod tests {
         // Reduced motion settles immediately
         r.roll_to(2_500_000);
         assert!(r.active);
+        // Calling roll_to with the same target mid-roll is a no-op (keeps elapsed_ms)
+        r.tick(100.0, false);
+        assert!(r.active);
+        let mid_elapsed = r.elapsed_ms;
+        r.roll_to(2_500_000);
+        assert!(r.active);
+        assert_eq!(r.elapsed_ms, mid_elapsed);
         assert_eq!(r.tick(16.0, true), 0.0);
         assert!(!r.active);
+        assert_eq!(r.current, 2_500_000);
+
+        // Calling roll_to with the same target while inactive is a complete no-op
+        r.elapsed_ms = 123.0;
+        r.roll_to(2_500_000);
+        assert!(!r.active);
+        assert_eq!(r.elapsed_ms, 123.0);
         assert_eq!(r.current, 2_500_000);
     }
 

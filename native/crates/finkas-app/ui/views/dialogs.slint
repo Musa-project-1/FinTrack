@@ -235,6 +235,13 @@ export component AdminLoginDialog inherits Rectangle {
         : root.shake-step == 3 ? -4px
         : root.shake-step == 4 ? 3px : 0px;
 
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+            root.shake-step = 0;
+        }
+    }
+
     changed error-text => {
         if (root.error-text != "" && !Theme.reduced-motion) {
             root.shake-step = 1;
@@ -572,6 +579,14 @@ export component GroupPinDialog inherits Rectangle {
         : root.shake-step == 3 ? -5px
         : root.shake-step == 4 ? 4px : 0px;
 
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+            root.focused-once = false;
+            root.shake-step = 0;
+        }
+    }
+
     changed error-text => {
         if (root.error-text != "" && !Theme.reduced-motion) {
             root.shake-step = 1;
@@ -792,6 +807,11 @@ export component ConfirmDialog inherits Rectangle {
     property <string> tone-icon: root.tone == 0 ? "shield" : "warning";
 
     property <bool> entered: Theme.reduced-motion;
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+        }
+    }
     Timer { interval: 16ms; running: root.open && !root.entered; triggered() => { root.entered = true; } }
 
     visible: root.open;
@@ -862,7 +882,7 @@ export component ConfirmDialog inherits Rectangle {
 
                 if root.detail-text != "" : Rectangle {
                     border-radius: 10px;
-                    background: root.tone-bg.with-alpha(0.55);
+                    background: root.tone-bg;
                     border-width: 1px;
                     border-color: root.tone-border.with-alpha(0.55);
                     VerticalLayout {
@@ -910,6 +930,11 @@ export component MobileGroupPickerDialog inherits Rectangle {
     callback dismissed();
 
     property <bool> entered: Theme.reduced-motion;
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+        }
+    }
     Timer { interval: 16ms; running: root.open && !root.entered; triggered() => { root.entered = true; } }
 
     visible: root.open;
@@ -1073,6 +1098,11 @@ export component MobileMoreSheetDialog inherits Rectangle {
     callback dismissed();
 
     property <bool> entered: Theme.reduced-motion;
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+        }
+    }
     Timer { interval: 16ms; running: root.open && !root.entered; triggered() => { root.entered = true; } }
 
     visible: root.open;
@@ -1295,6 +1325,11 @@ export component WorkspaceGateDialog inherits Rectangle {
 
     property <bool> can-continue: root.active-group-id != "" || root.groups.length > 0;
     property <bool> entered: Theme.reduced-motion;
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+        }
+    }
     Timer { interval: 16ms; running: root.open && !root.entered; triggered() => { root.entered = true; } }
 
     visible: root.open;
@@ -1671,6 +1706,11 @@ export component AttachmentLightboxDialog inherits Rectangle {
     callback dismissed();
 
     property <bool> entered: Theme.reduced-motion;
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+        }
+    }
     Timer { interval: 16ms; running: root.open && !root.entered; triggered() => { root.entered = true; } }
 
     visible: root.open;

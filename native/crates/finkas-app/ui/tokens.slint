@@ -19,6 +19,8 @@ export global Theme {
     in-out property <bool> privacy-mode: false;
     in-out property <bool> reduced-motion: false;
     in-out property <bool> ambient-enabled: true;
+    // 0 = Aurora, 1 = Mesh Glow, 2 = Dot Matrix, 3 = Horizon, 4 = Prisma
+    in-out property <int> ambient-style: 0;
     in-out property <bool> admin-mode: false;
     // 60 FPS monotonic clock in seconds, driven by src/motion_engine.rs
     in-out property <float> anim-tick: 0.0;
@@ -145,6 +147,12 @@ export global Theme {
         ? rgba(52, 211, 153, 0.36)
         : (palette-index == 1 ? #6EE7B7 : #86EFAC);
 
+    // Semantic rose-red outflow (Pengeluaran — distinct from Deep Vermilion danger)
+    out property <color> outflow: dark-mode ? #FB7185 : #E11D48;
+    out property <color> outflow-strong: dark-mode ? #FDA4AF : #BE123C;
+    out property <color> outflow-bg: dark-mode ? rgba(251, 113, 133, 0.15) : rgba(225, 29, 72, 0.10);
+    out property <color> outflow-border: dark-mode ? rgba(251, 113, 133, 0.34) : rgba(225, 29, 72, 0.28);
+
     // ── Dedicated Sidebar Tokens ──────────────────────────────────────────────
     out property <color> sidebar-bg: dark-mode
         ? (palette-index == 1 ? #0B0F0D : palette-index == 2 ? #08090D : palette-index == 3 ? #080814 : #080C15)
@@ -246,23 +254,23 @@ export global Theme {
 
     // Indigo overrides warning tokens
     out property <color> warning: dark-mode
-        ? (palette-index == 3 ? #FDBA74 : #fbbf24)
-        : (palette-index == 3 ? #9A3412 : #b45309);
+        ? (palette-index == 3 ? #FACC15 : #fbbf24)
+        : (palette-index == 3 ? #92400E : #92400E);
 
     out property <color> warning-bg: dark-mode
-        ? (palette-index == 3 ? rgba(251, 146, 60, 0.16) : rgba(251, 191, 36, 0.14))
-        : (palette-index == 3 ? #FFEDD5 : rgba(180, 83, 9, 0.12));
+        ? (palette-index == 3 ? rgba(250, 204, 21, 0.14) : rgba(251, 191, 36, 0.14))
+        : (palette-index == 3 ? rgba(180, 83, 9, 0.12) : rgba(180, 83, 9, 0.12));
 
     out property <color> warning-border: dark-mode
-        ? (palette-index == 3 ? rgba(251, 146, 60, 0.36) : rgba(251, 191, 36, 0.32))
-        : (palette-index == 3 ? #FDBA74 : rgba(180, 83, 9, 0.28));
+        ? (palette-index == 3 ? rgba(250, 204, 21, 0.32) : rgba(251, 191, 36, 0.32))
+        : (palette-index == 3 ? rgba(180, 83, 9, 0.28) : rgba(180, 83, 9, 0.28));
 
-    // Danger tokens (destructive actions & errors ONLY — NEVER outflow!)
-    out property <color> danger: dark-mode ? #fb7185 : #be123c;
-    out property <color> danger-strong: dark-mode ? #fda4af : #9f1239;
-    out property <color> danger-bg: dark-mode ? rgba(251, 113, 133, 0.14) : rgba(225, 29, 72, 0.10);
-    out property <color> danger-border: dark-mode ? rgba(251, 113, 133, 0.32) : rgba(225, 29, 72, 0.28);
-    out property <color> danger-ink: dark-mode ? #2b0a11 : #ffffff;
+    // Danger tokens (Deep Vermilion — destructive actions & errors ONLY)
+    out property <color> danger: dark-mode ? #F97316 : #C2410C;
+    out property <color> danger-strong: dark-mode ? #FB923C : #9A3412;
+    out property <color> danger-bg: dark-mode ? rgba(249, 115, 22, 0.16) : rgba(194, 65, 12, 0.11);
+    out property <color> danger-border: dark-mode ? rgba(249, 115, 22, 0.36) : rgba(194, 65, 12, 0.30);
+    out property <color> danger-ink: dark-mode ? #1C0900 : #FFFFFF;
 
     // ── Hybrid Kinetic & Kasi Mascot accents ──────────────────────────────────
     out property <color> hybrid-brand: dark-mode
@@ -281,7 +289,7 @@ export global Theme {
         ? (palette-index == 1 ? #F59E0B : palette-index == 2 ? #FBBF24 : palette-index == 3 ? #FB923C : #FBBF24)
         : (palette-index == 1 ? #C27803 : palette-index == 2 ? #B45309 : palette-index == 3 ? #C2410C : #D97706);
 
-    out property <color> outflow-spark: dark-mode ? #94A3B8 : #64748B;
+    out property <color> outflow-spark: outflow;
 
     // ── Nav / Role-switcher brand ink ─────────────────────────────────────────
     out property <color> nav-brand-ink: dark-mode

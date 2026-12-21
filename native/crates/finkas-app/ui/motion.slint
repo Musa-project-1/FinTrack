@@ -17,27 +17,32 @@ export struct PillTabItem {
 }
 
 // ── Ambient Aurora Stage ──────────────────────────────────────────────────────
-// 3 subtle static radial orbs behind the workspace (zero idle animation overhead).
+// 5 selectable static ambient background styles behind the workspace (0% idle CPU).
+// 0 = Aurora, 1 = Mesh Glow, 2 = Dot Matrix, 3 = Horizon, 4 = Prisma.
 // Turns off cleanly when reduced-motion or !ambient-enabled.
 export component AmbientAurora inherits Rectangle {
     in property <bool> active: Theme.ambient-enabled && !Theme.reduced-motion;
+    in property <int> style: Theme.ambient-style;
 
     property <color> orb1-color: Theme.dark-mode
-        ? Theme.hybrid-brand.with-alpha(0.17)
-        : Theme.hybrid-brand.with-alpha(0.10);
+        ? Theme.hybrid-brand.with-alpha(0.18)
+        : Theme.hybrid-brand.with-alpha(0.11);
     property <color> orb2-color: Theme.admin-mode
-        ? (Theme.dark-mode ? Theme.hybrid-amber.with-alpha(0.15) : Theme.hybrid-amber.with-alpha(0.11))
-        : (Theme.dark-mode ? Theme.hybrid-paid.with-alpha(0.15) : Theme.hybrid-paid.with-alpha(0.10));
+        ? (Theme.dark-mode ? Theme.hybrid-amber.with-alpha(0.16) : Theme.hybrid-amber.with-alpha(0.12))
+        : (Theme.dark-mode ? Theme.hybrid-paid.with-alpha(0.16) : Theme.hybrid-paid.with-alpha(0.10));
     property <color> orb3-color: Theme.dark-mode
-        ? Theme.hybrid-spot.with-alpha(0.13)
-        : Theme.hybrid-spot.with-alpha(0.08);
+        ? Theme.hybrid-spot.with-alpha(0.14)
+        : Theme.hybrid-spot.with-alpha(0.09);
+    property <color> mesh-rose-color: Theme.dark-mode
+        ? Theme.outflow.with-alpha(0.12)
+        : Theme.outflow.with-alpha(0.07);
 
     clip: true;
     background: Theme.bg;
     animate background { duration: Theme.t-color; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
-    // Subtle diagonal ambient surface wash
-    Rectangle {
+    // ── Shared base diagonal wash (subtle across Aurora / Prisma) ─────────────
+    if root.style == 0 || root.style == 4 : Rectangle {
         width: 100%;
         height: 100%;
         background: @linear-gradient(
@@ -48,8 +53,8 @@ export component AmbientAurora inherits Rectangle {
         );
     }
 
-    // Repeating architectural dot-grid texture behind ambient orbs
-    Image {
+    // ── Repeating architectural dot-grid (Aurora, Dot Matrix, Prisma) ─────────
+    if root.style == 0 || root.style == 2 || root.style == 4 : Image {
         width: 100%;
         height: 100%;
         source: Theme.dark-mode
@@ -57,11 +62,13 @@ export component AmbientAurora inherits Rectangle {
             : @image-url("../assets/dot-grid-light.png");
         horizontal-tiling: repeat;
         vertical-tiling: repeat;
-        opacity: Theme.ambient-enabled ? 1.0 : 0.45;
+        opacity: !Theme.ambient-enabled
+            ? 0.42
+            : (root.style == 2 ? 1.0 : (root.style == 4 ? 0.72 : 0.90));
     }
 
-    // Orb 1 — Top-left brand glow
-    Rectangle {
+    // ── STYLE 0: Aurora (3 classic balanced radial orbs) ──────────────────────
+    if root.style == 0 : Rectangle {
         x: -160px;
         y: -180px;
         width: 560px;
@@ -70,9 +77,7 @@ export component AmbientAurora inherits Rectangle {
         background: @radial-gradient(circle, root.orb1-color 0%, transparent 70%);
         animate opacity { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     }
-
-    // Orb 2 — Top-right paid / admin gold glow
-    Rectangle {
+    if root.style == 0 : Rectangle {
         x: parent.width - 380px;
         y: -120px;
         width: 520px;
@@ -81,9 +86,7 @@ export component AmbientAurora inherits Rectangle {
         background: @radial-gradient(circle, root.orb2-color 0%, transparent 70%);
         animate opacity { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     }
-
-    // Orb 3 — Bottom-center spotlight glow
-    Rectangle {
+    if root.style == 0 : Rectangle {
         x: (parent.width - 540px) * 0.5;
         y: parent.height - 320px;
         width: 540px;
@@ -91,6 +94,135 @@ export component AmbientAurora inherits Rectangle {
         opacity: root.active ? 1.0 : 0.0;
         background: @radial-gradient(circle, root.orb3-color 0%, transparent 72%);
         animate opacity { duration: 460ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    // ── STYLE 1: Mesh Glow (4-corner vibrant soft overlapping radial mesh) ────
+    if root.style == 1 : Rectangle {
+        width: 100%;
+        height: 100%;
+        opacity: root.active ? 1.0 : 0.0;
+        animate opacity { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        Rectangle {
+            x: -140px;
+            y: -140px;
+            width: 680px;
+            height: 620px;
+            background: @radial-gradient(circle, Theme.accent.with-alpha(Theme.dark-mode ? 0.22 : 0.14) 0%, transparent 68%);
+        }
+        Rectangle {
+            x: parent.width - 520px;
+            y: -160px;
+            width: 660px;
+            height: 600px;
+            background: @radial-gradient(circle, Theme.secondary.with-alpha(Theme.dark-mode ? 0.20 : 0.13) 0%, transparent 68%);
+        }
+        Rectangle {
+            x: -100px;
+            y: parent.height - 460px;
+            width: 620px;
+            height: 580px;
+            background: @radial-gradient(circle, Theme.income.with-alpha(Theme.dark-mode ? 0.16 : 0.11) 0%, transparent 70%);
+        }
+        Rectangle {
+            x: parent.width - 460px;
+            y: parent.height - 420px;
+            width: 600px;
+            height: 560px;
+            background: @radial-gradient(circle, root.mesh-rose-color 0%, transparent 70%);
+        }
+    }
+
+    // ── STYLE 2: Dot Matrix (crisp architectural grid + subtle corner bloom) ──
+    if root.style == 2 : Rectangle {
+        x: -180px;
+        y: -220px;
+        width: 600px;
+        height: 520px;
+        opacity: root.active ? 1.0 : 0.0;
+        background: @radial-gradient(circle, Theme.accent.with-alpha(Theme.dark-mode ? 0.13 : 0.08) 0%, transparent 68%);
+        animate opacity { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+    if root.style == 2 : Rectangle {
+        x: parent.width - 360px;
+        y: parent.height - 300px;
+        width: 480px;
+        height: 440px;
+        opacity: root.active ? 1.0 : 0.0;
+        background: @radial-gradient(circle, Theme.secondary.with-alpha(Theme.dark-mode ? 0.09 : 0.05) 0%, transparent 72%);
+        animate opacity { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    // ── STYLE 3: Horizon (calm wide top atmospheric glow fading to canvas) ────
+    if root.style == 3 : Rectangle {
+        width: 100%;
+        height: 100%;
+        opacity: root.active ? 1.0 : 0.0;
+        animate opacity { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        Rectangle {
+            width: 100%;
+            height: min(460px, parent.height * 0.65);
+            background: @linear-gradient(
+                180deg,
+                Theme.accent.with-alpha(Theme.dark-mode ? 0.18 : 0.11) 0%,
+                Theme.secondary.with-alpha(Theme.dark-mode ? 0.08 : 0.04) 48%,
+                transparent 100%
+            );
+        }
+        Rectangle {
+            x: (parent.width - 820px) * 0.5;
+            y: -260px;
+            width: 820px;
+            height: 480px;
+            background: @radial-gradient(circle, Theme.hybrid-brand.with-alpha(Theme.dark-mode ? 0.24 : 0.15) 0%, transparent 66%);
+        }
+        Rectangle {
+            y: 0px;
+            width: 100%;
+            height: 2px;
+            background: @linear-gradient(
+                90deg,
+                transparent 0%,
+                Theme.accent.with-alpha(Theme.dark-mode ? 0.42 : 0.28) 50%,
+                transparent 100%
+            );
+        }
+    }
+
+    // ── STYLE 4: Prisma (clean dual diagonal prismatic sheen + corner blooms) ─
+    if root.style == 4 : Rectangle {
+        width: 100%;
+        height: 100%;
+        opacity: root.active ? 1.0 : 0.0;
+        animate opacity { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: @linear-gradient(
+                125deg,
+                Theme.accent.with-alpha(Theme.dark-mode ? 0.14 : 0.08) 0%,
+                transparent 36%,
+                Theme.secondary.with-alpha(Theme.dark-mode ? 0.11 : 0.07) 58%,
+                transparent 78%,
+                Theme.income.with-alpha(Theme.dark-mode ? 0.10 : 0.06) 100%
+            );
+        }
+        Rectangle {
+            x: parent.width - 420px;
+            y: -140px;
+            width: 540px;
+            height: 540px;
+            background: @radial-gradient(circle, Theme.secondary.with-alpha(Theme.dark-mode ? 0.16 : 0.10) 0%, transparent 68%);
+        }
+        Rectangle {
+            x: -140px;
+            y: parent.height - 360px;
+            width: 500px;
+            height: 500px;
+            background: @radial-gradient(circle, Theme.accent.with-alpha(Theme.dark-mode ? 0.14 : 0.09) 0%, transparent 70%);
+        }
     }
 }
 
@@ -935,45 +1067,45 @@ export component VerifiedMedallionOverlay inherits Rectangle {
     in property <string> label: "Pembayaran Terverifikasi";
     in property <string> amount-text: "";
     in property <string> subtitle-text: "";
-    in property <int> tone: 0; // 0 = inflow emerald, 1 = outflow neutral (text-main), 2 = danger
+    in property <int> tone: 0; // 0 = inflow emerald, 1 = outflow rose-red, 2 = danger vermilion
     in property <float> halo-progress: 0.0; // 0 -> 1 expanding halo ring
 
     property <bool> shown: root.stage > 0;
     property <color> tone-color: root.tone == 2
         ? Theme.danger
         : root.tone == 1
-            ? Theme.text-main
+            ? Theme.outflow
             : Theme.income;
     property <color> tone-border: root.tone == 2
         ? Theme.danger-border
         : root.tone == 1
-            ? Theme.border-strong
+            ? Theme.outflow-border
             : Theme.income-border;
     property <color> tone-outer-ring: root.tone == 2
         ? Theme.danger-bg
         : root.tone == 1
-            ? Theme.surface-3
+            ? Theme.outflow.with-alpha(Theme.dark-mode ? 0.22 : 0.18)
             : Theme.income.with-alpha(Theme.dark-mode ? 0.22 : 0.18);
     property <color> pill-bg: root.tone == 2
         ? Theme.danger-bg
         : root.tone == 1
-            ? Theme.surface-2
+            ? Theme.outflow-bg
             : Theme.income-bg;
     property <color> pill-border: root.tone == 2
         ? Theme.danger-border
         : root.tone == 1
-            ? Theme.border-strong
+            ? Theme.outflow-border
             : Theme.income-border;
     property <color> pill-text: root.tone == 2
-        ? Theme.danger
+        ? Theme.danger-strong
         : root.tone == 1
-            ? Theme.text-main
+            ? Theme.outflow-strong
             : Theme.income-strong;
     property <color> check-ink: root.tone == 2
         ? Theme.danger-ink
-        : root.tone == 1
-            ? Theme.surface
-            : #FFFFFF;
+        : (root.tone == 1
+            ? (Theme.dark-mode ? #2B0712 : #FFFFFF)
+            : #FFFFFF);
     // 620ms period smooth orbit
     property <float> spin-deg: Theme.reduced-motion ? 0.0 : Math.mod(Theme.anim-tick * 580.0, 360.0);
     property <bool> entered: Theme.reduced-motion;
@@ -1120,7 +1252,7 @@ export component VerifiedMedallionOverlay inherits Rectangle {
                         background: root.tone == 0
                             ? @linear-gradient(145deg, Theme.income 0%, Theme.income-strong 100%)
                             : root.tone == 1
-                                ? Theme.text-main
+                                ? @linear-gradient(145deg, Theme.outflow 0%, Theme.outflow-strong 100%)
                                 : Theme.danger;
                         drop-shadow-blur: 18px;
                         drop-shadow-color: root.tone-color.with-alpha(0.32);
@@ -1857,6 +1989,200 @@ export component WaActionChip inherits Rectangle {
                 root.phase = Theme.reduced-motion ? 2 : 1;
                 root.clicked();
             }
+        }
+    }
+}
+
+// ── Splash Launch Overlay ─────────────────────────────────────────────────────
+// Lightweight startup launch veil mounted conditionally via `if root.splash-visible`.
+// Uses Theme.anim-tick for a calm sweeping progress bar (respects Theme.reduced-motion).
+export component SplashLaunchOverlay inherits Rectangle {
+    in property <bool> open: true;
+    in property <float> exit-progress: 0.0;
+    in property <string> status-text: "Menyiapkan buku kas…";
+    in property <string> version-text: "";
+    callback skip-requested();
+
+    property <float> clamped-exit: max(0.0, min(1.0, root.exit-progress));
+    // Smooth back-and-forth sweeping pill along the 140px rail
+    property <float> sweep-t: Theme.reduced-motion
+        ? 0.5
+        : (0.5 - 0.5 * Math.cos(Theme.anim-tick * 3.14159265rad * 1.15));
+
+    visible: root.open || root.clamped-exit < 1.0;
+    background: Theme.bg;
+    opacity: 1.0 - root.clamped-exit;
+    clip: true;
+
+    // Architectural dot-grid texture
+    Image {
+        width: 100%;
+        height: 100%;
+        source: Theme.dark-mode
+            ? @image-url("../assets/dot-grid-dark.png")
+            : @image-url("../assets/dot-grid-light.png");
+        horizontal-tiling: repeat;
+        vertical-tiling: repeat;
+        opacity: Theme.dark-mode ? 0.85 : 0.90;
+    }
+
+    // Center soft radial glow
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 - 20px;
+        width: 520px;
+        height: 520px;
+        background: @radial-gradient(
+            circle,
+            Theme.accent.with-alpha(Theme.dark-mode ? 0.18 : 0.11) 0%,
+            Theme.secondary.with-alpha(Theme.dark-mode ? 0.06 : 0.04) 44%,
+            transparent 72%
+        );
+    }
+
+    // Click anywhere to dismiss early
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.skip-requested(); }
+    }
+
+    // Center brand lockup with subtle upward lift on exit
+    VerticalLayout {
+        x: 0px;
+        y: -(10px * root.clamped-exit);
+        width: parent.width;
+        height: parent.height;
+        alignment: center;
+        spacing: 0px;
+
+        // 72x72 official app logo badge
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 72px;
+                height: 72px;
+                border-radius: 20px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border.with-alpha(0.55);
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 10px;
+                drop-shadow-color: Theme.accent.with-alpha(Theme.dark-mode ? 0.30 : 0.18);
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: @image-url("../assets/finkas-icon.png");
+                    image-fit: cover;
+                }
+            }
+        }
+
+        Rectangle { height: 18px; }
+
+        Text {
+            text: "Finkas";
+            font-family: Theme.font-display;
+            font-size: 28px;
+            font-weight: 700;
+            letter-spacing: -0.6px;
+            color: Theme.text-main;
+            horizontal-alignment: center;
+        }
+
+        Rectangle { height: 4px; }
+
+        Text {
+            text: "Buku Kas & Iuran Transparan";
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+        }
+
+        Rectangle { height: 22px; }
+
+        // 140x3px sweeping pill progress rail
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 140px;
+                height: 3px;
+                border-radius: 2px;
+                background: Theme.surface-3;
+                clip: true;
+
+                Rectangle {
+                    x: Theme.reduced-motion
+                        ? 0px
+                        : (root.sweep-t * (parent.width - self.width));
+                    y: 0px;
+                    width: Theme.reduced-motion ? parent.width : 52px;
+                    height: 3px;
+                    border-radius: 2px;
+                    background: @linear-gradient(
+                        90deg,
+                        Theme.accent 0%,
+                        Theme.secondary 100%
+                    );
+                }
+            }
+        }
+
+        Rectangle { height: 16px; }
+
+        // Status + version pill
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                height: 26px;
+                border-radius: Theme.r-pill;
+                background: Theme.surface.with-alpha(Theme.dark-mode ? 0.80 : 0.88);
+                border-width: 1px;
+                border-color: Theme.border.with-alpha(0.55);
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    alignment: center;
+
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                    }
+
+                    Text {
+                        text: root.version-text != ""
+                            ? (root.status-text + " · " + root.version-text)
+                            : root.status-text;
+                        font-family: Theme.font-sans;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 14px; }
+
+        Text {
+            text: "Klik untuk lewati";
+            font-family: Theme.font-sans;
+            font-size: 11px;
+            font-weight: 500;
+            color: Theme.text-faint;
+            horizontal-alignment: center;
         }
     }
 }

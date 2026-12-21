@@ -1,19 +1,19 @@
 # Finkas native builds
 
-Finkas v2.1.2 runs as a **100% pure Rust + Slint** application (`crates/finkas-app`) backed by the shared pure-Rust domain crate (`crates/finkas-core`). It targets **Windows**, **Linux**, and **Android** with a single process, no WebView/Chromium runtime, and instant startup (~11–60 MB RAM on desktop, including optional Low-RAM Software Mode).
+Finkas v2.1.3 runs as a **100% pure Rust + Slint** application (`crates/finkas-app`) backed by the shared pure-Rust domain crate (`crates/finkas-core`). It targets **Windows**, **Linux**, and **Android** with a single process, no WebView/Chromium runtime, and instant startup (~11–60 MB RAM on desktop, including optional Low-RAM Software Mode).
 
 ## Workspace layout
 
 | Path | Purpose |
 | --- | --- |
 | `crates/finkas-core` | Shared pure-Rust domain logic: API proxy, SQLite WAL offline queue, vault, external URL validation, accounting, dues matrix, CSV/HTML exports, attachments, auto-backup, and GitHub updater. |
-| `crates/finkas-app` | Primary **Finkas v2.1.2** GUI (`finkas` desktop binary + `finkas_app` Android `cdylib`) built with Slint 1.19, motion engine, Kasi mascot, and native OS integration. |
+| `crates/finkas-app` | Primary **Finkas v2.1.3** GUI (`finkas` desktop binary + `finkas_app` Android `cdylib`) built with Slint 1.19, motion engine, Kasi mascot, and native OS integration. |
 | `packaging/windows` | Per-user Unicode NSIS installer script (`finkas.nsi`). |
 | `packaging/linux` | Freedesktop `.desktop` file and `package-linux.sh` (`.deb`, `.rpm`, portable `.tar.gz`). |
 | `packaging/android` | Self-contained Gradle + `NativeActivity` Android project (AGP 8.7.3, `id.finkas.app`). |
 | `releases/` | Release notes published with `v*-native` GitHub tags. |
 
-## Features (`finkas-app` v2.1.2)
+## Features (`finkas-app` v2.1.3)
 
 - **Responsive Desktop & Mobile Layouts:**
   - Desktop (`>= 860px`): Collapsible left sidebar, top bar with `Ctrl+K` Command Palette, main ledger canvas, docked right inspector, system tray icon, and 28px status bar.
@@ -76,10 +76,10 @@ The default API origin is `https://finkas.vercel.app`. Set `FINKAS_API_BASE_URL`
 
 ```powershell
 makensis `
-  "-DVERSION=2.1.2" `
+  "-DVERSION=2.1.3" `
   "-DBINARY=$PWD\native\target\release\finkas.exe" `
   "-DICON=$PWD\native\crates\finkas-app\assets\finkas.ico" `
-  "-DOUTFILE=$PWD\native\target\release\bundle\Finkas_2.1.2_x64-setup.exe" `
+  "-DOUTFILE=$PWD\native\target\release\bundle\Finkas_2.1.3_x64-setup.exe" `
   native\packaging\windows\finkas.nsi
 ```
 
@@ -88,7 +88,7 @@ makensis `
 ```sh
 native/packaging/linux/package-linux.sh \
   native/target/release/finkas \
-  2.1.2 \
+  2.1.3 \
   native/target/release/bundle
 ```
 
@@ -100,7 +100,7 @@ Requires JDK 21, Gradle 8.11.1, Android SDK (`platforms;android-36`, `platforms;
 (cd native && cargo ndk --platform 26 -t arm64-v8a -t x86_64 \
   -o packaging/android/app/src/main/jniLibs \
   build -p finkas-app --lib --release)
-gradle --project-dir native/packaging/android --no-daemon -PfinkasVersion=2.1.2 assembleDebug
+gradle --project-dir native/packaging/android --no-daemon -PfinkasVersion=2.1.3 assembleDebug
 ```
 
 ## CI releases

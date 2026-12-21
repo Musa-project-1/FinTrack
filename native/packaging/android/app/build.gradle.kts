@@ -2,7 +2,7 @@ plugins {
     id("com.android.application")
 }
 
-val finkasVersion: String = (project.findProperty("finkasVersion") as String?)?.takeIf { it.isNotBlank() } ?: "2.1.2"
+val finkasVersion: String = (project.findProperty("finkasVersion") as String?)?.takeIf { it.isNotBlank() } ?: "2.1.3"
 
 val computedVersionCode: Int = run {
     val parts = finkasVersion.substringBefore("-").split(".")

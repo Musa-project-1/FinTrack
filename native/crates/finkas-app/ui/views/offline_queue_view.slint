@@ -423,8 +423,8 @@ export component OfflineQueueView inherits VerticalLayout {
                         animate background { duration: Theme.t-fast; }
                         HorizontalLayout {
                             padding-left: 10px; padding-right: 10px; spacing: 5px;
-                            Icon { y: 8px; name: "trash"; size: 13px; tint: Theme.danger; }
-                            if root.is-desktop : Text { text: "Hapus"; font-size: 11.5px; font-weight: 600; color: Theme.danger; vertical-alignment: center; }
+                            Icon { y: 8px; name: "trash"; size: 13px; tint: Theme.danger-strong; }
+                            if root.is-desktop : Text { text: "Hapus"; font-size: 11.5px; font-weight: 600; color: Theme.danger-strong; vertical-alignment: center; }
                         }
                         del-ta := TouchArea {
                             mouse-cursor: pointer;

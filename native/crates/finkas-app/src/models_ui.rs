@@ -464,22 +464,52 @@ pub struct ComposerMemberData {
     pub nama: String,
     pub arrears_raw: i64,
     pub arrears_text: String,
+    pub status_kind: i32,
+    pub status_label: String,
+    pub disabled: bool,
     pub selected: bool,
 }
 
-/// Active members annotated with current arrears for `TransactionComposerModal`.
+/// Active members annotated with per-month dues status and current arrears for
+/// `TransactionComposerModal`, matching web `renderCheckboxIuran` eligibility rules.
 pub fn build_composer_members(
     state: &LedgerState,
     year: i32,
+    month_idx: usize,
     search: &str,
     selected: &HashSet<String>,
     now_utc: DateTime<Utc>,
 ) -> Vec<ComposerMemberData> {
+    build_composer_members_with_fee(
+        state,
+        year,
+        month_idx,
+        search,
+        selected,
+        now_utc,
+        state.effective_monthly_fee(),
+    )
+}
+
+fn build_composer_members_with_fee(
+    state: &LedgerState,
+    year: i32,
+    month_idx: usize,
+    search: &str,
+    selected: &HashSet<String>,
+    now_utc: DateTime<Utc>,
+    monthly_fee: i64,
+) -> Vec<ComposerMemberData> {
+    let month_idx = month_idx.min(11);
     let query = search.trim().to_ascii_lowercase();
-    let arrears_map: HashMap<String, i64> =
-        DuesLedger::compute(state, now_utc, Some(year), state.effective_monthly_fee())
-            .map(|l| l.members.into_iter().map(|m| (m.member_id, m.arrears)).collect())
-            .unwrap_or_default();
+    let Ok(ledger) = DuesLedger::compute(state, now_utc, Some(year), monthly_fee) else {
+        return Vec::new();
+    };
+    let arrears_map: HashMap<String, i64> = ledger
+        .members
+        .iter()
+        .map(|m| (m.member_id.clone(), m.arrears))
+        .collect();
 
     let mut items: Vec<ComposerMemberData> = state
         .anggota
@@ -490,6 +520,39 @@ pub fn build_composer_members(
         })
         .map(|a| {
             let arrears = *arrears_map.get(&a.id_anggota).unwrap_or(&0);
+            let dm = ledger.get_month(a, month_idx, year);
+            let (status_kind, status_label, disabled, is_selected) = if dm.status == DuesStatus::Paid {
+                (2, "Lunas".to_owned(), true, false)
+            } else if dm.status == DuesStatus::Exempt || !dm.owed {
+                (
+                    3,
+                    if dm.skipped {
+                        "Libur".to_owned()
+                    } else {
+                        "Belum Wajib".to_owned()
+                    },
+                    true,
+                    false,
+                )
+            } else if dm.status == DuesStatus::Partial {
+                (
+                    1,
+                    format!("Sisa {}", format_rupiah(dm.remaining)),
+                    false,
+                    selected.contains(&a.id_anggota),
+                )
+            } else {
+                (
+                    0,
+                    if arrears > 0 {
+                        format_rupiah(arrears)
+                    } else {
+                        "Belum Bayar".to_owned()
+                    },
+                    false,
+                    selected.contains(&a.id_anggota),
+                )
+            };
             ComposerMemberData {
                 id: a.id_anggota.clone(),
                 nama: a.nama_anggota.clone(),
@@ -499,13 +562,17 @@ pub fn build_composer_members(
                 } else {
                     "Lunas".to_owned()
                 },
-                selected: selected.contains(&a.id_anggota),
+                status_kind,
+                status_label,
+                disabled,
+                selected: is_selected,
             }
         })
         .collect();
     items.sort_by(|a, b| {
-        b.selected
-            .cmp(&a.selected)
+        a.disabled
+            .cmp(&b.disabled)
+            .then_with(|| b.selected.cmp(&a.selected))
             .then_with(|| b.arrears_raw.cmp(&a.arrears_raw))
             .then_with(|| a.nama.to_ascii_lowercase().cmp(&b.nama.to_ascii_lowercase()))
     });
@@ -2254,5 +2321,175 @@ mod tests {
         assert_eq!(list[0].amount_text, "+Rp 100.000");
         assert!(list[0].is_income);
         assert_eq!(list[7].id_transaksi, "TM-03");
+    }
+
+    #[test]
+    fn build_composer_members_respects_month_status_and_sorts_eligible_first() {
+        // Now = 2026-04-15 UTC (billing period April 2026 WIB, kas_start = 2026-01)
+        let now = DateTime::parse_from_rfc3339("2026-04-15T05:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let state = LedgerState {
+            monthly_fee: 10_000,
+            kas_start: "01-2026".into(),
+            anggota: vec![
+                Anggota {
+                    id_anggota: "A-PAID".into(),
+                    nama_anggota: "Alpha Lunas".into(),
+                    status_aktif: "Aktif".into(),
+                    ..Default::default()
+                },
+                Anggota {
+                    id_anggota: "A-EXEMPT".into(),
+                    nama_anggota: "Beta Baru".into(),
+                    status_aktif: "Aktif".into(),
+                    tanggal_gabung: "2026-04-01".into(),
+                    ..Default::default()
+                },
+                Anggota {
+                    id_anggota: "A-PARTIAL".into(),
+                    nama_anggota: "Citra Sebagian".into(),
+                    status_aktif: "Aktif".into(),
+                    ..Default::default()
+                },
+                Anggota {
+                    id_anggota: "A-UNPAID".into(),
+                    nama_anggota: "Dina Belum".into(),
+                    status_aktif: "Aktif".into(),
+                    ..Default::default()
+                },
+            ],
+            transaksi: vec![
+                // A-PAID paid March 2026 in full
+                Transaksi {
+                    id_transaksi: "T-PAID".into(),
+                    timestamp: "2026-03-05T05:00:00Z".into(),
+                    tipe_arus: "Masuk".into(),
+                    id_anggota: "A-PAID".into(),
+                    nominal: 10_000,
+                    bulan_iuran: "Maret".into(),
+                    tahun_iuran: "2026".into(),
+                    ..Default::default()
+                },
+                // A-PARTIAL paid Rp 4.000 for March 2026 (Sisa Rp 6.000)
+                Transaksi {
+                    id_transaksi: "T-PART".into(),
+                    timestamp: "2026-03-06T05:00:00Z".into(),
+                    tipe_arus: "Masuk".into(),
+                    id_anggota: "A-PARTIAL".into(),
+                    nominal: 4_000,
+                    bulan_iuran: "Maret".into(),
+                    tahun_iuran: "2026".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Even if paid and exempt IDs are present in `selected`, they must be forced unselected.
+        let mut selected = HashSet::new();
+        selected.insert("A-PAID".to_owned());
+        selected.insert("A-EXEMPT".to_owned());
+        selected.insert("A-PARTIAL".to_owned());
+
+        // Month index 2 = Maret 2026
+        let list = build_composer_members(&state, 2026, 2, "", &selected, now);
+        assert_eq!(list.len(), 4);
+
+        // Eligible members sorted first: A-PARTIAL (selected) then A-UNPAID
+        assert_eq!(list[0].id, "A-PARTIAL");
+        assert!(!list[0].disabled);
+        assert_eq!(list[0].status_kind, 1);
+        assert_eq!(list[0].status_label, "Sisa Rp 6.000");
+        assert!(list[0].selected);
+
+        assert_eq!(list[1].id, "A-UNPAID");
+        assert!(!list[1].disabled);
+        assert_eq!(list[1].status_kind, 0);
+        assert_eq!(list[1].status_label, "Rp 40.000");
+        assert!(!list[1].selected);
+
+        // Disabled members sorted after eligible ones
+        let paid = list.iter().find(|m| m.id == "A-PAID").unwrap();
+        assert!(paid.disabled);
+        assert_eq!(paid.status_kind, 2);
+        assert_eq!(paid.status_label, "Lunas");
+        assert!(!paid.selected);
+
+        let exempt = list.iter().find(|m| m.id == "A-EXEMPT").unwrap();
+        assert!(exempt.disabled);
+        assert_eq!(exempt.status_kind, 3);
+        assert_eq!(exempt.status_label, "Belum Wajib");
+        assert!(!exempt.selected);
+
+        // Verify skipped month yields "Libur" and disabled = true
+        let mut skipped_state = state.clone();
+        skipped_state.skipped_months = vec!["03-2026".into()];
+        let skipped_list = build_composer_members(&skipped_state, 2026, 2, "", &selected, now);
+        let unpaid_skipped = skipped_list.iter().find(|m| m.id == "A-UNPAID").unwrap();
+        assert!(unpaid_skipped.disabled);
+        assert_eq!(unpaid_skipped.status_kind, 3);
+        assert_eq!(unpaid_skipped.status_label, "Libur");
+        assert!(!unpaid_skipped.selected);
+    }
+
+    #[test]
+    fn build_composer_members_shows_belum_bayar_when_no_arrears_for_future_month() {
+        // Now = 2026-04-15 UTC, kas_start = 2026-04, member paid April 2026 in full (0 arrears)
+        let now = DateTime::parse_from_rfc3339("2026-04-15T05:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let state = LedgerState {
+            monthly_fee: 10_000,
+            kas_start: "04-2026".into(),
+            anggota: vec![Anggota {
+                id_anggota: "A1".into(),
+                nama_anggota: "Budi".into(),
+                status_aktif: "Aktif".into(),
+                ..Default::default()
+            }],
+            transaksi: vec![Transaksi {
+                id_transaksi: "T1".into(),
+                timestamp: "2026-04-05T05:00:00Z".into(),
+                tipe_arus: "Masuk".into(),
+                id_anggota: "A1".into(),
+                nominal: 10_000,
+                bulan_iuran: "April".into(),
+                tahun_iuran: "2026".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // Month index 4 = Mei 2026 (future month, unpaid, arrears == 0)
+        let list = build_composer_members(&state, 2026, 4, "", &HashSet::new(), now);
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].disabled);
+        assert_eq!(list[0].status_kind, 0);
+        assert_eq!(list[0].status_label, "Belum Bayar");
+    }
+
+    #[test]
+    fn build_composer_members_returns_empty_on_invalid_fee_error() {
+        let now = DateTime::parse_from_rfc3339("2026-04-15T05:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let state = LedgerState {
+            monthly_fee: 10_000,
+            kas_start: "01-2026".into(),
+            anggota: vec![Anggota {
+                id_anggota: "A1".into(),
+                nama_anggota: "Budi".into(),
+                status_aktif: "Aktif".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(build_composer_members_with_fee(&state, 2026, 3, "", &HashSet::new(), now, 0).is_empty());
+        assert!(build_composer_members_with_fee(&state, 2026, 3, "", &HashSet::new(), now, -500).is_empty());
+        assert_eq!(
+            build_composer_members_with_fee(&state, 2026, 3, "", &HashSet::new(), now, 10_000).len(),
+            1
+        );
     }
 }

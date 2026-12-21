@@ -20,9 +20,9 @@ use finkas_core::exports::{
     format_monthly_report_html, format_receipt_html, format_receipt_text,
 };
 use finkas_core::models::{
-    format_wib_datetime_long, is_unsynced_temp_id, normalize_payment_account,
-    parse_monthly_fee_input, AuditEntry, BuktiMeta, Group, LedgerState, PaymentAccount,
-    SuperAdminEntry, Transaksi, NAMA_BULAN,
+    format_wib_datetime_long, is_unsynced_temp_id, normalize_monthly_fee,
+    normalize_payment_account, parse_monthly_fee_input, Anggota, AuditEntry, BuktiMeta, Group,
+    Kategori, LedgerState, PaymentAccount, SuperAdminEntry, Transaksi, NAMA_BULAN,
 };
 use finkas_core::mutations::{
     build_add_bulk_transactions, build_add_category, build_add_member, build_add_skipped_month,
@@ -45,7 +45,7 @@ use crate::models_ui::{
     build_quickpay_months, build_stats_view, build_wa_chat_url, compute_totals,
     filter_audit_entries, filter_history, find_default_dues_category_id, format_month_key_label,
     format_queue_row, format_rp_mode, format_rp_signed, format_wib_short, ledger_to_report_value,
-    member_initials, member_summary_payload, normalize_month_mm_yyyy, parse_wib_date_to_iso,
+    member_initials, member_summary_payload, parse_wib_date_to_iso,
     step_month_key, validate_snapshot_restore_bytes, AutoPrivacyState, BulkSelection,
     QuickPayMonthData, ValidatedSnapshot,
 };
@@ -66,7 +66,7 @@ use crate::{
     ToastItem,
 };
 
-pub const APP_VERSION: &str = "2.1.2";
+pub const APP_VERSION: &str = "2.1.3";
 pub(crate) const MAX_BULK_TRANSACTIONS: usize = 300;
 
 pub(crate) fn validate_bulk_transaction_count(count: usize) -> Result<(), String> {
@@ -165,6 +165,7 @@ pub enum UiEvent {
         success_title: &'static str,
         medallion_tone: i32,
         is_edit: bool,
+        payload: Value,
         delivery: Result<MutationDelivery, String>,
     },
     AttachmentUploaded {
@@ -284,6 +285,12 @@ pub enum PendingConfirm {
         epoch_val: u64,
         id: String,
     },
+    ToggleMemberStatus {
+        group_id: String,
+        epoch_val: u64,
+        id: String,
+        next_status: String,
+    },
     DeleteCategory {
         group_id: String,
         epoch_val: u64,
@@ -383,6 +390,11 @@ pub(crate) fn confirm_plan_is_valid(
             ..
         }
         | PendingConfirm::DeleteMember {
+            group_id,
+            epoch_val,
+            ..
+        }
+        | PendingConfirm::ToggleMemberStatus {
             group_id,
             epoch_val,
             ..
@@ -514,6 +526,8 @@ pub struct AppController {
     pub selected_trx_id: String,
     pub selected_member_id: String,
     pub editing_trx_id: String,
+    pub editing_orig_nominal: i64,
+    pub editing_orig_is_income: bool,
     pub pending_delete_trx_id: String,
     pub pending_confirm: PendingConfirm,
     pub google_login_cancel: Option<Arc<AtomicBool>>,
@@ -521,8 +535,10 @@ pub struct AppController {
 
     // Stage 2: Priorities cockpit & frosted modal state
     pub admin_priorities_seeded: bool,
+    pub composer_desired_members: HashSet<String>,
     pub composer_selected_members: HashSet<String>,
     pub composer_member_search: String,
+    pub composer_last_tab: i32,
     pub pending_clear_bulk_on_save: bool,
     pub reopen_modal_on_error: u8, // 0=none, 1=composer, 2=quickpay
     pub quickpay_member_id: String,
@@ -552,11 +568,19 @@ pub struct AppController {
     pub last_pointer_instant: Option<Instant>,
     pub last_pointer_x: f32,
     pub last_pointer_y: f32,
+
+    // Startup splash screen lifecycle
+    pub splash_active: bool,
+    pub splash_data_ready: bool,
+    pub splash_elapsed_ms: f32,
+    pub splash_exit_ms: f32,
+    pub splash_skip_requested: bool,
+    pub splash_frames_seen: u8,
 }
 
-pub const MEDALLION_MIN_ORBIT_MS: f32 = 320.0;
-pub const MEDALLION_HALO_MS: f32 = 540.0;
-pub const MEDALLION_SETTLED_HOLD_MS: f32 = 980.0;
+pub const MEDALLION_MIN_ORBIT_MS: f32 = 220.0;
+pub const MEDALLION_HALO_MS: f32 = 460.0;
+pub const MEDALLION_SETTLED_HOLD_MS: f32 = 680.0;
 pub const MEDALLION_MAX_SAVING_MS: f32 = 30_000.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -621,6 +645,421 @@ pub fn tick_medallion_state(
     res
 }
 
+fn now_iso_utc() -> String {
+    Utc::now().to_rfc3339()
+}
+
+fn json_str_non_empty<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
+    val.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn json_str_or_num(val: &Value, key: &str) -> String {
+    match val.get(key) {
+        Some(Value::String(s)) => s.trim().to_owned(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn json_i64(val: &Value, key: &str) -> i64 {
+    match val.get(key) {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|v| v.is_finite() && v.fract() == 0.0)
+                    .map(|v| v as i64)
+            })
+            .unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn short_op_tag(payload: &Value) -> String {
+    let raw = payload
+        .get("operationId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let stripped = raw.strip_prefix("OP-").unwrap_or(raw);
+    let clean: String = stripped
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(10)
+        .collect();
+    if clean.is_empty() {
+        "LOCAL".to_owned()
+    } else {
+        clean
+    }
+}
+
+fn tx_from_form(
+    form: &Value,
+    id_transaksi: String,
+    group_id: &str,
+    operation_id: &str,
+    now_iso: &str,
+) -> Transaksi {
+    Transaksi {
+        id_transaksi,
+        timestamp: json_str_non_empty(form, "timestamp")
+            .unwrap_or(now_iso)
+            .to_owned(),
+        tipe_arus: json_str_non_empty(form, "tipeArus")
+            .unwrap_or("Masuk")
+            .to_owned(),
+        id_kategori: json_str_or_num(form, "idKategori"),
+        id_anggota: json_str_non_empty(form, "idAnggota")
+            .unwrap_or("-")
+            .to_owned(),
+        bulan_iuran: json_str_or_num(form, "bulanIuran"),
+        tahun_iuran: json_str_or_num(form, "tahunIuran"),
+        nominal: json_i64(form, "nominal"),
+        keterangan: json_str_or_num(form, "keterangan"),
+        group_id: group_id.to_owned(),
+        operation_id: operation_id.to_owned(),
+        bukti: None,
+    }
+}
+
+/// Apply a confirmed or offline-queued mutation directly to a cloned `LedgerState`
+/// so KPI totals, History, Dues Matrix, Stats, and Master lists update with zero roundtrip delay.
+pub fn apply_optimistic_mutation(
+    ledger: &mut LedgerState,
+    group_id: &str,
+    payload: &Value,
+    response_body: Option<&Value>,
+    now_iso: &str,
+) -> bool {
+    let Some(action) = payload.get("action").and_then(Value::as_str) else {
+        return false;
+    };
+    let is_offline = response_body.is_none();
+    let op_id = payload
+        .get("operationId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let op_tag = short_op_tag(payload);
+    let data = response_body.and_then(|b| b.get("data"));
+
+    match action {
+        "tambahTransaksi" => {
+            let Some(form) = payload.get("dataForm").filter(|v| v.is_object()) else {
+                return false;
+            };
+            let id = data
+                .and_then(|d| {
+                    json_str_non_empty(d, "ID_Transaksi")
+                        .or_else(|| json_str_non_empty(d, "idTransaksi"))
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if is_offline {
+                        format!("TRX-TEMP-{op_tag}")
+                    } else {
+                        format!("TRX-OPT-{op_tag}")
+                    }
+                });
+            if ledger.transaksi.iter().any(|t| t.id_transaksi == id) {
+                return false;
+            }
+            ledger
+                .transaksi
+                .push(tx_from_form(form, id, group_id, op_id, now_iso));
+            true
+        }
+        "tambahTransaksiMassal" => {
+            let Some(list) = payload.get("listTrx").and_then(Value::as_array) else {
+                return false;
+            };
+            let skipped: HashSet<&str> = data
+                .and_then(|d| d.get("skipped"))
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let returned_ids: Vec<Option<&str>> = data
+                .and_then(|d| {
+                    if let Some(rows) = d
+                        .get("rows")
+                        .and_then(Value::as_array)
+                        .filter(|arr| !arr.is_empty())
+                    {
+                        return Some(
+                            rows.iter()
+                                .map(|r| {
+                                    json_str_non_empty(r, "ID_Transaksi")
+                                        .or_else(|| json_str_non_empty(r, "idTransaksi"))
+                                })
+                                .collect(),
+                        );
+                    }
+                    d.get("ids")
+                        .or_else(|| d.get("idTransaksi"))
+                        .or_else(|| d.get("insertedIds"))
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                                .collect()
+                        })
+                })
+                .unwrap_or_default();
+            let mut mutated = false;
+            let mut id_cursor = 0usize;
+            for (i, item) in list.iter().enumerate() {
+                if !item.is_object() {
+                    continue;
+                }
+                let member_id = item
+                    .get("idAnggota")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if !member_id.is_empty() && skipped.contains(member_id) {
+                    continue;
+                }
+                let id = returned_ids
+                    .get(id_cursor)
+                    .copied()
+                    .flatten()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        if is_offline {
+                            format!("TRX-TEMP-{op_tag}-{i}")
+                        } else {
+                            format!("TRX-OPT-{op_tag}-{i}")
+                        }
+                    });
+                id_cursor += 1;
+                if ledger.transaksi.iter().any(|t| t.id_transaksi == id) {
+                    continue;
+                }
+                ledger
+                    .transaksi
+                    .push(tx_from_form(item, id, group_id, op_id, now_iso));
+                mutated = true;
+            }
+            mutated
+        }
+        "editTransaksi" => {
+            let Some(form) = payload.get("dataForm").filter(|v| v.is_object()) else {
+                return false;
+            };
+            let target_id = json_str_non_empty(payload, "idTransaksi")
+                .or_else(|| json_str_non_empty(payload, "idTarget"))
+                .unwrap_or_default();
+            if target_id.is_empty() {
+                return false;
+            }
+            let Some(tx) = ledger
+                .transaksi
+                .iter_mut()
+                .find(|t| t.id_transaksi == target_id)
+            else {
+                return false;
+            };
+            if let Some(v) = json_str_non_empty(form, "tipeArus") {
+                tx.tipe_arus = v.to_owned();
+            }
+            if form.get("idKategori").is_some() {
+                tx.id_kategori = json_str_or_num(form, "idKategori");
+            }
+            if form.get("idAnggota").is_some() {
+                tx.id_anggota = json_str_non_empty(form, "idAnggota")
+                    .unwrap_or("-")
+                    .to_owned();
+            }
+            if form.get("bulanIuran").is_some() {
+                tx.bulan_iuran = json_str_or_num(form, "bulanIuran");
+            }
+            if form.get("tahunIuran").is_some() {
+                tx.tahun_iuran = json_str_or_num(form, "tahunIuran");
+            }
+            if form.get("nominal").is_some() {
+                tx.nominal = json_i64(form, "nominal");
+            }
+            if form.get("keterangan").is_some() {
+                tx.keterangan = json_str_or_num(form, "keterangan");
+            }
+            if let Some(ts) = json_str_non_empty(form, "timestamp") {
+                tx.timestamp = ts.to_owned();
+            }
+            if let Some(new_id) = data.and_then(|d| {
+                json_str_non_empty(d, "idTransaksi")
+                    .or_else(|| json_str_non_empty(d, "ID_Transaksi"))
+            }) {
+                tx.id_transaksi = new_id.to_owned();
+            }
+            true
+        }
+        "hapusTransaksi" => {
+            let target_id = json_str_non_empty(payload, "idTransaksi")
+                .or_else(|| json_str_non_empty(payload, "id"))
+                .unwrap_or_default();
+            if target_id.is_empty() {
+                return false;
+            }
+            let before = ledger.transaksi.len();
+            ledger.transaksi.retain(|t| t.id_transaksi != target_id);
+            ledger.transaksi.len() != before
+        }
+        "tambahAnggota" => {
+            let id = data
+                .and_then(|d| {
+                    json_str_non_empty(d, "ID_Anggota")
+                        .or_else(|| json_str_non_empty(d, "idAnggota"))
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if is_offline {
+                        format!("ANG-TEMP-{op_tag}")
+                    } else {
+                        format!("ANG-OPT-{op_tag}")
+                    }
+                });
+            if ledger.anggota.iter().any(|a| a.id_anggota == id) {
+                return false;
+            }
+            ledger.anggota.push(Anggota {
+                id_anggota: id,
+                nama_anggota: json_str_or_num(payload, "nama"),
+                nomor_wa: json_str_or_num(payload, "noWa"),
+                status_aktif: "Aktif".to_owned(),
+                tanggal_gabung: now_iso.to_owned(),
+                group_id: group_id.to_owned(),
+            });
+            true
+        }
+        "updateStatusAnggota" => {
+            let Some(target_id) = json_str_non_empty(payload, "idAnggota") else {
+                return false;
+            };
+            let Some(mem) = ledger
+                .anggota
+                .iter_mut()
+                .find(|a| a.id_anggota == target_id)
+            else {
+                return false;
+            };
+            let mut mutated = false;
+            if let Some(st) = json_str_non_empty(payload, "statusAktif") {
+                mem.status_aktif = st.to_owned();
+                mutated = true;
+            }
+            if let Some(nama) = payload.get("nama").and_then(Value::as_str) {
+                mem.nama_anggota = nama.trim().to_owned();
+                mutated = true;
+            }
+            if let Some(wa) = payload.get("noWa").and_then(Value::as_str) {
+                mem.nomor_wa = wa.trim().to_owned();
+                mutated = true;
+            }
+            mutated
+        }
+        "hapusAnggota" => {
+            let target_id = json_str_non_empty(payload, "id")
+                .or_else(|| json_str_non_empty(payload, "idAnggota"))
+                .unwrap_or_default();
+            if target_id.is_empty() {
+                return false;
+            }
+            let before = ledger.anggota.len();
+            ledger.anggota.retain(|a| a.id_anggota != target_id);
+            ledger.anggota.len() != before
+        }
+        "tambahKategori" => {
+            let id = data
+                .and_then(|d| {
+                    json_str_non_empty(d, "ID_Kategori")
+                        .or_else(|| json_str_non_empty(d, "idKategori"))
+                })
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if is_offline {
+                        format!("KAT-TEMP-{op_tag}")
+                    } else {
+                        format!("KAT-OPT-{op_tag}")
+                    }
+                });
+            if ledger.kategori.iter().any(|k| k.id_kategori == id) {
+                return false;
+            }
+            ledger.kategori.push(Kategori {
+                id_kategori: id,
+                nama_kategori: json_str_or_num(payload, "nama"),
+                tipe: json_str_non_empty(payload, "tipe")
+                    .unwrap_or("Masuk")
+                    .to_owned(),
+                group_id: group_id.to_owned(),
+            });
+            true
+        }
+        "hapusKategori" => {
+            let target_id = json_str_non_empty(payload, "id")
+                .or_else(|| json_str_non_empty(payload, "idKategori"))
+                .unwrap_or_default();
+            if target_id.is_empty() {
+                return false;
+            }
+            let before = ledger.kategori.len();
+            ledger.kategori.retain(|k| k.id_kategori != target_id);
+            ledger.kategori.len() != before
+        }
+        "setMonthlyFee" => {
+            let raw = json_i64(payload, "monthlyFee");
+            if raw <= 0 {
+                return false;
+            }
+            let normalized = normalize_monthly_fee(raw);
+            if ledger.monthly_fee == normalized {
+                return false;
+            }
+            ledger.monthly_fee = normalized;
+            true
+        }
+        "setKasStart" => {
+            let Some(val) = payload.get("kasStart").and_then(Value::as_str) else {
+                return false;
+            };
+            ledger.kas_start = val.trim().to_owned();
+            true
+        }
+        "addSkippedMonth" => {
+            let Some(m) = json_str_non_empty(payload, "month") else {
+                return false;
+            };
+            if ledger.skipped_months.iter().any(|existing| existing == m) {
+                return false;
+            }
+            ledger.skipped_months.push(m.to_owned());
+            true
+        }
+        "removeSkippedMonth" => {
+            let Some(m) = json_str_non_empty(payload, "month") else {
+                return false;
+            };
+            let before = ledger.skipped_months.len();
+            ledger.skipped_months.retain(|existing| existing != m);
+            ledger.skipped_months.len() != before
+        }
+        "setPaymentAccount" => {
+            let Some(raw) = payload.get("paymentAccount") else {
+                return false;
+            };
+            let Ok(acct) = serde_json::from_value::<PaymentAccount>(raw.clone()) else {
+                return false;
+            };
+            ledger.payment_account = Some(normalize_payment_account(&acct));
+            true
+        }
+        _ => false,
+    }
+}
+
 pub type SharedController = Rc<RefCell<AppController>>;
 
 impl AppController {
@@ -655,6 +1094,7 @@ impl AppController {
         let (year, month_idx) = wib_billing_period(now);
         let report_month_key = format!("{year:04}-{:02}", month_idx + 1);
         let t_now = Instant::now();
+        let show_splash = prefs.show_splash_screen;
 
         let ctrl = Self {
             rt,
@@ -704,13 +1144,17 @@ impl AppController {
             selected_trx_id: String::new(),
             selected_member_id: String::new(),
             editing_trx_id: String::new(),
+            editing_orig_nominal: 0,
+            editing_orig_is_income: true,
             pending_delete_trx_id: String::new(),
             pending_confirm: PendingConfirm::None,
             google_login_cancel: None,
             google_login_seq: 0,
             admin_priorities_seeded: false,
+            composer_desired_members: HashSet::new(),
             composer_selected_members: HashSet::new(),
             composer_member_search: String::new(),
+            composer_last_tab: 0,
             pending_clear_bulk_on_save: false,
             reopen_modal_on_error: 0,
             quickpay_member_id: String::new(),
@@ -738,6 +1182,12 @@ impl AppController {
             last_pointer_instant: None,
             last_pointer_x: 0.0,
             last_pointer_y: 0.0,
+            splash_active: show_splash,
+            splash_data_ready: false,
+            splash_elapsed_ms: 0.0,
+            splash_exit_ms: 0.0,
+            splash_skip_requested: false,
+            splash_frames_seen: 0,
         };
         Ok((ctrl, rx))
     }
@@ -1033,6 +1483,7 @@ impl AppController {
         theme.set_palette_index(self.prefs.palette_index);
         theme.set_reduced_motion(self.prefs.reduced_motion);
         theme.set_ambient_enabled(self.prefs.ambient_enabled);
+        theme.set_ambient_style(self.prefs.ambient_style);
         self.apply_theme_to_ui(ui);
         self.apply_privacy_to_ui(ui);
         ui.set_compact_mode(if self.prefs.compact_numbers { 1 } else { 0 });
@@ -1042,6 +1493,7 @@ impl AppController {
         ui.set_kasi_visible(self.prefs.kasi_visible);
         ui.set_low_ram_mode(self.prefs.low_ram_mode);
         ui.set_low_ram_restart_needed(self.prefs.low_ram_mode != self.boot_low_ram);
+        ui.set_show_splash_screen(self.prefs.show_splash_screen);
         ui.set_sidebar_collapsed(self.prefs.sidebar_collapsed);
         self.refresh_settings_ui(ui);
     }
@@ -1282,7 +1734,7 @@ impl AppController {
         ui.set_composer_category_options(ModelRc::new(VecModel::from(filtered)));
     }
 
-    pub fn refresh_composer_ui(&self, ui: &AppWindow) {
+    pub fn composer_period(&self, ui: &AppWindow) -> (i32, usize) {
         let year = ui
             .get_form_tahun()
             .to_string()
@@ -1291,26 +1743,127 @@ impl AppController {
             .ok()
             .filter(|y| (2000..=2100).contains(y))
             .unwrap_or(self.dues_year);
-        let items: Vec<ComposerMemberItem> = build_composer_members(
+        let month_idx = ui.get_form_bulan_index().clamp(0, 11) as usize;
+        (year, month_idx)
+    }
+
+    pub fn reset_group_transient_state(&mut self, ui: &AppWindow) {
+        self.attachment_preview_req_id = self.attachment_preview_req_id.wrapping_add(1);
+        self.editing_trx_id.clear();
+        self.editing_orig_nominal = 0;
+        self.editing_orig_is_income = true;
+        self.pending_delete_trx_id.clear();
+        self.pending_confirm = PendingConfirm::None;
+        self.bulk_selection.clear();
+        self.history_bulk_selection.clear();
+        self.history_bulk_deleting = false;
+        self.composer_desired_members.clear();
+        self.composer_selected_members.clear();
+        self.composer_member_search.clear();
+        self.composer_last_tab = 0;
+        self.pending_clear_bulk_on_save = false;
+        self.reopen_modal_on_error = 0;
+        self.quickpay_member_id.clear();
+        self.quickpay_months.clear();
+        self.history_search.clear();
+        self.history_flow_filter = 0;
+        self.history_category_filter.clear();
+        self.history_month_filter.clear();
+        self.dues_search.clear();
+        self.dues_filter_mode = 0;
+        self.selected_trx_id.clear();
+        self.selected_member_id.clear();
+        ui.set_history_search("".into());
+        ui.set_history_flow_filter(0);
+        ui.set_dues_search("".into());
+        ui.set_dues_filter_mode(0);
+        ui.set_composer_member_search("".into());
+        ui.set_composer_edit_origin_id("".into());
+        ui.set_composer_edit_orig_nominal_text("Rp 0".into());
+        ui.set_composer_edit_delta_text("Rp 0".into());
+        ui.set_composer_edit_delta_sign(0);
+        ui.set_composer_modal_open(false);
+        ui.set_quickpay_open(false);
+        ui.set_confirm_open(false);
+        ui.set_palette_open(false);
+        ui.set_group_picker_open(false);
+        ui.set_attachment_lightbox_open(false);
+        ui.set_rec_has_preview_image(false);
+        ui.set_rec_attachment_image(slint::Image::default());
+        ui.set_selected_trx_id("".into());
+        ui.set_inspector_mode("theme".into());
+        ui.set_master_editing_member_id("".into());
+        ui.set_master_selected_group_admin_id("".into());
+        ui.set_master_member_error("".into());
+        ui.set_master_member_edit_error("".into());
+        ui.set_master_cat_error("".into());
+        ui.set_master_rules_error("".into());
+        ui.set_master_group_error("".into());
+        ui.set_master_superadmin_error("".into());
+    }
+
+    pub fn refresh_composer_ui(&mut self, ui: &AppWindow) {
+        let (year, month_idx) = self.composer_period(ui);
+        let now = Utc::now();
+        let all_items = build_composer_members(
             &self.ledger,
             year,
-            &self.composer_member_search,
-            &self.composer_selected_members,
-            Utc::now(),
-        )
-        .into_iter()
-        .map(|m| ComposerMemberItem {
-            id: m.id.into(),
-            nama: m.nama.into(),
-            arrears_raw: m.arrears_raw.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-            arrears_text: m.arrears_text.into(),
-            selected: m.selected,
-        })
-        .collect();
+            month_idx,
+            "",
+            &self.composer_desired_members,
+            now,
+        );
+        let eligible_ids: HashSet<String> = all_items
+            .iter()
+            .filter(|m| !m.disabled)
+            .map(|m| m.id.clone())
+            .collect();
+        let before_len = self.composer_selected_members.len();
+        let (next_selected, dropped, shrank) = reconcile_composer_selection(
+            &self.composer_desired_members,
+            &eligible_ids,
+            before_len,
+        );
+        self.composer_selected_members = next_selected;
+
+        let query = self.composer_member_search.trim().to_ascii_lowercase();
+        let items: Vec<ComposerMemberItem> = all_items
+            .into_iter()
+            .filter(|m| query.is_empty() || m.nama.to_ascii_lowercase().contains(&query))
+            .map(|m| {
+                let is_selected = !m.disabled && self.composer_selected_members.contains(&m.id);
+                ComposerMemberItem {
+                    id: m.id.into(),
+                    nama: m.nama.into(),
+                    arrears_raw: m.arrears_raw.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+                    arrears_text: m.arrears_text.into(),
+                    status_kind: m.status_kind,
+                    status_label: m.status_label.into(),
+                    disabled: m.disabled,
+                    selected: is_selected,
+                }
+            })
+            .collect();
         ui.set_composer_members(ModelRc::new(VecModel::from(items)));
+        ui.set_composer_eligible_count(eligible_ids.len() as i32);
         let sel_count = self.composer_selected_members.len() as i32;
         ui.set_composer_selected_count(sel_count);
         self.sync_composer_review_summary(ui);
+        if !ui.get_composer_is_edit()
+            && ui.get_composer_active_tab() == 0
+            && shrank
+            && dropped > 0
+        {
+            self.push_toast(
+                ui,
+                0,
+                "Pilihan disesuaikan",
+                &format!(
+                    "{dropped} anggota sudah lunas atau tidak ditagih di periode ini dan dilepas dari pilihan."
+                ),
+                "",
+            );
+        }
     }
 
     pub fn sync_composer_review_summary(&self, ui: &AppWindow) {
@@ -1325,6 +1878,25 @@ impl AppController {
             nominal.saturating_mul(sel_count)
         };
         ui.set_composer_total_preview(format_rupiah(preview_total).into());
+
+        if ui.get_composer_is_edit() {
+            let orig_prefix = if self.editing_orig_is_income {
+                "+"
+            } else {
+                "\u{2212}"
+            };
+            ui.set_composer_edit_orig_nominal_text(
+                format!("{orig_prefix} {}", format_rupiah(self.editing_orig_nominal)).into(),
+            );
+            let (_delta, delta_sign, delta_text) = compute_edit_balance_delta(
+                self.editing_orig_nominal,
+                self.editing_orig_is_income,
+                nominal,
+                ui.get_form_is_income(),
+            );
+            ui.set_composer_edit_delta_text(delta_text.into());
+            ui.set_composer_edit_delta_sign(delta_sign);
+        }
 
         let cat_id = ui.get_form_selected_cat_id().to_string();
         let cat_name = self
@@ -1360,6 +1932,39 @@ impl AppController {
         ui.set_composer_selected_names_summary(
             format_selected_names_summary(&selected_names, 4).into(),
         );
+    }
+
+    pub fn sync_quickpay_single_preview(&self, ui: &AppWindow) {
+        let selected: Vec<&QuickPayMonthData> =
+            self.quickpay_months.iter().filter(|m| m.selected).collect();
+        let monthly_fee = self.ledger.effective_monthly_fee();
+        if selected.len() == 1 {
+            let rem = selected[0].remaining;
+            let nominal = parse_nominal_digits(&ui.get_quickpay_nominal().to_string());
+            let (status, hint) = classify_quickpay_single(nominal, rem);
+            ui.set_quickpay_single_status(status);
+            ui.set_quickpay_single_hint(hint.into());
+            ui.set_quickpay_nominal_placeholder(rem.max(0).to_string().into());
+            let presets: Vec<SimpleOption> = compute_quickpay_presets(rem, monthly_fee)
+                .into_iter()
+                .map(|(id, label)| SimpleOption {
+                    id: id.into(),
+                    label: label.into(),
+                })
+                .collect();
+            ui.set_quickpay_presets(ModelRc::new(VecModel::from(presets)));
+        } else {
+            ui.set_quickpay_single_status(0);
+            ui.set_quickpay_single_hint("".into());
+            let total_rem: i64 = selected.iter().map(|m| m.remaining).sum();
+            let ph = if total_rem > 0 {
+                total_rem.to_string()
+            } else {
+                monthly_fee.to_string()
+            };
+            ui.set_quickpay_nominal_placeholder(ph.into());
+            ui.set_quickpay_presets(ModelRc::new(VecModel::from(Vec::<SimpleOption>::new())));
+        }
     }
 
     pub fn refresh_quickpay_ui(&self, ui: &AppWindow, sync_nominal: bool) {
@@ -1407,6 +2012,7 @@ impl AppController {
                 String::new().into()
             });
         }
+        self.sync_quickpay_single_preview(ui);
     }
 
     pub fn refresh_history_ui(&mut self, ui: &AppWindow) {
@@ -1418,6 +2024,12 @@ impl AppController {
             &self.history_month_filter,
         );
         self.filtered_trx = raw;
+        let visible_ids: HashSet<String> = self
+            .filtered_trx
+            .iter()
+            .map(|t| t.id_transaksi.clone())
+            .collect();
+        self.history_bulk_selection.retain_valid(&visible_ids);
         let ui_rows: Vec<HistoryRowItem> = items
             .into_iter()
             .map(|r| {
@@ -2129,16 +2741,19 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                         }
                     }
                     c.push_toast(ui, 3, "Koneksi terputus", &groups_res.message, "");
+                    c.splash_data_ready = true;
                     return;
                 }
             };
             if open_gate {
+                ctrl.borrow_mut().splash_data_ready = true;
                 ctrl.borrow().sync_groups_to_ui(ui);
                 ui.set_workspace_gate_open(true);
             }
             if let Some(gid) = initial_id {
                 request_switch_group(ctrl, ui, &gid, true);
             } else {
+                ctrl.borrow_mut().splash_data_ready = true;
                 ctrl.borrow().sync_groups_to_ui(ui);
                 if !open_gate {
                     ui.set_connection_label("Tidak ada grup tersedia".into());
@@ -2159,6 +2774,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
             }
             ui.set_is_loading(false);
             let mut c = ctrl.borrow_mut();
+            c.splash_data_ready = true;
             if res.status {
                 if let Some(data) = res.data {
                     c.is_online = true;
@@ -2315,17 +2931,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
         UiEvent::LogoutFinished => {
             let mut c = ctrl.borrow_mut();
             c.group_epoch.fetch_add(1, Ordering::SeqCst);
-            c.bulk_selection.clear();
-            c.history_bulk_selection.clear();
-            c.history_bulk_deleting = false;
-            c.composer_selected_members.clear();
-            c.composer_member_search.clear();
-            c.pending_clear_bulk_on_save = false;
-            c.reopen_modal_on_error = 0;
-            c.quickpay_member_id.clear();
-            c.quickpay_months.clear();
-            c.pending_confirm = PendingConfirm::None;
-            c.pending_delete_trx_id.clear();
+            c.reset_group_transient_state(ui);
             c.audit_entries.clear();
             c.group_admin_list.clear();
             c.super_admins.clear();
@@ -2335,24 +2941,19 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
             c.refresh_audit_ui(ui);
             c.refresh_group_admin_ui(ui);
             c.refresh_super_admins_ui(ui);
-            ui.set_confirm_open(false);
-            ui.set_composer_modal_open(false);
-            ui.set_quickpay_open(false);
-            ui.set_attachment_lightbox_open(false);
-            ui.set_rec_has_preview_image(false);
-            ui.set_rec_attachment_image(slint::Image::default());
-            ui.set_inspector_mode("theme".into());
             c.push_toast(ui, 0, "Berhasil keluar", "Sesi pengurus dihapus.", "");
         }
         UiEvent::MutationDelivered {
             group_id,
             epoch_val,
             success_title,
-            medallion_tone,
+            medallion_tone: _,
             is_edit,
+            mut payload,
             delivery,
         } => {
             let mut should_refetch = false;
+            let is_delete_trx = payload["action"].as_str() == Some("hapusTransaksi");
             {
                 let mut c = ctrl.borrow_mut();
                 if is_stale_group_event(
@@ -2370,6 +2971,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                         if c.pending_clear_bulk_on_save {
                             c.pending_clear_bulk_on_save = false;
                             c.bulk_selection.clear();
+                            c.composer_desired_members.clear();
                             c.composer_selected_members.clear();
                             c.refresh_dues_ui(ui);
                         }
@@ -2377,6 +2979,31 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                         ui.set_quickpay_open(false);
                         ui.set_form_error("".into());
                         ui.set_quickpay_error("".into());
+                        if is_delete_trx {
+                            c.selected_trx_id.clear();
+                            c.attachment_preview_req_id =
+                                c.attachment_preview_req_id.wrapping_add(1);
+                            ui.set_selected_trx_id("".into());
+                            let fallback_mode = if c.is_effective_admin() && ui.get_is_desktop() {
+                                "priorities"
+                            } else {
+                                "theme"
+                            };
+                            ui.set_inspector_mode(fallback_mode.into());
+                        }
+                        if payload.get("operationId").is_none() && !d.operation_id.is_empty() {
+                            payload["operationId"] = json!(d.operation_id);
+                        }
+                        let mut patched = c.ledger.clone();
+                        if apply_optimistic_mutation(
+                            &mut patched,
+                            &group_id,
+                            &payload,
+                            None,
+                            &now_iso_utc(),
+                        ) {
+                            c.apply_ledger(ui, patched, false);
+                        }
                         c.kasi.trigger_dues_settled();
                         c.settle_medallion(
                             ui,
@@ -2399,6 +3026,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                             if c.pending_clear_bulk_on_save {
                                 c.pending_clear_bulk_on_save = false;
                                 c.bulk_selection.clear();
+                                c.composer_desired_members.clear();
                                 c.composer_selected_members.clear();
                                 c.refresh_dues_ui(ui);
                             }
@@ -2409,6 +3037,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                             if is_edit {
                                 if let Some(new_id) = body["data"]["idTransaksi"]
                                     .as_str()
+                                    .or_else(|| body["data"]["ID_Transaksi"].as_str())
                                     .filter(|s| !s.is_empty())
                                 {
                                     c.selected_trx_id = new_id.to_owned();
@@ -2417,7 +3046,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                                     c.editing_trx_id = new_id.to_owned();
                                     ui.set_selected_trx_id(new_id.into());
                                 }
-                            } else if medallion_tone == 2 {
+                            } else if is_delete_trx {
                                 c.selected_trx_id.clear();
                                 c.attachment_preview_req_id =
                                     c.attachment_preview_req_id.wrapping_add(1);
@@ -2429,6 +3058,19 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                                         "theme"
                                     };
                                 ui.set_inspector_mode(fallback_mode.into());
+                            }
+                            if payload.get("operationId").is_none() && !d.operation_id.is_empty() {
+                                payload["operationId"] = json!(d.operation_id);
+                            }
+                            let mut patched = c.ledger.clone();
+                            if apply_optimistic_mutation(
+                                &mut patched,
+                                &group_id,
+                                &payload,
+                                Some(&body),
+                                &now_iso_utc(),
+                            ) {
+                                c.apply_ledger(ui, patched, false);
                             }
                             c.kasi.trigger_dues_settled();
                             c.settle_medallion(ui, success_title, None);
@@ -2498,7 +3140,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                 }
             }
             if should_refetch {
-                spawn_fetch_group_data(ctrl, ui, group_id, false);
+                spawn_fetch_group_data_silent(ctrl, ui, group_id, false);
             }
         }
         UiEvent::AttachmentUploaded {
@@ -2636,7 +3278,9 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                     next_ledger
                         .transaksi
                         .retain(|t| !deleted_set.contains(t.id_transaksi.as_str()));
-                    c.history_bulk_selection.clear();
+                    for id in &deleted_ids {
+                        c.history_bulk_selection.set(id, false);
+                    }
                     if deleted_set.contains(c.selected_trx_id.as_str()) {
                         c.selected_trx_id.clear();
                         c.attachment_preview_req_id =
@@ -2708,7 +3352,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                 }
             }
             if should_refetch {
-                spawn_fetch_group_data(ctrl, ui, group_id, false);
+                spawn_fetch_group_data_silent(ctrl, ui, group_id, false);
             }
         }
         UiEvent::HeartbeatUpdate { group_id } => {
@@ -2838,24 +3482,12 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                         c.group_admin_list.retain(|g| g.id != del_gid);
                         if c.active_group_id == del_gid {
                             c.group_epoch.fetch_add(1, Ordering::SeqCst);
-                            c.attachment_preview_req_id =
-                                c.attachment_preview_req_id.wrapping_add(1);
                             c.active_group_id.clear();
                             c.active_group_name = "Finkas".to_owned();
                             c.prefs.last_group_id.clear();
                             c.save_prefs();
-                            c.bulk_selection.clear();
-                            c.history_bulk_selection.clear();
-                            c.history_bulk_deleting = false;
-                            c.selected_trx_id.clear();
-                            c.selected_member_id.clear();
-                            c.pending_delete_trx_id.clear();
-                            c.pending_confirm = PendingConfirm::None;
+                            c.reset_group_transient_state(ui);
                             c.audit_entries.clear();
-                            ui.set_confirm_open(false);
-                            ui.set_attachment_lightbox_open(false);
-                            ui.set_rec_has_preview_image(false);
-                            ui.set_rec_attachment_image(slint::Image::default());
                             c.apply_ledger(ui, LedgerState::default(), false);
                             c.sync_groups_to_ui(ui);
                             c.refresh_audit_ui(ui);
@@ -3051,32 +3683,11 @@ pub fn request_switch_group(
             c.sync_session_to_ui(ui);
         }
         c.group_epoch.fetch_add(1, Ordering::SeqCst);
-        c.attachment_preview_req_id = c.attachment_preview_req_id.wrapping_add(1);
         c.active_group_id = group_id.to_owned();
         c.active_group_name = target_name;
         c.prefs.last_group_id = group_id.to_owned();
         c.save_prefs();
-        c.bulk_selection.clear();
-        c.history_bulk_selection.clear();
-        c.history_bulk_deleting = false;
-        c.history_category_filter.clear();
-        c.history_month_filter.clear();
-        c.composer_selected_members.clear();
-        c.composer_member_search.clear();
-        c.pending_clear_bulk_on_save = false;
-        c.reopen_modal_on_error = 0;
-        c.quickpay_member_id.clear();
-        c.quickpay_months.clear();
-        c.pending_confirm = PendingConfirm::None;
-        c.pending_delete_trx_id.clear();
-        ui.set_confirm_open(false);
-        ui.set_composer_modal_open(false);
-        ui.set_quickpay_open(false);
-        ui.set_attachment_lightbox_open(false);
-        ui.set_rec_has_preview_image(false);
-        ui.set_rec_attachment_image(slint::Image::default());
-        c.selected_trx_id.clear();
-        c.selected_member_id.clear();
+        c.reset_group_transient_state(ui);
         c.audit_entries.clear();
         c.sync_groups_to_ui(ui);
         c.refresh_queue_ui(ui);
@@ -3096,6 +3707,25 @@ pub fn spawn_fetch_group_data(
     group_id: String,
     roll_kpi: bool,
 ) {
+    spawn_fetch_group_data_inner(ctrl, ui, group_id, roll_kpi, false);
+}
+
+pub fn spawn_fetch_group_data_silent(
+    ctrl: &SharedController,
+    ui: &AppWindow,
+    group_id: String,
+    roll_kpi: bool,
+) {
+    spawn_fetch_group_data_inner(ctrl, ui, group_id, roll_kpi, true);
+}
+
+fn spawn_fetch_group_data_inner(
+    ctrl: &SharedController,
+    ui: &AppWindow,
+    group_id: String,
+    roll_kpi: bool,
+    silent: bool,
+) {
     let (seq, rt, client, tx) = {
         let c = ctrl.borrow();
         (
@@ -3105,7 +3735,9 @@ pub fn spawn_fetch_group_data(
             c.tx.clone(),
         )
     };
-    ui.set_is_loading(true);
+    if !silent {
+        ui.set_is_loading(true);
+    }
     rt.spawn(async move {
         let res = client.fetch_group_data(&group_id).await;
         let _ = tx.send(UiEvent::GroupDataFetched {
@@ -3286,6 +3918,7 @@ pub fn handle_cancel_google_login(ctrl: &SharedController, ui: &AppWindow) {
         flag.store(true, Ordering::SeqCst);
         c.google_login_seq = c.google_login_seq.wrapping_add(1);
     }
+    c.clear_medallion(ui);
     drop(c);
     ui.set_login_google_busy(false);
 }
@@ -3441,14 +4074,16 @@ pub fn spawn_deliver_mutation(
             c.tx.clone(),
         )
     };
+    let payload_to_send = payload.clone();
     rt.spawn(async move {
-        let delivery = deliver_mutation(&client, &gid, payload).await;
+        let delivery = deliver_mutation(&client, &gid, payload_to_send).await;
         let _ = tx.send(UiEvent::MutationDelivered {
             group_id: gid,
             epoch_val,
             success_title,
             medallion_tone,
             is_edit,
+            payload,
             delivery,
         });
     });
@@ -3668,6 +4303,9 @@ pub fn handle_begin_edit(ctrl: &SharedController, ui: &AppWindow) {
     {
         let mut c = ctrl.borrow_mut();
         c.editing_trx_id = trx.id_transaksi.clone();
+        c.editing_orig_nominal = trx.nominal;
+        c.editing_orig_is_income = is_income;
+        c.composer_last_tab = 1;
         c.reopen_modal_on_error = 0;
         c.sync_composer_category_options(ui, is_income, false);
     }
@@ -3694,7 +4332,7 @@ pub fn handle_begin_edit(ctrl: &SharedController, ui: &AppWindow) {
     );
     ui.set_form_error("".into());
     {
-        let c = ctrl.borrow();
+        let mut c = ctrl.borrow_mut();
         c.sync_composer_category_options(ui, is_income, true);
         c.refresh_composer_ui(ui);
     }
@@ -3702,107 +4340,7 @@ pub fn handle_begin_edit(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_submit_edit(ctrl: &SharedController, ui: &AppWindow) {
-    if !ctrl.borrow().is_effective_admin() {
-        return;
-    }
-    let edit_id = ctrl.borrow().editing_trx_id.clone();
-    if edit_id.is_empty() {
-        return;
-    }
-    let is_income = ui.get_form_is_income();
-    let nominal: i64 = ui
-        .get_form_nominal()
-        .to_string()
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .parse()
-        .unwrap_or(0);
-    if nominal <= 0 {
-        ui.set_form_error("Masukkan nominal lebih dari 0.".into());
-        return;
-    }
-    ui.set_form_error("".into());
-    let raw_cat_id = ui.get_form_selected_cat_id().to_string();
-    let cat_id = {
-        let c = ctrl.borrow();
-        let want = if is_income { "Masuk" } else { "Keluar" };
-        if !raw_cat_id.is_empty()
-            && c.ledger
-                .kategori
-                .iter()
-                .any(|k| k.id_kategori == raw_cat_id && k.tipe.eq_ignore_ascii_case(want))
-        {
-            raw_cat_id
-        } else if let Some(first) = c
-            .ledger
-            .kategori
-            .iter()
-            .find(|k| k.tipe.eq_ignore_ascii_case(want))
-        {
-            first.id_kategori.clone()
-        } else {
-            ui.set_form_error("Pilih atau buat kategori untuk arus transaksi ini terlebih dahulu.".into());
-            return;
-        }
-    };
-    let mem_id = ui.get_form_selected_member_id().to_string();
-    let form = json!({
-        "tipeArus": if is_income { "Masuk" } else { "Keluar" },
-        "idKategori": cat_id,
-        "idAnggota": if is_income && !mem_id.is_empty() { mem_id.clone() } else { "-".to_owned() },
-        "bulanIuran": if is_income && !mem_id.is_empty() { ui.get_form_bulan().to_string() } else { "-".to_owned() },
-        "tahunIuran": if is_income && !mem_id.is_empty() { ui.get_form_tahun().to_string() } else { "-".to_owned() },
-        "nominal": nominal,
-        "keterangan": ui.get_form_keterangan().to_string(),
-    });
-    let payload = build_edit_transaction(&edit_id, form);
-    let amt_text = if is_income {
-        format!("+ {}", format_rupiah(nominal))
-    } else {
-        format!("− {}", format_rupiah(nominal))
-    };
-    let sub_text = {
-        let c = ctrl.borrow();
-        let cat_name = c
-            .ledger
-            .kategori
-            .iter()
-            .find(|k| k.id_kategori == cat_id)
-            .map(|k| k.nama_kategori.as_str())
-            .unwrap_or("");
-        if !cat_name.is_empty() {
-            format!("{edit_id} · {cat_name}")
-        } else {
-            edit_id.clone()
-        }
-    };
-    let detail = format!("{amt_text}\n{sub_text}");
-    {
-        let mut c = ctrl.borrow_mut();
-        let gid = c.active_group_id.clone();
-        let epoch_val = c.group_epoch.load(Ordering::SeqCst);
-        c.pending_confirm = PendingConfirm::SubmitMutation(ConfirmedMutationPlan {
-            group_id: gid,
-            epoch_val,
-            payload,
-            success_title: "Transaksi Diperbarui",
-            medallion_tone: if is_income { 0 } else { 1 },
-            medallion_saving_label: "Memperbarui Transaksi…",
-            medallion_amount: amt_text,
-            medallion_sub: sub_text,
-            is_edit: true,
-            clear_bulk_on_save: false,
-        });
-    }
-    open_confirm_dialog(
-        ui,
-        0,
-        "Konfirmasi Ubah Transaksi",
-        "Simpan perubahan transaksi ini ke buku kas grup aktif?",
-        &detail,
-        "Ya, Perbarui",
-    );
+    submit_edit_trx(ctrl, ui);
 }
 
 pub fn handle_request_delete(ctrl: &SharedController, ui: &AppWindow) {
@@ -3869,7 +4407,19 @@ pub fn handle_history_bulk_delete_requested(ctrl: &SharedController, ui: &AppWin
         if c.history_bulk_deleting {
             return;
         }
-        let ids = c.history_bulk_selection.ids_sorted();
+        let visible_ids: HashSet<String> = c
+            .filtered_trx
+            .iter()
+            .map(|t| t.id_transaksi.clone())
+            .collect();
+        c.history_bulk_selection.retain_valid(&visible_ids);
+        let ids: Vec<String> = c
+            .history_bulk_selection
+            .ids_sorted()
+            .into_iter()
+            .filter(|id| visible_ids.contains(id))
+            .collect();
+        ui.set_history_bulk_count(ids.len() as i32);
         if ids.is_empty() {
             return;
         }
@@ -4012,9 +4562,7 @@ pub fn handle_confirm_accepted(ctrl: &SharedController, ui: &AppWindow) {
         PendingConfirm::SubmitMutation(plan) => {
             {
                 let mut c = ctrl.borrow_mut();
-                if plan.clear_bulk_on_save {
-                    c.pending_clear_bulk_on_save = true;
-                }
+                c.pending_clear_bulk_on_save = plan.clear_bulk_on_save;
                 c.reopen_modal_on_error = if ui.get_composer_modal_open() {
                     1
                 } else if ui.get_quickpay_open() {
@@ -4116,6 +4664,25 @@ pub fn handle_confirm_accepted(ctrl: &SharedController, ui: &AppWindow) {
             }
             let payload = build_delete_member_dual_id(&id);
             spawn_deliver_mutation(ctrl, payload, "Anggota Dihapus", 2, false);
+        }
+        PendingConfirm::ToggleMemberStatus {
+            id, next_status, ..
+        } => {
+            {
+                let mut c = ctrl.borrow_mut();
+                if !c.active_group_id.is_empty() {
+                    let member_name = c
+                        .ledger
+                        .anggota
+                        .iter()
+                        .find(|a| a.id_anggota == id)
+                        .map(|a| a.nama_anggota.clone())
+                        .unwrap_or_else(|| id.clone());
+                    c.start_medallion(ui, 1, "Menonaktifkan Anggota…", "", &member_name);
+                }
+            }
+            let payload = build_update_member_status(&id, &next_status, None, None);
+            spawn_deliver_mutation(ctrl, payload, "Status Anggota Diperbarui", 0, false);
         }
         PendingConfirm::DeleteCategory { id, .. } => {
             {
@@ -4722,16 +5289,20 @@ pub fn open_composer_modal_tab(
         let mut c = ctrl.borrow_mut();
         c.editing_trx_id.clear();
         c.composer_member_search.clear();
+        c.composer_desired_members.clear();
         c.composer_selected_members.clear();
+        c.composer_last_tab = tab.clamp(0, 1);
         c.pending_clear_bulk_on_save = false;
         c.reopen_modal_on_error = 0;
 
         if preselect_bulk {
             for id in c.bulk_selection.ids_sorted() {
+                c.composer_desired_members.insert(id.clone());
                 c.composer_selected_members.insert(id);
             }
             c.pending_clear_bulk_on_save = !c.composer_selected_members.is_empty();
         } else if tab == 0 && !member_id.is_empty() {
+            c.composer_desired_members.insert(member_id.to_owned());
             c.composer_selected_members.insert(member_id.to_owned());
         }
 
@@ -4765,7 +5336,11 @@ pub fn open_composer_modal_tab(
     ui.set_form_is_bulk(tab == 0 && preselect_bulk);
     ui.set_form_is_income(eff_income);
     let default_fee = ctrl.borrow().ledger.effective_monthly_fee();
-    ui.set_form_nominal(default_fee.to_string().into());
+    ui.set_form_nominal(if tab == 0 {
+        default_fee.to_string().into()
+    } else {
+        "".into()
+    });
     ui.set_form_keterangan(ket.into());
     ui.set_form_bulan(NAMA_BULAN[bulan_idx].into());
     ui.set_form_bulan_index(bulan_idx as i32);
@@ -4775,7 +5350,7 @@ pub fn open_composer_modal_tab(
     ui.set_form_selected_member_id(member_id.into());
     ui.set_form_error("".into());
     {
-        let c = ctrl.borrow();
+        let mut c = ctrl.borrow_mut();
         c.sync_composer_category_options(ui, eff_income, true);
         c.refresh_composer_ui(ui);
     }
@@ -4875,17 +5450,171 @@ pub fn format_selected_names_summary(names: &[String], max_shown: usize) -> Stri
     }
 }
 
+pub fn is_auto_iuran_note(note: &str) -> bool {
+    let trimmed = note.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Some(rest) = trimmed.strip_prefix("Iuran ") else {
+        return false;
+    };
+    let mut parts = rest.split_ascii_whitespace();
+    let (Some(month), Some(year), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let valid_month = NAMA_BULAN.iter().any(|m| m.eq_ignore_ascii_case(month));
+    let valid_year = year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit());
+    valid_month && valid_year
+}
+
+fn sync_auto_iuran_note(ui: &AppWindow, year: i32, month_idx: usize) {
+    if !ui.get_composer_is_edit() && ui.get_composer_active_tab() == 0 {
+        let month_name = NAMA_BULAN[month_idx.min(11)];
+        ui.set_form_bulan(month_name.into());
+        if is_auto_iuran_note(&ui.get_form_keterangan().to_string()) {
+            ui.set_form_keterangan(format!("Iuran {month_name} {year}").into());
+        }
+    }
+}
+
+pub fn classify_quickpay_single(nominal: i64, remaining: i64) -> (i32, String) {
+    if remaining <= 0 {
+        return (
+            2,
+            format!("Melebihi sisa tagihan (maks {})", format_rupiah(0)),
+        );
+    }
+    if nominal > remaining {
+        (
+            2,
+            format!("Melebihi sisa tagihan (maks {})", format_rupiah(remaining)),
+        )
+    } else if nominal == remaining {
+        (0, "Akan Lunas".to_owned())
+    } else {
+        let sisa = remaining.saturating_sub(nominal.max(0));
+        (1, format!("Bayar Sebagian · Sisa {}", format_rupiah(sisa)))
+    }
+}
+
+fn format_preset_amount_label(amount: i64) -> String {
+    if amount >= 1_000 && amount % 1_000 == 0 {
+        format!("{}rb", amount / 1_000)
+    } else if amount >= 1_000 && amount % 500 == 0 {
+        format!("{},5rb", amount / 1_000)
+    } else {
+        format_rupiah(amount)
+    }
+}
+
+pub fn compute_quickpay_presets(remaining: i64, monthly_fee: i64) -> Vec<(String, String)> {
+    let base = if remaining > 0 {
+        remaining
+    } else if monthly_fee > 0 {
+        monthly_fee
+    } else {
+        return Vec::new();
+    };
+    let round_step = if base >= 4_000 { 1_000 } else { 500 };
+    let round_down = |v: i64| -> i64 {
+        let r = (v / round_step) * round_step;
+        if r > 0 { r } else { v }
+    };
+
+    let mut candidates: Vec<i64> = Vec::new();
+    if monthly_fee > 0 && monthly_fee / 2 > 0 && monthly_fee / 2 < base {
+        candidates.push(monthly_fee / 2);
+    }
+    candidates.push(round_down(base / 2));
+    candidates.push(round_down(base / 4));
+    candidates.push(round_down(base / 5));
+
+    let mut smaller: Vec<i64> = Vec::new();
+    for v in candidates {
+        if v > 0 && v < base && !smaller.contains(&v) {
+            smaller.push(v);
+        }
+        if smaller.len() == 2 {
+            break;
+        }
+    }
+    smaller.sort();
+
+    let mut out: Vec<(String, String)> = smaller
+        .into_iter()
+        .map(|v| (v.to_string(), format_preset_amount_label(v)))
+        .collect();
+    out.push((base.to_string(), "Lunas".to_owned()));
+    out
+}
+
+pub fn compute_edit_balance_delta(
+    orig_nominal: i64,
+    orig_is_income: bool,
+    new_nominal: i64,
+    new_is_income: bool,
+) -> (i64, i32, String) {
+    let orig_signed = if orig_is_income {
+        orig_nominal
+    } else {
+        -orig_nominal
+    };
+    let new_signed = if new_is_income {
+        new_nominal
+    } else {
+        -new_nominal
+    };
+    let delta = new_signed.saturating_sub(orig_signed);
+    if delta > 0 {
+        (delta, 1, format!("+ {}", format_rupiah(delta)))
+    } else if delta < 0 {
+        (delta, -1, format!("\u{2212} {}", format_rupiah(-delta)))
+    } else {
+        (0, 0, "Rp 0".to_owned())
+    }
+}
+
+pub fn handle_composer_period_changed(ctrl: &SharedController, ui: &AppWindow) {
+    if ui.get_composer_is_edit() || ui.get_composer_active_tab() != 0 {
+        return;
+    }
+    let (year, month_idx) = ctrl.borrow().composer_period(ui);
+    sync_auto_iuran_note(ui, year, month_idx);
+    ctrl.borrow_mut().refresh_composer_ui(ui);
+}
+
 pub fn handle_composer_tab_changed(ctrl: &SharedController, ui: &AppWindow, tab: i32) {
-    ui.set_composer_active_tab(tab.clamp(0, 1));
+    let clamped = tab.clamp(0, 1);
+    let prev_tab = ctrl.borrow().composer_last_tab;
+    ui.set_composer_active_tab(clamped);
     ui.set_composer_step(1);
     ui.set_form_error("".into());
-    let is_inc = if tab == 0 {
+    let default_fee = ctrl.borrow().ledger.effective_monthly_fee();
+    if clamped == 1 {
+        let ket = ui.get_form_keterangan().to_string();
+        if is_auto_iuran_note(&ket) {
+            ui.set_form_keterangan("".into());
+        }
+        let nom = parse_nominal_digits(&ui.get_form_nominal().to_string());
+        if prev_tab != 1 && nom == default_fee {
+            ui.set_form_nominal("".into());
+        }
+        ui.set_form_selected_member_id("".into());
+    } else if clamped == 0 {
+        if ui.get_form_nominal().to_string().trim().is_empty() {
+            ui.set_form_nominal(default_fee.to_string().into());
+        }
+        let (year, m_idx) = ctrl.borrow().composer_period(ui);
+        sync_auto_iuran_note(ui, year, m_idx);
+    }
+    let is_inc = if clamped == 0 {
         ui.set_form_is_income(true);
         true
     } else {
         ui.get_form_is_income()
     };
-    let c = ctrl.borrow();
+    let mut c = ctrl.borrow_mut();
+    c.composer_last_tab = clamped;
     c.sync_composer_category_options(ui, is_inc, true);
     c.refresh_composer_ui(ui);
 }
@@ -4893,7 +5622,11 @@ pub fn handle_composer_tab_changed(ctrl: &SharedController, ui: &AppWindow, tab:
 pub fn handle_composer_step_changed(ctrl: &SharedController, ui: &AppWindow, step: i32) {
     ui.set_composer_step(step.clamp(1, 3));
     ui.set_form_error("".into());
-    ctrl.borrow().sync_composer_review_summary(ui);
+    if !ui.get_composer_is_edit() && ui.get_composer_active_tab() == 0 {
+        ctrl.borrow_mut().refresh_composer_ui(ui);
+    } else {
+        ctrl.borrow().sync_composer_review_summary(ui);
+    }
 }
 
 pub fn handle_composer_step_next(ctrl: &SharedController, ui: &AppWindow) {
@@ -4930,9 +5663,12 @@ pub fn handle_composer_step_next(ctrl: &SharedController, ui: &AppWindow) {
                 return;
             }
             ui.set_form_error("".into());
+            let (year, month_idx) = ctrl.borrow().composer_period(ui);
+            sync_auto_iuran_note(ui, year, month_idx);
             ui.set_composer_step(2);
-            ctrl.borrow().refresh_composer_ui(ui);
+            ctrl.borrow_mut().refresh_composer_ui(ui);
         } else if step == 2 {
+            ctrl.borrow_mut().refresh_composer_ui(ui);
             let count = ctrl.borrow().composer_selected_members.len();
             if count == 0 {
                 ui.set_form_error("Pilih minimal 1 anggota terlebih dahulu.".into());
@@ -4950,24 +5686,47 @@ pub fn handle_composer_step_next(ctrl: &SharedController, ui: &AppWindow) {
         if step == 1 {
             let is_inc = ui.get_form_is_income();
             let cat_id = ui.get_form_selected_cat_id().to_string();
-            let need_sync = {
+            let (exists_for_flow, matches_flow) = {
                 let c = ctrl.borrow();
                 let want = if is_inc { "Masuk" } else { "Keluar" };
-                let matches_flow = !cat_id.is_empty()
-                    && c.ledger
-                        .kategori
-                        .iter()
-                        .any(|k| k.id_kategori == cat_id && k.tipe.eq_ignore_ascii_case(want));
-                let exists_for_flow = c
+                let exists = c
                     .ledger
                     .kategori
                     .iter()
                     .any(|k| k.tipe.eq_ignore_ascii_case(want));
-                exists_for_flow && !matches_flow
+                let matches = !cat_id.is_empty()
+                    && c.ledger
+                        .kategori
+                        .iter()
+                        .any(|k| k.id_kategori == cat_id && k.tipe.eq_ignore_ascii_case(want));
+                (exists, matches)
             };
-            if need_sync {
+            if !exists_for_flow {
+                let msg = if is_inc {
+                    "Belum ada kategori Pemasukan (Masuk). Buat dulu di Master Data → Kategori."
+                } else {
+                    "Belum ada kategori Pengeluaran (Keluar). Buat dulu di Master Data → Kategori."
+                };
+                ui.set_form_error(msg.into());
+                return;
+            }
+            if !matches_flow {
                 let c = ctrl.borrow();
                 c.sync_composer_category_options(ui, is_inc, true);
+            }
+            let final_cat_id = ui.get_form_selected_cat_id().to_string();
+            let final_matches = {
+                let c = ctrl.borrow();
+                let want = if is_inc { "Masuk" } else { "Keluar" };
+                !final_cat_id.is_empty()
+                    && c.ledger
+                        .kategori
+                        .iter()
+                        .any(|k| k.id_kategori == final_cat_id && k.tipe.eq_ignore_ascii_case(want))
+            };
+            if !final_matches {
+                ui.set_form_error("Pilih kategori untuk arus transaksi ini terlebih dahulu.".into());
+                return;
             }
             ui.set_form_error("".into());
             ui.set_composer_step(2);
@@ -5003,6 +5762,21 @@ pub fn handle_composer_step_next(ctrl: &SharedController, ui: &AppWindow) {
             ui.set_form_error("Format tanggal harus YYYY-MM-DD.".into());
             return;
         }
+        let is_inc = ui.get_form_is_income();
+        let mem_id = ui.get_form_selected_member_id().to_string();
+        if is_inc && !mem_id.is_empty() {
+            let tahun_raw = ui.get_form_tahun().to_string();
+            let tahun_trim = tahun_raw.trim();
+            if !tahun_trim.is_empty() {
+                match tahun_trim.parse::<i32>() {
+                    Ok(y) if (2000..=2100).contains(&y) => {}
+                    _ => {
+                        ui.set_form_error("Tahun iuran harus di antara 2000–2100.".into());
+                        return;
+                    }
+                }
+            }
+        }
         ui.set_form_error("".into());
         ui.set_composer_step(3);
         ctrl.borrow().sync_composer_review_summary(ui);
@@ -5020,23 +5794,54 @@ pub fn handle_composer_option_changed(ctrl: &SharedController, ui: &AppWindow) {
 
 pub fn handle_quickpay_nominal_changed(ctrl: &SharedController, ui: &AppWindow) {
     ui.set_quickpay_error("".into());
-    let sel_count = ctrl
-        .borrow()
-        .quickpay_months
-        .iter()
-        .filter(|m| m.selected)
-        .count();
+    let c = ctrl.borrow();
+    let sel_count = c.quickpay_months.iter().filter(|m| m.selected).count();
     if sel_count <= 1 {
         let nominal = parse_nominal_digits(&ui.get_quickpay_nominal().to_string());
         ui.set_quickpay_total_text(format_rupiah(nominal).into());
     }
+    c.sync_quickpay_single_preview(ui);
+}
+
+fn reconcile_composer_selection(
+    desired: &HashSet<String>,
+    eligible_ids: &HashSet<String>,
+    before_len: usize,
+) -> (HashSet<String>, usize, bool) {
+    let selected: HashSet<String> = desired
+        .iter()
+        .filter(|id| eligible_ids.contains(*id))
+        .cloned()
+        .collect();
+    let dropped = desired.len().saturating_sub(selected.len());
+    let shrank = selected.len() < before_len;
+    (selected, dropped, shrank)
 }
 
 pub fn handle_composer_toggle_member(ctrl: &SharedController, ui: &AppWindow, id: &str) {
     let mut c = ctrl.borrow_mut();
+    let (year, month_idx) = c.composer_period(ui);
+    let is_eligible = build_composer_members(
+        &c.ledger,
+        year,
+        month_idx,
+        "",
+        &c.composer_selected_members,
+        Utc::now(),
+    )
+    .into_iter()
+    .any(|m| m.id == id && !m.disabled);
+    if !is_eligible {
+        c.composer_desired_members.remove(id);
+        c.composer_selected_members.remove(id);
+        c.refresh_composer_ui(ui);
+        return;
+    }
     if c.composer_selected_members.contains(id) {
+        c.composer_desired_members.remove(id);
         c.composer_selected_members.remove(id);
     } else {
+        c.composer_desired_members.insert(id.to_owned());
         c.composer_selected_members.insert(id.to_owned());
     }
     c.refresh_composer_ui(ui);
@@ -5044,50 +5849,72 @@ pub fn handle_composer_toggle_member(ctrl: &SharedController, ui: &AppWindow, id
 
 pub fn handle_composer_select_overdue(ctrl: &SharedController, ui: &AppWindow) {
     let mut c = ctrl.borrow_mut();
-    let year = ui
-        .get_form_tahun()
-        .to_string()
-        .trim()
-        .parse::<i32>()
-        .ok()
-        .filter(|y| (2000..=2100).contains(y))
-        .unwrap_or(c.dues_year);
-    let items = build_composer_members(&c.ledger, year, "", &c.composer_selected_members, Utc::now());
+    let (year, month_idx) = c.composer_period(ui);
+    let items = build_composer_members(
+        &c.ledger,
+        year,
+        month_idx,
+        "",
+        &c.composer_selected_members,
+        Utc::now(),
+    );
+    c.composer_desired_members.clear();
     c.composer_selected_members.clear();
+    let mut added = 0usize;
     for m in items {
-        if m.arrears_raw > 0 {
+        if !m.disabled && m.arrears_raw > 0 {
+            c.composer_desired_members.insert(m.id.clone());
             c.composer_selected_members.insert(m.id);
+            added += 1;
         }
     }
     c.refresh_composer_ui(ui);
+    if added == 0 {
+        c.push_toast(
+            ui,
+            0,
+            "Tidak ada penunggak",
+            "Tidak ada penunggak yang perlu dipilih di bulan ini.",
+            "",
+        );
+    }
 }
 
 pub fn handle_composer_select_all(ctrl: &SharedController, ui: &AppWindow) {
     let mut c = ctrl.borrow_mut();
     let search = c.composer_member_search.clone();
-    let year = ui
-        .get_form_tahun()
-        .to_string()
-        .trim()
-        .parse::<i32>()
-        .ok()
-        .filter(|y| (2000..=2100).contains(y))
-        .unwrap_or(c.dues_year);
+    let (year, month_idx) = c.composer_period(ui);
     let items = build_composer_members(
         &c.ledger,
         year,
+        month_idx,
         &search,
         &c.composer_selected_members,
         Utc::now(),
     );
+    let mut eligible_count = 0usize;
     for m in items {
-        c.composer_selected_members.insert(m.id);
+        if !m.disabled {
+            c.composer_desired_members.insert(m.id.clone());
+            c.composer_selected_members.insert(m.id);
+            eligible_count += 1;
+        }
     }
     c.refresh_composer_ui(ui);
+    if eligible_count == 0 {
+        c.push_toast(
+            ui,
+            0,
+            "Tidak ada anggota ditagih",
+            "Semua anggota sudah lunas atau tidak ditagih di bulan ini.",
+            "",
+        );
+    }
 }
 
 pub fn handle_composer_clear_members(ctrl: &SharedController, ui: &AppWindow) {
     let mut c = ctrl.borrow_mut();
+    c.composer_desired_members.clear();
     c.composer_selected_members.clear();
     c.refresh_composer_ui(ui);
 }
@@ -5105,7 +5932,7 @@ pub fn handle_composer_member_search_changed(
 pub fn handle_composer_flow_changed(ctrl: &SharedController, ui: &AppWindow, is_income: bool) {
     ui.set_form_is_income(is_income);
     ui.set_form_error("".into());
-    let c = ctrl.borrow();
+    let mut c = ctrl.borrow_mut();
     c.sync_composer_category_options(ui, is_income, true);
     c.refresh_composer_ui(ui);
 }
@@ -5171,22 +5998,50 @@ pub fn submit_iuran_modal(ctrl: &SharedController, ui: &AppWindow) {
     };
     let bulan_idx = ui.get_form_bulan_index().clamp(0, 11) as usize;
     let bulan = NAMA_BULAN[bulan_idx].to_owned();
-    let tahun = ui.get_form_tahun().to_string().trim().to_owned();
-    let tahun = if tahun.is_empty() {
-        ctrl.borrow().dues_year.to_string()
+    let tahun_raw = ui.get_form_tahun().to_string();
+    let tahun_trim = tahun_raw.trim();
+    let tahun_int = if tahun_trim.is_empty() {
+        ctrl.borrow().dues_year
     } else {
-        tahun
+        match tahun_trim.parse::<i32>() {
+            Ok(y) if (2000..=2100).contains(&y) => y,
+            _ => {
+                ui.set_form_error("Tahun iuran harus di antara 2000–2100.".into());
+                return;
+            }
+        }
     };
+    let tahun = tahun_int.to_string();
     let ket_raw = ui.get_form_keterangan().to_string();
-    let ket = if ket_raw.trim().is_empty() {
-        format!("Iuran {bulan} {tahun}")
+    let ket = if is_auto_iuran_note(&ket_raw) {
+        let regenerated = format!("Iuran {bulan} {tahun}");
+        ui.set_form_keterangan(regenerated.clone().into());
+        regenerated
     } else {
         ket_raw.trim().to_owned()
     };
 
     let selected_cat_id = ui.get_form_selected_cat_id().to_string();
-    let (ids, cat_id, single_name) = {
-        let c = ctrl.borrow();
+    let (ids, all_ineligible, dropped_count, cat_id, single_name) = {
+        let mut c = ctrl.borrow_mut();
+        let eligible_ids: HashSet<String> = build_composer_members(
+            &c.ledger,
+            tahun_int,
+            bulan_idx,
+            "",
+            &c.composer_selected_members,
+            now,
+        )
+        .into_iter()
+        .filter(|m| !m.disabled)
+        .map(|m| m.id)
+        .collect();
+        let before_len = c.composer_selected_members.len();
+        c.composer_selected_members
+            .retain(|id| eligible_ids.contains(id));
+        let after_len = c.composer_selected_members.len();
+        let all_ineligible = before_len > 0 && after_len == 0;
+        let dropped_count = before_len.saturating_sub(after_len);
         let mut ids: Vec<String> = c.composer_selected_members.iter().cloned().collect();
         ids.sort();
         let single_name = if ids.len() == 1 {
@@ -5209,8 +6064,28 @@ pub fn submit_iuran_modal(ctrl: &SharedController, ui: &AppWindow) {
         } else {
             find_default_dues_category_id(&c.ledger.kategori)
         };
-        (ids, resolved_cat, single_name)
+        (ids, all_ineligible, dropped_count, resolved_cat, single_name)
     };
+    if all_ineligible {
+        ui.set_form_error(
+            "Semua anggota yang dipilih sudah lunas atau tidak ditagih pada periode ini.".into(),
+        );
+        ctrl.borrow_mut().refresh_composer_ui(ui);
+        return;
+    }
+    if dropped_count > 0 {
+        let mut c = ctrl.borrow_mut();
+        c.refresh_composer_ui(ui);
+        c.push_toast(
+            ui,
+            0,
+            "Pilihan disesuaikan",
+            &format!(
+                "{dropped_count} anggota sudah lunas atau tidak ditagih di periode ini dan dilepas dari pilihan."
+            ),
+            "",
+        );
+    }
     if ids.is_empty() {
         ui.set_form_error("Pilih minimal 1 anggota terlebih dahulu.".into());
         return;
@@ -5285,6 +6160,7 @@ pub fn submit_iuran_modal(ctrl: &SharedController, ui: &AppWindow) {
         let mut c = ctrl.borrow_mut();
         let gid = c.active_group_id.clone();
         let epoch_val = c.group_epoch.load(Ordering::SeqCst);
+        let clear_bulk = c.pending_clear_bulk_on_save;
         c.pending_confirm = PendingConfirm::SubmitMutation(ConfirmedMutationPlan {
             group_id: gid,
             epoch_val,
@@ -5295,7 +6171,7 @@ pub fn submit_iuran_modal(ctrl: &SharedController, ui: &AppWindow) {
             medallion_amount: amt_text,
             medallion_sub: sub_text,
             is_edit: false,
-            clear_bulk_on_save: true,
+            clear_bulk_on_save: clear_bulk,
         });
     }
     open_confirm_dialog(ui, 0, confirm_title, &confirm_msg, &detail, "Ya, Catat");
@@ -5349,17 +6225,14 @@ pub fn submit_ops_modal(ctrl: &SharedController, ui: &AppWindow) {
     };
     let mem_id = ui.get_form_selected_member_id().to_string();
     let ket = ui.get_form_keterangan().to_string();
-    let bulan_idx = ui.get_form_bulan_index().clamp(0, 11) as usize;
-    let bulan = NAMA_BULAN[bulan_idx];
-    let tahun = ui.get_form_tahun().to_string();
     ui.set_form_error("".into());
 
     let mut form = json!({
         "tipeArus": if is_income { "Masuk" } else { "Keluar" },
         "idKategori": cat_id,
         "idAnggota": if is_income && !mem_id.is_empty() { mem_id.clone() } else { "-".to_owned() },
-        "bulanIuran": if is_income && !mem_id.is_empty() { bulan.to_owned() } else { "-".to_owned() },
-        "tahunIuran": if is_income && !mem_id.is_empty() { tahun.clone() } else { "-".to_owned() },
+        "bulanIuran": "-",
+        "tahunIuran": "-",
         "nominal": nominal,
         "keterangan": ket.trim(),
     });
@@ -5489,13 +6362,29 @@ pub fn submit_edit_trx(ctrl: &SharedController, ui: &AppWindow) {
     let mem_id = ui.get_form_selected_member_id().to_string();
     let bulan_idx = ui.get_form_bulan_index().clamp(0, 11) as usize;
     let bulan = NAMA_BULAN[bulan_idx];
-    let tahun = ui.get_form_tahun().to_string();
+    let tahun_raw = ui.get_form_tahun().to_string();
+    let tahun = if is_income && !mem_id.is_empty() {
+        let trim = tahun_raw.trim();
+        if trim.is_empty() {
+            ctrl.borrow().dues_year.to_string()
+        } else {
+            match trim.parse::<i32>() {
+                Ok(y) if (2000..=2100).contains(&y) => y.to_string(),
+                _ => {
+                    ui.set_form_error("Tahun iuran harus di antara 2000–2100.".into());
+                    return;
+                }
+            }
+        }
+    } else {
+        "-".to_owned()
+    };
     let mut form = json!({
         "tipeArus": if is_income { "Masuk" } else { "Keluar" },
         "idKategori": cat_id,
         "idAnggota": if is_income && !mem_id.is_empty() { mem_id.clone() } else { "-".to_owned() },
         "bulanIuran": if is_income && !mem_id.is_empty() { bulan.to_owned() } else { "-".to_owned() },
-        "tahunIuran": if is_income && !mem_id.is_empty() { tahun } else { "-".to_owned() },
+        "tahunIuran": tahun,
         "nominal": nominal,
         "keterangan": ui.get_form_keterangan().to_string(),
     });
@@ -5770,6 +6659,138 @@ fn format_skipped_month_label(code: &str) -> String {
     code.to_owned()
 }
 
+// ── Phase 3B: Master Data Validators ─────────────────────────────────────────
+
+fn collapse_whitespace(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn validate_member_name(raw: &str) -> Result<String, &'static str> {
+    let cleaned = collapse_whitespace(raw);
+    let len = cleaned.chars().count();
+    if len == 0 {
+        return Err("Masukkan nama anggota.");
+    }
+    if len < 2 {
+        return Err("Nama anggota minimal 2 karakter.");
+    }
+    if len > 50 {
+        return Err("Nama anggota maksimal 50 karakter.");
+    }
+    let mut alpha_count = 0usize;
+    for ch in cleaned.chars() {
+        if ch.is_alphabetic() {
+            alpha_count += 1;
+        } else if matches!(ch, ' ' | '.' | ',' | '\'' | '-') {
+            // allowed punctuation
+        } else {
+            return Err("Nama hanya boleh berisi huruf, spasi, titik, koma, apostrof, atau tanda hubung.");
+        }
+    }
+    if alpha_count < 2 {
+        return Err("Nama anggota harus mengandung minimal 2 huruf.");
+    }
+    Ok(cleaned)
+}
+
+pub fn validate_optional_wa(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let mut digits = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_digit() {
+            digits += 1;
+        } else if matches!(ch, '+' | '-' | ' ' | '(' | ')') {
+            // allowed phone separators
+        } else {
+            return Err("Nomor WhatsApp hanya boleh berisi angka dan simbol +, -, spasi, atau tanda kurung.");
+        }
+    }
+    if !(9..=15).contains(&digits) {
+        return Err("Nomor WhatsApp harus terdiri dari 9 hingga 15 digit angka.");
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn validate_category_name(raw: &str) -> Result<String, &'static str> {
+    let cleaned = collapse_whitespace(raw);
+    let len = cleaned.chars().count();
+    if len == 0 {
+        return Err("Masukkan nama kategori.");
+    }
+    if len < 2 {
+        return Err("Nama kategori minimal 2 karakter.");
+    }
+    if len > 50 {
+        return Err("Nama kategori maksimal 50 karakter.");
+    }
+    let alnum_count = cleaned.chars().filter(|c| c.is_alphanumeric()).count();
+    if alnum_count < 2 {
+        return Err("Nama kategori harus mengandung minimal 2 huruf atau angka.");
+    }
+    Ok(cleaned)
+}
+
+pub fn validate_mm_yyyy(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() != 7 || bytes[2] != b'-' {
+        return Err("Gunakan format tepat MM-YYYY (contoh: 01-2026).");
+    }
+    if !bytes[..2].iter().all(|b| b.is_ascii_digit())
+        || !bytes[3..].iter().all(|b| b.is_ascii_digit())
+    {
+        return Err("Bulan dan tahun wajib berupa angka (format MM-YYYY).");
+    }
+    let month: u32 = trimmed[..2]
+        .parse()
+        .map_err(|_| "Bulan tidak valid (01-12).")?;
+    let year: u32 = trimmed[3..]
+        .parse()
+        .map_err(|_| "Tahun tidak valid (2000-2100).")?;
+    if !(1..=12).contains(&month) {
+        return Err("Bulan harus antara 01 sampai 12.");
+    }
+    if !(2000..=2100).contains(&year) {
+        return Err("Tahun harus antara 2000 sampai 2100.");
+    }
+    Ok(format!("{month:02}-{year:04}"))
+}
+
+pub fn validate_email_address(raw: &str) -> Result<String, &'static str> {
+    let cleaned = raw.trim().to_lowercase();
+    if cleaned.is_empty() {
+        return Err("Masukkan alamat email.");
+    }
+    if cleaned.chars().any(|c| c.is_whitespace()) {
+        return Err("Alamat email tidak boleh mengandung spasi.");
+    }
+    let mut parts = cleaned.split('@');
+    let local = parts.next().unwrap_or("");
+    let domain = parts.next().unwrap_or("");
+    if parts.next().is_some() || local.is_empty() || domain.is_empty() {
+        return Err("Masukkan alamat email yang valid (contoh: nama@domain.com).");
+    }
+    if !domain.contains('.') {
+        return Err("Domain email harus menyertakan titik (contoh: gmail.com).");
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.iter().any(|l| {
+        l.is_empty()
+            || l.starts_with('-')
+            || l.ends_with('-')
+            || !l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }) {
+        return Err("Format domain email tidak valid.");
+    }
+    if labels.last().map(|tld| tld.len()).unwrap_or(0) < 2 {
+        return Err("Ekstensi domain email minimal 2 huruf.");
+    }
+    Ok(cleaned)
+}
+
 // ── Phase 3B: Master Data Handlers ───────────────────────────────────────────
 
 pub fn handle_master_add_member(
@@ -5781,13 +6802,39 @@ pub fn handle_master_add_member(
     if !ctrl.borrow().is_effective_admin() {
         return;
     }
-    let name = nama.trim();
-    if name.is_empty() {
+    ui.set_master_member_error("".into());
+    let name = match validate_member_name(nama) {
+        Ok(n) => n,
+        Err(msg) => {
+            ui.set_master_member_error(msg.into());
+            ctrl.borrow_mut()
+                .push_toast(ui, 2, "Nama anggota tidak valid", msg, "");
+            return;
+        }
+    };
+    let wa = match validate_optional_wa(no_wa) {
+        Ok(w) => w,
+        Err(msg) => {
+            ui.set_master_member_error(msg.into());
+            ctrl.borrow_mut()
+                .push_toast(ui, 2, "Nomor WA tidak valid", msg, "");
+            return;
+        }
+    };
+    let is_dup = ctrl
+        .borrow()
+        .ledger
+        .anggota
+        .iter()
+        .any(|a| collapse_whitespace(&a.nama_anggota).eq_ignore_ascii_case(&name));
+    if is_dup {
+        let msg = format!("Anggota \"{name}\" sudah terdaftar di grup ini.");
+        ui.set_master_member_error(msg.clone().into());
         ctrl.borrow_mut()
-            .push_toast(ui, 2, "Nama wajib diisi", "Masukkan nama anggota baru.", "");
+            .push_toast(ui, 2, "Nama anggota sudah ada", &msg, "");
         return;
     }
-    let payload = build_add_member(name, no_wa);
+    let payload = build_add_member(&name, &wa);
     ui.set_master_new_member_name("".into());
     ui.set_master_new_member_wa("".into());
     spawn_deliver_mutation(ctrl, payload, "Anggota Ditambahkan", 0, false);
@@ -5795,18 +6842,47 @@ pub fn handle_master_add_member(
 
 pub fn handle_master_toggle_member_status(
     ctrl: &SharedController,
+    ui: &AppWindow,
     id: &str,
     current_status: &str,
 ) {
+    if current_status.eq_ignore_ascii_case("Aktif") {
+        let nama = {
+            let mut c = ctrl.borrow_mut();
+            if !c.is_effective_admin() {
+                return;
+            }
+            let nama = c
+                .ledger
+                .anggota
+                .iter()
+                .find(|a| a.id_anggota == id)
+                .map(|a| a.nama_anggota.clone())
+                .unwrap_or_else(|| id.to_owned());
+            let gid = c.active_group_id.clone();
+            let epoch_val = c.group_epoch.load(Ordering::SeqCst);
+            c.pending_confirm = PendingConfirm::ToggleMemberStatus {
+                group_id: gid,
+                epoch_val,
+                id: id.to_owned(),
+                next_status: "Nonaktif".to_owned(),
+            };
+            nama
+        };
+        open_confirm_dialog(
+            ui,
+            1,
+            "Nonaktifkan Anggota?",
+            "Anggota nonaktif tidak lagi ditagih iuran bulanan. Riwayat transaksinya tetap tersimpan dan bisa diaktifkan kembali kapan saja.",
+            &format!("{nama} ({id})"),
+            "Nonaktifkan",
+        );
+        return;
+    }
     if !ctrl.borrow().is_effective_admin() {
         return;
     }
-    let next_status = if current_status.eq_ignore_ascii_case("Aktif") {
-        "Nonaktif"
-    } else {
-        "Aktif"
-    };
-    let payload = build_update_member_status(id, next_status, None, None);
+    let payload = build_update_member_status(id, "Aktif", None, None);
     spawn_deliver_mutation(ctrl, payload, "Status Anggota Diperbarui", 0, false);
 }
 
@@ -5820,21 +6896,48 @@ pub fn handle_master_save_member_edit(
     if !ctrl.borrow().is_effective_admin() {
         return;
     }
-    let name = nama.trim();
-    if name.is_empty() {
+    ui.set_master_member_edit_error("".into());
+    let name = match validate_member_name(nama) {
+        Ok(n) => n,
+        Err(msg) => {
+            ui.set_master_member_edit_error(msg.into());
+            ctrl.borrow_mut()
+                .push_toast(ui, 2, "Nama anggota tidak valid", msg, "");
+            return;
+        }
+    };
+    let wa = match validate_optional_wa(no_wa) {
+        Ok(w) => w,
+        Err(msg) => {
+            ui.set_master_member_edit_error(msg.into());
+            ctrl.borrow_mut()
+                .push_toast(ui, 2, "Nomor WA tidak valid", msg, "");
+            return;
+        }
+    };
+    let (is_dup, current_status) = {
+        let c = ctrl.borrow();
+        let dup = c.ledger.anggota.iter().any(|a| {
+            a.id_anggota != id && collapse_whitespace(&a.nama_anggota).eq_ignore_ascii_case(&name)
+        });
+        let status = c
+            .ledger
+            .anggota
+            .iter()
+            .find(|a| a.id_anggota == id)
+            .map(|a| a.status_aktif.clone())
+            .unwrap_or_else(|| "Aktif".to_owned());
+        (dup, status)
+    };
+    if is_dup {
+        let msg = format!("Anggota lain bernama \"{name}\" sudah terdaftar.");
+        ui.set_master_member_edit_error(msg.clone().into());
         ctrl.borrow_mut()
-            .push_toast(ui, 2, "Nama kosong", "Nama anggota tidak boleh kosong.", "");
+            .push_toast(ui, 2, "Nama anggota sudah ada", &msg, "");
         return;
     }
-    let current_status = ctrl
-        .borrow()
-        .ledger
-        .anggota
-        .iter()
-        .find(|a| a.id_anggota == id)
-        .map(|a| a.status_aktif.clone())
-        .unwrap_or_else(|| "Aktif".to_owned());
-    let payload = build_update_member_status(id, &current_status, Some(name), Some(no_wa.trim()));
+    ui.set_master_editing_member_id("".into());
+    let payload = build_update_member_status(id, &current_status, Some(&name), Some(&wa));
     spawn_deliver_mutation(ctrl, payload, "Anggota Diperbarui", 0, false);
 }
 
@@ -5867,6 +6970,21 @@ pub fn handle_master_request_delete_member(
         if !c.is_effective_admin() {
             return;
         }
+        ui.set_master_member_error("".into());
+        let ref_count = c
+            .ledger
+            .transaksi
+            .iter()
+            .filter(|t| t.id_anggota == id)
+            .count();
+        if ref_count > 0 {
+            let msg = format!(
+                "Anggota \"{nama}\" tercatat di {ref_count} transaksi dan tidak bisa dihapus permanen. Gunakan tombol Nonaktifkan agar riwayat tetap aman."
+            );
+            ui.set_master_member_error(msg.clone().into());
+            c.push_toast(ui, 2, "Anggota memiliki riwayat transaksi", &msg, "");
+            return;
+        }
         let gid = c.active_group_id.clone();
         let epoch_val = c.group_epoch.load(Ordering::SeqCst);
         c.pending_confirm = PendingConfirm::DeleteMember {
@@ -5894,14 +7012,29 @@ pub fn handle_master_add_category(
     if !ctrl.borrow().is_effective_admin() {
         return;
     }
-    let name = nama.trim();
-    if name.is_empty() {
+    ui.set_master_cat_error("".into());
+    let name = match validate_category_name(nama) {
+        Ok(n) => n,
+        Err(msg) => {
+            ui.set_master_cat_error(msg.into());
+            ctrl.borrow_mut()
+                .push_toast(ui, 2, "Nama kategori tidak valid", msg, "");
+            return;
+        }
+    };
+    let tipe = if is_income { "Masuk" } else { "Keluar" };
+    let is_dup = ctrl.borrow().ledger.kategori.iter().any(|k| {
+        collapse_whitespace(&k.nama_kategori).eq_ignore_ascii_case(&name)
+            && k.tipe.eq_ignore_ascii_case(tipe)
+    });
+    if is_dup {
+        let msg = format!("Kategori \"{name}\" ({tipe}) sudah terdaftar.");
+        ui.set_master_cat_error(msg.clone().into());
         ctrl.borrow_mut()
-            .push_toast(ui, 2, "Nama kategori kosong", "Masukkan nama kategori.", "");
+            .push_toast(ui, 2, "Kategori sudah ada", &msg, "");
         return;
     }
-    let tipe = if is_income { "Masuk" } else { "Keluar" };
-    let payload = build_add_category(name, tipe);
+    let payload = build_add_category(&name, tipe);
     ui.set_master_new_cat_name("".into());
     spawn_deliver_mutation(ctrl, payload, "Kategori Ditambahkan", 0, false);
 }
@@ -5915,6 +7048,21 @@ pub fn handle_master_request_delete_category(
     {
         let mut c = ctrl.borrow_mut();
         if !c.is_effective_admin() {
+            return;
+        }
+        ui.set_master_cat_error("".into());
+        let ref_count = c
+            .ledger
+            .transaksi
+            .iter()
+            .filter(|t| t.id_kategori == id)
+            .count();
+        if ref_count > 0 {
+            let msg = format!(
+                "Tidak dapat dihapus: {ref_count} transaksi masih merujuk kategori \"{nama}\". Hapus atau edit transaksi terkait terlebih dahulu."
+            );
+            ui.set_master_cat_error(msg.clone().into());
+            c.push_toast(ui, 2, "Kategori masih digunakan", &msg, "");
             return;
         }
         let gid = c.active_group_id.clone();
@@ -5939,17 +7087,30 @@ pub fn handle_master_save_monthly_fee(ctrl: &SharedController, ui: &AppWindow, r
     if !ctrl.borrow().is_effective_admin() {
         return;
     }
+    ui.set_master_rules_error("".into());
     let fee = match parse_monthly_fee_input(raw) {
         Ok(v) => v,
         Err(e) => {
+            ui.set_master_rules_error(e.into());
             ctrl.borrow_mut()
                 .push_toast(ui, 2, "Nominal kas tidak valid", e, "");
             return;
         }
     };
+    if fee == ctrl.borrow().ledger.effective_monthly_fee() {
+        ctrl.borrow_mut().push_toast(
+            ui,
+            0,
+            "Nominal kas sudah sama",
+            "Tidak ada perubahan nominal kas yang perlu disimpan.",
+            "",
+        );
+        return;
+    }
     let payload = match build_set_monthly_fee(fee) {
         Ok(p) => p,
         Err(e) => {
+            ui.set_master_rules_error(e.into());
             ctrl.borrow_mut()
                 .push_toast(ui, 2, "Nominal kas tidak valid", e, "");
             return;
@@ -5962,19 +7123,31 @@ pub fn handle_master_save_kas_start(ctrl: &SharedController, ui: &AppWindow, raw
     if !ctrl.borrow().is_effective_admin() {
         return;
     }
+    ui.set_master_rules_error("".into());
     let trimmed = raw.trim();
     let value = if trimmed.is_empty() {
         String::new()
     } else {
-        match normalize_month_mm_yyyy(trimmed) {
+        match validate_mm_yyyy(trimmed) {
             Ok(m) => m,
             Err(e) => {
+                ui.set_master_rules_error(e.into());
                 ctrl.borrow_mut()
-                    .push_toast(ui, 2, "Format bulan salah", &e, "");
+                    .push_toast(ui, 2, "Format bulan salah", e, "");
                 return;
             }
         }
     };
+    if value == ctrl.borrow().ledger.kas_start.trim() {
+        ctrl.borrow_mut().push_toast(
+            ui,
+            0,
+            "Awal periode kas sudah sama",
+            "Tidak ada perubahan awal periode kas yang perlu disimpan.",
+            "",
+        );
+        return;
+    }
     let payload = build_set_kas_start(&value);
     spawn_deliver_mutation(ctrl, payload, "Mulai Kas Disimpan", 0, false);
 }
@@ -5983,14 +7156,29 @@ pub fn handle_master_add_skipped_month(ctrl: &SharedController, ui: &AppWindow, 
     if !ctrl.borrow().is_effective_admin() {
         return;
     }
-    let normalized = match normalize_month_mm_yyyy(raw) {
+    ui.set_master_rules_error("".into());
+    let normalized = match validate_mm_yyyy(raw) {
         Ok(m) => m,
         Err(e) => {
+            ui.set_master_rules_error(e.into());
             ctrl.borrow_mut()
-                .push_toast(ui, 2, "Format bulan salah", &e, "");
+                .push_toast(ui, 2, "Format bulan salah", e, "");
             return;
         }
     };
+    let already_exists = ctrl
+        .borrow()
+        .ledger
+        .skipped_months
+        .iter()
+        .any(|m| m.trim() == normalized);
+    if already_exists {
+        let msg = format!("Bulan {normalized} sudah ada di daftar bulan libur.");
+        ui.set_master_rules_error(msg.clone().into());
+        ctrl.borrow_mut()
+            .push_toast(ui, 2, "Bulan libur sudah terdaftar", &msg, "");
+        return;
+    }
     let payload = build_add_skipped_month(&normalized);
     ui.set_master_skipped_input("".into());
     spawn_deliver_mutation(ctrl, payload, "Bulan Libur Ditambahkan", 0, false);
@@ -6015,17 +7203,28 @@ pub fn handle_master_save_payment_account(
     if !ctrl.borrow().is_effective_admin() {
         return;
     }
+    ui.set_master_rules_error("".into());
+    let wa = match validate_optional_wa(whatsapp) {
+        Ok(w) => w,
+        Err(msg) => {
+            ui.set_master_rules_error(msg.into());
+            ctrl.borrow_mut()
+                .push_toast(ui, 2, "Nomor WA tidak valid", msg, "");
+            return;
+        }
+    };
     let normalized = normalize_payment_account(&PaymentAccount {
         bank: bank.to_owned(),
         number: number.to_owned(),
         holder: holder.to_owned(),
-        whatsapp: whatsapp.to_owned(),
+        whatsapp: wa,
     });
     match build_set_payment_account(&normalized) {
         Ok(payload) => {
             spawn_deliver_mutation(ctrl, payload, "Rekening Disimpan", 0, false);
         }
         Err(e) => {
+            ui.set_master_rules_error(e.into());
             ctrl.borrow_mut()
                 .push_toast(ui, 2, "Data rekening tidak valid", e, "");
         }
@@ -6077,20 +7276,54 @@ pub fn spawn_group_admin_create(
             return;
         }
     }
-    if nama.trim().is_empty() {
+    ui.set_master_group_error("".into());
+    let group_name = collapse_whitespace(&nama);
+    let name_len = group_name.chars().count();
+    if name_len < 2 || name_len > 50 {
+        let msg = "Nama grup wajib terdiri dari 2 hingga 50 karakter.";
+        ui.set_master_group_error(msg.into());
         ctrl.borrow_mut()
-            .push_toast(ui, 2, "Nama grup kosong", "Masukkan nama grup baru.", "");
+            .push_toast(ui, 2, "Nama grup tidak valid", msg, "");
+        return;
+    }
+    let dup_group = ctrl
+        .borrow()
+        .group_admin_list
+        .iter()
+        .any(|g| collapse_whitespace(&g.nama).eq_ignore_ascii_case(&group_name));
+    if dup_group {
+        let msg = format!("Grup \"{group_name}\" sudah terdaftar.");
+        ui.set_master_group_error(msg.clone().into());
+        ctrl.borrow_mut()
+            .push_toast(ui, 2, "Nama grup sudah ada", &msg, "");
         return;
     }
     let pin_trimmed = pin.trim().to_owned();
     if pin_trimmed.len() != 4 || !pin_trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        ctrl.borrow_mut().push_toast(
-            ui,
-            2,
-            "PIN tidak valid",
-            "PIN grup wajib tepat 4 digit angka.",
-            "",
-        );
+        let msg = "PIN grup wajib tepat 4 digit angka.";
+        ui.set_master_group_error(msg.into());
+        ctrl.borrow_mut()
+            .push_toast(ui, 2, "PIN tidak valid", msg, "");
+        return;
+    }
+    let cleaned_email = if skip_admin {
+        String::new()
+    } else {
+        match validate_email_address(&email) {
+            Ok(v) => v,
+            Err(msg) => {
+                ui.set_master_group_error(msg.into());
+                ctrl.borrow_mut()
+                    .push_toast(ui, 2, "Email tidak valid", msg, "");
+                return;
+            }
+        }
+    };
+    if !skip_admin && password.trim().is_empty() {
+        let msg = "Isi kata sandi pengurus atau centang lewati pembuatan akun pengurus.";
+        ui.set_master_group_error(msg.into());
+        ctrl.borrow_mut()
+            .push_toast(ui, 2, "Kata sandi belum diisi", msg, "");
         return;
     }
     let (rt, client, tx) = {
@@ -6099,7 +7332,7 @@ pub fn spawn_group_admin_create(
     };
     rt.spawn(async move {
         let res = client
-            .group_admin_create(&nama, &pin_trimmed, &email, &password, skip_admin)
+            .group_admin_create(&group_name, &pin_trimmed, &cleaned_email, &password, skip_admin)
             .await;
         let _ = tx.send(UiEvent::GroupAdminMutated {
             title: "Grup Dibuat",
@@ -6121,17 +7354,33 @@ pub fn spawn_group_admin_rename(
             return;
         }
     }
-    if nama.trim().is_empty() {
+    ui.set_master_group_error("".into());
+    let group_name = collapse_whitespace(&nama);
+    let name_len = group_name.chars().count();
+    if name_len < 2 || name_len > 50 {
+        let msg = "Nama grup wajib terdiri dari 2 hingga 50 karakter.";
+        ui.set_master_group_error(msg.into());
         ctrl.borrow_mut()
-            .push_toast(ui, 2, "Nama grup kosong", "Masukkan nama baru untuk grup.", "");
+            .push_toast(ui, 2, "Nama grup tidak valid", msg, "");
         return;
     }
+    let dup_group = ctrl.borrow().group_admin_list.iter().any(|g| {
+        g.id != group_id && collapse_whitespace(&g.nama).eq_ignore_ascii_case(&group_name)
+    });
+    if dup_group {
+        let msg = format!("Grup \"{group_name}\" sudah terdaftar.");
+        ui.set_master_group_error(msg.clone().into());
+        ctrl.borrow_mut()
+            .push_toast(ui, 2, "Nama grup sudah ada", &msg, "");
+        return;
+    }
+    ui.set_master_selected_group_admin_id("".into());
     let (rt, client, tx) = {
         let c = ctrl.borrow();
         (c.rt.clone(), c.client.clone(), c.tx.clone())
     };
     rt.spawn(async move {
-        let res = client.group_admin_rename(&group_id, &nama).await;
+        let res = client.group_admin_rename(&group_id, &group_name).await;
         let _ = tx.send(UiEvent::GroupAdminMutated {
             title: "Nama Grup Diperbarui",
             deleted_group_id: None,
@@ -6152,17 +7401,16 @@ pub fn spawn_group_admin_set_pin(
             return;
         }
     }
+    ui.set_master_group_error("".into());
     let pin_trimmed = pin.trim().to_owned();
     if pin_trimmed.len() != 4 || !pin_trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        ctrl.borrow_mut().push_toast(
-            ui,
-            2,
-            "PIN tidak valid",
-            "PIN grup wajib tepat 4 digit angka.",
-            "",
-        );
+        let msg = "PIN grup wajib tepat 4 digit angka.";
+        ui.set_master_group_error(msg.into());
+        ctrl.borrow_mut()
+            .push_toast(ui, 2, "PIN tidak valid", msg, "");
         return;
     }
+    ui.set_master_selected_group_admin_id("".into());
     let (rt, client, tx) = {
         let c = ctrl.borrow();
         (c.rt.clone(), c.client.clone(), c.tx.clone())
@@ -6190,23 +7438,31 @@ pub fn spawn_group_admin_set_credentials(
             return;
         }
     }
-    if email.trim().is_empty() || password.is_empty() {
-        ctrl.borrow_mut().push_toast(
-            ui,
-            2,
-            "Kredensial belum lengkap",
-            "Isi email dan kata sandi pengurus.",
-            "",
-        );
+    ui.set_master_group_error("".into());
+    let cleaned_email = match validate_email_address(&email) {
+        Ok(v) => v,
+        Err(msg) => {
+            ui.set_master_group_error(msg.into());
+            ctrl.borrow_mut()
+                .push_toast(ui, 2, "Email tidak valid", msg, "");
+            return;
+        }
+    };
+    if password.trim().is_empty() {
+        let msg = "Masukkan kata sandi pengurus.";
+        ui.set_master_group_error(msg.into());
+        ctrl.borrow_mut()
+            .push_toast(ui, 2, "Kata sandi kosong", msg, "");
         return;
     }
+    ui.set_master_selected_group_admin_id("".into());
     let (rt, client, tx) = {
         let c = ctrl.borrow();
         (c.rt.clone(), c.client.clone(), c.tx.clone())
     };
     rt.spawn(async move {
         let res = client
-            .group_admin_set_credentials(&group_id, &email, &password)
+            .group_admin_set_credentials(&group_id, &cleaned_email, &password)
             .await;
         let _ = tx.send(UiEvent::GroupAdminMutated {
             title: "Kredensial Grup Diperbarui",
@@ -6227,6 +7483,14 @@ pub fn handle_master_request_delete_group(
         if !c.is_effective_admin() || !c.client.is_super_admin() {
             return;
         }
+    }
+    ui.set_master_group_error("".into());
+    if group_id.trim().eq_ignore_ascii_case("utama") {
+        let msg = "Grup utama adalah grup bawaan sistem dan tidak bisa dihapus.";
+        ui.set_master_group_error(msg.into());
+        ctrl.borrow_mut()
+            .push_toast(ui, 2, "Grup utama tidak dapat dihapus", msg, "");
+        return;
     }
     ctrl.borrow_mut().pending_confirm = PendingConfirm::DeleteGroup {
         id: group_id.to_owned(),
@@ -6269,10 +7533,26 @@ pub fn spawn_add_super_admin(ctrl: &SharedController, ui: &AppWindow, email: Str
             return;
         }
     }
-    let cleaned = email.trim().to_lowercase();
-    if cleaned.is_empty() || !cleaned.contains('@') {
+    ui.set_master_superadmin_error("".into());
+    let cleaned = match validate_email_address(&email) {
+        Ok(e) => e,
+        Err(msg) => {
+            ui.set_master_superadmin_error(msg.into());
+            ctrl.borrow_mut()
+                .push_toast(ui, 2, "Email tidak valid", msg, "");
+            return;
+        }
+    };
+    let dup_admin = ctrl
+        .borrow()
+        .super_admins
+        .iter()
+        .any(|s| s.email.trim().eq_ignore_ascii_case(&cleaned));
+    if dup_admin {
+        let msg = format!("Email \"{cleaned}\" sudah terdaftar sebagai Super Admin.");
+        ui.set_master_superadmin_error(msg.clone().into());
         ctrl.borrow_mut()
-            .push_toast(ui, 2, "Email tidak valid", "Masukkan email Google yang valid.", "");
+            .push_toast(ui, 2, "Super Admin sudah ada", &msg, "");
         return;
     }
     let (rt, client, tx) = {
@@ -6293,6 +7573,22 @@ pub fn handle_master_request_revoke_super_admin(
     {
         let mut c = ctrl.borrow_mut();
         if !c.is_effective_admin() || !c.client.is_super_admin() {
+            return;
+        }
+        ui.set_master_superadmin_error("".into());
+        if c.super_admins.len() <= 1 {
+            let msg = "Minimal harus ada 1 Super Admin aktif.";
+            ui.set_master_superadmin_error(msg.into());
+            c.push_toast(ui, 2, "Tidak dapat mencabut", msg, "");
+            return;
+        }
+        let current_email = c.client.session_snapshot().admin_email;
+        if !current_email.trim().is_empty()
+            && current_email.trim().eq_ignore_ascii_case(email.trim())
+        {
+            let msg = "Tidak dapat mencabut akun Super Admin yang sedang Anda gunakan.";
+            ui.set_master_superadmin_error(msg.into());
+            c.push_toast(ui, 2, "Tidak dapat mencabut", msg, "");
             return;
         }
         c.pending_confirm = PendingConfirm::RevokeSuperAdmin {
@@ -6442,6 +7738,9 @@ pub fn spawn_fetch_audit_log(ctrl: &SharedController, ui: &AppWindow) {
 // ── Phase 3B: Settings, Auto-Backup, Snapshot & Update Handlers ──────────────
 
 pub fn handle_pick_backup_folder(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().is_effective_admin() {
+        return;
+    }
     match pick_backup_folder() {
         Ok(Some(path)) => {
             let mut c = ctrl.borrow_mut();
@@ -6472,16 +7771,35 @@ pub fn handle_save_backup_config(
     interval_raw: &str,
     max_files_raw: &str,
 ) {
-    let interval_hours: u32 = interval_raw
-        .trim()
-        .parse::<u32>()
-        .unwrap_or(24)
-        .clamp(1, 720);
-    let max_files: usize = max_files_raw
-        .trim()
-        .parse::<usize>()
-        .unwrap_or(10)
-        .clamp(1, 100);
+    if !ctrl.borrow().is_effective_admin() {
+        return;
+    }
+    let interval_hours: u32 = match interval_raw.trim().parse::<u32>() {
+        Ok(v) if (1..=720).contains(&v) => v,
+        _ => {
+            ctrl.borrow_mut().push_toast(
+                ui,
+                2,
+                "Interval tidak valid",
+                "Interval auto-backup harus berupa angka 1–720 jam.",
+                "",
+            );
+            return;
+        }
+    };
+    let max_files: usize = match max_files_raw.trim().parse::<usize>() {
+        Ok(v) if (1..=100).contains(&v) => v,
+        _ => {
+            ctrl.borrow_mut().push_toast(
+                ui,
+                2,
+                "Batas file tidak valid",
+                "Jumlah maksimal file backup harus berupa angka 1–100.",
+                "",
+            );
+            return;
+        }
+    };
 
     let mut c = ctrl.borrow_mut();
     let existing_cfg = c.backup_store.load().unwrap_or_default();
@@ -6763,32 +8081,43 @@ mod tests {
         assert!(!t1.stage_changed);
         assert!(!t1.entered_settled);
 
-        // Fresh start: ready before MIN_ORBIT_MS stays orbiting until >= 320ms.
+        // Fresh start: ready before MEDALLION_MIN_ORBIT_MS stays orbiting until >= MIN_ORBIT.
         stage = 1;
         elapsed_ms = 0.0;
         ready = true;
-        let t2 = tick_medallion_state(&mut stage, &mut elapsed_ms, &mut ready, 200.0);
+        let t2 = tick_medallion_state(&mut stage, &mut elapsed_ms, &mut ready, 120.0);
         assert_eq!(stage, 1);
         assert!(!t2.entered_settled);
 
-        let t3 = tick_medallion_state(&mut stage, &mut elapsed_ms, &mut ready, 120.0);
+        let t3 = tick_medallion_state(
+            &mut stage,
+            &mut elapsed_ms,
+            &mut ready,
+            MEDALLION_MIN_ORBIT_MS - 120.0,
+        );
         assert_eq!(stage, 2);
         assert!(t3.stage_changed);
         assert!(t3.entered_settled);
         assert_eq!(elapsed_ms, 0.0);
         assert_eq!(t3.halo_progress, 0.0);
 
-        // Halo expands from 0.0 -> 1.0 over 540ms.
-        let t4 = tick_medallion_state(&mut stage, &mut elapsed_ms, &mut ready, 270.0);
+        // Halo expands from 0.0 -> 1.0 over MEDALLION_HALO_MS.
+        let half_halo = MEDALLION_HALO_MS / 2.0;
+        let t4 = tick_medallion_state(&mut stage, &mut elapsed_ms, &mut ready, half_halo);
         assert_eq!(stage, 2);
         assert!((t4.halo_progress - 0.5).abs() < 0.01);
 
-        let t5 = tick_medallion_state(&mut stage, &mut elapsed_ms, &mut ready, 270.0);
+        let t5 = tick_medallion_state(&mut stage, &mut elapsed_ms, &mut ready, half_halo);
         assert_eq!(stage, 2);
         assert!((t5.halo_progress - 1.0).abs() < 0.001);
 
-        // Auto-hides at 980ms total in settled stage.
-        let t6 = tick_medallion_state(&mut stage, &mut elapsed_ms, &mut ready, 440.0);
+        // Auto-hides at MEDALLION_SETTLED_HOLD_MS total in settled stage.
+        let t6 = tick_medallion_state(
+            &mut stage,
+            &mut elapsed_ms,
+            &mut ready,
+            MEDALLION_SETTLED_HOLD_MS - MEDALLION_HALO_MS,
+        );
         assert_eq!(stage, 0);
         assert!(t6.stage_changed);
         assert!(!ready);
@@ -7023,5 +8352,498 @@ mod tests {
         assert_eq!(sanitize_pin_input("12ab34!"), "1234");
         assert_eq!(sanitize_pin_input("  09 "), "09");
         assert_eq!(sanitize_pin_input(""), "");
+    }
+
+    #[test]
+    fn is_auto_iuran_note_matches_empty_and_standard_period_notes() {
+        assert!(is_auto_iuran_note(""));
+        assert!(is_auto_iuran_note("   "));
+        assert!(is_auto_iuran_note("Iuran Januari 2026"));
+        assert!(is_auto_iuran_note("  Iuran Desember 2030  "));
+        assert!(is_auto_iuran_note("Iuran maret 2026"));
+        assert!(!is_auto_iuran_note("Iuran BulanSalah 2026"));
+        assert!(!is_auto_iuran_note("Iuran Januari 26"));
+        assert!(!is_auto_iuran_note("Iuran Januari 2026 (susulan)"));
+        assert!(!is_auto_iuran_note("Donasi acara 17an"));
+    }
+
+    #[test]
+    fn history_bulk_selection_prunes_hidden_and_keeps_failed_ids() {
+        let mut sel = BulkSelection::default();
+        sel.select_all(["T1".to_owned(), "T2".to_owned(), "T3".to_owned()]);
+        // Filter hides T3; only T1 and T2 remain visible.
+        let visible: HashSet<String> = ["T1", "T2"].into_iter().map(str::to_owned).collect();
+        sel.retain_valid(&visible);
+        assert_eq!(sel.ids_sorted(), vec!["T1", "T2"]);
+
+        // Partial delete succeeds for T1 only; T2 stays checked for retry.
+        for deleted_id in ["T1"] {
+            sel.set(deleted_id, false);
+        }
+        assert_eq!(sel.ids_sorted(), vec!["T2"]);
+    }
+
+    #[test]
+    fn classify_quickpay_single_and_presets_cover_all_states() {
+        assert_eq!(classify_quickpay_single(10_000, 10_000), (0, "Akan Lunas".into()));
+        let (st_part, hint_part) = classify_quickpay_single(4_000, 10_000);
+        assert_eq!(st_part, 1);
+        assert!(hint_part.contains("Bayar Sebagian"));
+        assert!(hint_part.contains("Rp 6.000"));
+        let (st_over, hint_over) = classify_quickpay_single(12_000, 10_000);
+        assert_eq!(st_over, 2);
+        assert!(hint_over.contains("maks Rp 10.000"));
+        let (st_zero, hint_zero) = classify_quickpay_single(5_000, 0);
+        assert_eq!(st_zero, 2);
+        assert!(hint_zero.contains("maks Rp 0"));
+
+        let presets = compute_quickpay_presets(10_000, 10_000);
+        assert_eq!(presets.len(), 3);
+        assert_eq!(presets[2], ("10000".into(), "Lunas".into()));
+        // All preset IDs must be strictly unique and ascending.
+        let vals: Vec<i64> = presets.iter().map(|(v, _)| v.parse::<i64>().unwrap()).collect();
+        assert!(vals[0] > 0 && vals[0] < vals[1] && vals[1] < vals[2]);
+
+        let partial_presets = compute_quickpay_presets(6_000, 10_000);
+        assert_eq!(partial_presets.len(), 3);
+        assert_eq!(partial_presets[2], ("6000".into(), "Lunas".into()));
+        let pvals: Vec<i64> = partial_presets
+            .iter()
+            .map(|(v, _)| v.parse::<i64>().unwrap())
+            .collect();
+        assert!(pvals[0] > 0 && pvals[0] < pvals[1] && pvals[1] < pvals[2]);
+    }
+
+    #[test]
+    fn compute_edit_balance_delta_handles_amount_changes_and_flow_flips() {
+        assert_eq!(compute_edit_balance_delta(10_000, true, 10_000, true), (0, 0, "Rp 0".into()));
+        assert_eq!(
+            compute_edit_balance_delta(10_000, true, 25_000, true),
+            (15_000, 1, "+ Rp 15.000".into())
+        );
+        assert_eq!(
+            compute_edit_balance_delta(25_000, true, 10_000, true),
+            (-15_000, -1, "\u{2212} Rp 15.000".into())
+        );
+        // Flipping Masuk 10.000 -> Keluar 15.000 drops balance by 25.000.
+        assert_eq!(
+            compute_edit_balance_delta(10_000, true, 15_000, false),
+            (-25_000, -1, "\u{2212} Rp 25.000".into())
+        );
+        // Flipping Keluar 10.000 -> Masuk 15.000 increases balance by 25.000.
+        assert_eq!(
+            compute_edit_balance_delta(10_000, false, 15_000, true),
+            (25_000, 1, "+ Rp 25.000".into())
+        );
+        // Increasing Keluar reduces balance.
+        assert_eq!(
+            compute_edit_balance_delta(10_000, false, 18_000, false),
+            (-8_000, -1, "\u{2212} Rp 8.000".into())
+        );
+    }
+
+    #[test]
+    fn apply_optimistic_mutation_covers_transactions_master_and_settings() {
+        let mut ledger = LedgerState::default();
+        let now = "2026-12-21T10:00:00Z";
+
+        // tambahTransaksi (delivered with server ID)
+        let p_add = json!({
+            "action": "tambahTransaksi",
+            "operationId": "OP-abcdef123456",
+            "dataForm": {
+                "tipeArus": "Masuk",
+                "idKategori": "KAT-1",
+                "idAnggota": "ANG-1",
+                "bulanIuran": "Desember",
+                "tahunIuran": "2026",
+                "nominal": 25000,
+                "keterangan": "Iuran Desember 2026"
+            }
+        });
+        let resp_add = json!({ "status": true, "data": { "idTransaksi": "TRX-100" } });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_add,
+            Some(&resp_add),
+            now
+        ));
+        assert_eq!(ledger.transaksi.len(), 1);
+        assert_eq!(ledger.transaksi[0].id_transaksi, "TRX-100");
+        assert_eq!(ledger.transaksi[0].nominal, 25000);
+        // Duplicate server ID is ignored
+        assert!(!apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_add,
+            Some(&resp_add),
+            now
+        ));
+        assert_eq!(ledger.transaksi.len(), 1);
+
+        // tambahTransaksi (offline -> temp ID matching is_unsynced_temp_id)
+        let p_off = json!({
+            "action": "tambahTransaksi",
+            "operationId": "OP-9988776655",
+            "dataForm": {
+                "tipeArus": "Keluar",
+                "idKategori": "KAT-2",
+                "nominal": 5000,
+                "keterangan": "ATK"
+            }
+        });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_off,
+            None,
+            now
+        ));
+        assert!(is_unsynced_temp_id(&ledger.transaksi[1].id_transaksi));
+
+        // tambahTransaksiMassal with skipped member IDs
+        let p_bulk = json!({
+            "action": "tambahTransaksiMassal",
+            "operationId": "OP-bulk1234",
+            "listTrx": [
+                { "tipeArus": "Masuk", "idKategori": "KAT-1", "idAnggota": "A1", "bulanIuran": "Desember", "tahunIuran": "2026", "nominal": 10000, "keterangan": "Iuran" },
+                { "tipeArus": "Masuk", "idKategori": "KAT-1", "idAnggota": "A2", "bulanIuran": "Desember", "tahunIuran": "2026", "nominal": 10000, "keterangan": "Iuran" },
+                { "tipeArus": "Masuk", "idKategori": "KAT-1", "idAnggota": "A3", "bulanIuran": "Desember", "tahunIuran": "2026", "nominal": 10000, "keterangan": "Iuran" }
+            ]
+        });
+        let resp_bulk = json!({ "status": true, "data": { "skipped": ["A2"] } });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_bulk,
+            Some(&resp_bulk),
+            now
+        ));
+        assert_eq!(ledger.transaksi.len(), 4);
+        assert_eq!(ledger.transaksi[2].id_anggota, "A1");
+        assert_eq!(ledger.transaksi[3].id_anggota, "A3");
+
+        // editTransaksi (updates fields, preserves timestamp when omitted, updates ID)
+        let p_edit = json!({
+            "action": "editTransaksi",
+            "idTransaksi": "TRX-100",
+            "dataForm": {
+                "tipeArus": "Keluar",
+                "idKategori": "KAT-2",
+                "idAnggota": "-",
+                "nominal": 30000,
+                "keterangan": "Koreksi"
+            }
+        });
+        let resp_edit = json!({ "status": true, "data": { "idTransaksi": "TRX-100-B" } });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_edit,
+            Some(&resp_edit),
+            now
+        ));
+        assert_eq!(ledger.transaksi[0].id_transaksi, "TRX-100-B");
+        assert_eq!(ledger.transaksi[0].tipe_arus, "Keluar");
+        assert_eq!(ledger.transaksi[0].nominal, 30000);
+        assert_eq!(ledger.transaksi[0].timestamp, now);
+
+        // hapusTransaksi
+        let p_del = json!({ "action": "hapusTransaksi", "id": "TRX-100-B" });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_del,
+            Some(&json!({"status": true})),
+            now
+        ));
+        assert!(!ledger.transaksi.iter().any(|t| t.id_transaksi == "TRX-100-B"));
+
+        // tambahAnggota / updateStatusAnggota / hapusAnggota
+        let p_mem = json!({ "action": "tambahAnggota", "nama": "Budi", "noWa": "08123456789" });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_mem,
+            Some(&json!({"status": true, "data": {"idAnggota": "ANG-9"}})),
+            now
+        ));
+        assert_eq!(ledger.anggota.len(), 1);
+        assert_eq!(ledger.anggota[0].status_aktif, "Aktif");
+
+        let p_upd = json!({
+            "action": "updateStatusAnggota",
+            "idAnggota": "ANG-9",
+            "statusAktif": "Nonaktif",
+            "nama": "Budi Santoso"
+        });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_upd,
+            Some(&json!({"status": true})),
+            now
+        ));
+        assert_eq!(ledger.anggota[0].status_aktif, "Nonaktif");
+        assert_eq!(ledger.anggota[0].nama_anggota, "Budi Santoso");
+
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &json!({ "action": "hapusAnggota", "id": "ANG-9" }),
+            Some(&json!({"status": true})),
+            now
+        ));
+        assert!(ledger.anggota.is_empty());
+
+        // tambahKategori / hapusKategori
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &json!({ "action": "tambahKategori", "nama": "Snack", "tipe": "Keluar" }),
+            Some(&json!({"status": true, "data": {"idKategori": "KAT-9"}})),
+            now
+        ));
+        assert_eq!(ledger.kategori.len(), 1);
+        assert_eq!(ledger.kategori[0].tipe, "Keluar");
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &json!({ "action": "hapusKategori", "id": "KAT-9" }),
+            Some(&json!({"status": true})),
+            now
+        ));
+        assert!(ledger.kategori.is_empty());
+
+        // setMonthlyFee
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &json!({ "action": "setMonthlyFee", "monthlyFee": 25000 }),
+            Some(&json!({"status": true})),
+            now
+        ));
+        assert_eq!(ledger.monthly_fee, 25000);
+        // Same value is no-op
+        assert!(!apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &json!({ "action": "setMonthlyFee", "monthlyFee": 25000 }),
+            Some(&json!({"status": true})),
+            now
+        ));
+    }
+
+    #[test]
+    fn apply_optimistic_mutation_prefers_pascal_case_server_ids() {
+        let mut ledger = LedgerState::default();
+        let now = "2026-12-21T10:00:00Z";
+
+        // tambahTransaksi: prefers ID_Transaksi over idTransaksi
+        let p_add = json!({
+            "action": "tambahTransaksi",
+            "operationId": "OP-pascal-1",
+            "dataForm": {
+                "tipeArus": "Masuk",
+                "idKategori": "KAT-1",
+                "idAnggota": "ANG-1",
+                "nominal": 15000,
+                "keterangan": "Iuran"
+            }
+        });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_add,
+            Some(&json!({ "status": true, "data": { "ID_Transaksi": "TRX-PAS-1", "idTransaksi": "TRX-CAM-1" } })),
+            now
+        ));
+        assert_eq!(ledger.transaksi[0].id_transaksi, "TRX-PAS-1");
+
+        // editTransaksi: falls back to ID_Transaksi when idTransaksi is absent
+        let p_edit = json!({
+            "action": "editTransaksi",
+            "idTransaksi": "TRX-PAS-1",
+            "dataForm": { "nominal": 20000 }
+        });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_edit,
+            Some(&json!({ "status": true, "data": { "ID_Transaksi": "TRX-PAS-1B" } })),
+            now
+        ));
+        assert_eq!(ledger.transaksi[0].id_transaksi, "TRX-PAS-1B");
+        assert_eq!(ledger.transaksi[0].nominal, 20000);
+
+        // tambahTransaksiMassal: reads data.rows[i].ID_Transaksi aligned to accepted rows
+        let p_bulk = json!({
+            "action": "tambahTransaksiMassal",
+            "operationId": "OP-pascal-bulk",
+            "listTrx": [
+                { "tipeArus": "Masuk", "idKategori": "KAT-1", "idAnggota": "A1", "nominal": 10000, "keterangan": "Iuran" },
+                { "tipeArus": "Masuk", "idKategori": "KAT-1", "idAnggota": "A2", "nominal": 10000, "keterangan": "Iuran" },
+                { "tipeArus": "Masuk", "idKategori": "KAT-1", "idAnggota": "A3", "nominal": 10000, "keterangan": "Iuran" }
+            ]
+        });
+        let resp_bulk = json!({
+            "status": true,
+            "data": {
+                "skipped": ["A2"],
+                "rows": [
+                    { "ID_Transaksi": "TRX-ROW-1" },
+                    { "idTransaksi": "TRX-ROW-3" }
+                ]
+            }
+        });
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &p_bulk,
+            Some(&resp_bulk),
+            now
+        ));
+        assert_eq!(ledger.transaksi.len(), 3);
+        assert_eq!(ledger.transaksi[1].id_anggota, "A1");
+        assert_eq!(ledger.transaksi[1].id_transaksi, "TRX-ROW-1");
+        assert_eq!(ledger.transaksi[2].id_anggota, "A3");
+        assert_eq!(ledger.transaksi[2].id_transaksi, "TRX-ROW-3");
+
+        // tambahAnggota: prefers ID_Anggota
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &json!({ "action": "tambahAnggota", "nama": "Siti", "noWa": "0812" }),
+            Some(&json!({ "status": true, "data": { "ID_Anggota": "ANG-PAS-9", "idAnggota": "ANG-CAM-9" } })),
+            now
+        ));
+        assert_eq!(ledger.anggota[0].id_anggota, "ANG-PAS-9");
+
+        // tambahKategori: prefers ID_Kategori
+        assert!(apply_optimistic_mutation(
+            &mut ledger,
+            "GRP-1",
+            &json!({ "action": "tambahKategori", "nama": "Kas", "tipe": "Masuk" }),
+            Some(&json!({ "status": true, "data": { "ID_Kategori": "KAT-PAS-9", "idKategori": "KAT-CAM-9" } })),
+            now
+        ));
+        assert_eq!(ledger.kategori[0].id_kategori, "KAT-PAS-9");
+    }
+
+    #[test]
+    fn validate_member_name_rules() {
+        assert_eq!(validate_member_name("  Budi   Santoso  ").unwrap(), "Budi Santoso");
+        assert_eq!(validate_member_name("O'Brien-Setiawan, S.Pd.").unwrap(), "O'Brien-Setiawan, S.Pd.");
+        assert_eq!(validate_member_name("Élodie").unwrap(), "Élodie");
+        assert!(validate_member_name("").is_err());
+        assert!(validate_member_name("A").is_err());
+        assert!(validate_member_name("12345").is_err());
+        assert!(validate_member_name("Budi 2").is_err());
+        assert!(validate_member_name(".-").is_err());
+        assert!(validate_member_name(&"a".repeat(51)).is_err());
+        assert_eq!(validate_member_name(&"a".repeat(50)).unwrap().len(), 50);
+    }
+
+    #[test]
+    fn validate_optional_wa_rules() {
+        assert_eq!(validate_optional_wa("").unwrap(), "");
+        assert_eq!(validate_optional_wa("   ").unwrap(), "");
+        assert_eq!(validate_optional_wa("  +62 812-3456-7890  ").unwrap(), "+62 812-3456-7890");
+        assert_eq!(validate_optional_wa("(021) 555-0199").unwrap(), "(021) 555-0199");
+        assert!(validate_optional_wa("12345678").is_err());
+        assert!(validate_optional_wa("1234567890123456").is_err());
+        assert!(validate_optional_wa("0812abc3456").is_err());
+    }
+
+    #[test]
+    fn validate_category_name_rules() {
+        assert_eq!(validate_category_name("  Iuran   Wajib  ").unwrap(), "Iuran Wajib");
+        assert_eq!(validate_category_name("RT 04 / RW 02").unwrap(), "RT 04 / RW 02");
+        assert!(validate_category_name("").is_err());
+        assert!(validate_category_name("A").is_err());
+        assert!(validate_category_name("---").is_err());
+        assert!(validate_category_name("a!").is_err());
+        assert!(validate_category_name(&"K".repeat(51)).is_err());
+    }
+
+    #[test]
+    fn validate_mm_yyyy_rules() {
+        assert_eq!(validate_mm_yyyy("01-2026").unwrap(), "01-2026");
+        assert_eq!(validate_mm_yyyy(" 12-2000 ").unwrap(), "12-2000");
+        assert_eq!(validate_mm_yyyy("06-2100").unwrap(), "06-2100");
+        assert!(validate_mm_yyyy("1-2026").is_err());
+        assert!(validate_mm_yyyy("00-2026").is_err());
+        assert!(validate_mm_yyyy("13-2026").is_err());
+        assert!(validate_mm_yyyy("01-1999").is_err());
+        assert!(validate_mm_yyyy("01-2101").is_err());
+        assert!(validate_mm_yyyy("2026-01").is_err());
+        assert!(validate_mm_yyyy("ab-2026").is_err());
+    }
+
+    #[test]
+    fn validate_email_address_rules() {
+        assert_eq!(validate_email_address("  Admin@Finkas.ID ").unwrap(), "admin@finkas.id");
+        assert_eq!(validate_email_address("user.name+1@sub.domain.co.id").unwrap(), "user.name+1@sub.domain.co.id");
+        assert!(validate_email_address("").is_err());
+        assert!(validate_email_address("no-at-sign.com").is_err());
+        assert!(validate_email_address("a@b@c.com").is_err());
+        assert!(validate_email_address("a @domain.com").is_err());
+        assert!(validate_email_address("@domain.com").is_err());
+        assert!(validate_email_address("user@localhost").is_err());
+        assert!(validate_email_address("user@-domain.com").is_err());
+        assert!(validate_email_address("user@domain.c").is_err());
+    }
+
+    #[test]
+    fn reconcile_composer_selection_preserves_desired_across_periods() {
+        let desired: HashSet<String> = ["m1", "m2", "m3"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let desember_eligible: HashSet<String> = ["m1", "m2", "m3"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let januari_eligible: HashSet<String> = HashSet::new();
+        let partial_eligible: HashSet<String> = ["m1", "m3"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+
+        // Start on December: all 3 desired members eligible, no shrink toast.
+        let (sel_dec, dropped_dec, shrank_dec) =
+            reconcile_composer_selection(&desired, &desember_eligible, desired.len());
+        assert_eq!(sel_dec, desember_eligible);
+        assert_eq!(dropped_dec, 0);
+        assert!(!shrank_dec);
+
+        // Explore January where nobody is eligible: selection drops to 0 and warns.
+        let (sel_jan, dropped_jan, shrank_jan) =
+            reconcile_composer_selection(&desired, &januari_eligible, sel_dec.len());
+        assert!(sel_jan.is_empty());
+        assert_eq!(dropped_jan, 3);
+        assert!(shrank_jan);
+
+        // Re-check January (e.g. searching): already 0, so no repeated toast.
+        let (sel_jan_again, dropped_jan_again, shrank_jan_again) =
+            reconcile_composer_selection(&desired, &januari_eligible, sel_jan.len());
+        assert!(sel_jan_again.is_empty());
+        assert_eq!(dropped_jan_again, 3);
+        assert!(!shrank_jan_again);
+
+        // Switch back to December: all 3 desired members are restored with no toast.
+        let (sel_back, dropped_back, shrank_back) =
+            reconcile_composer_selection(&desired, &desember_eligible, sel_jan_again.len());
+        assert_eq!(sel_back, desember_eligible);
+        assert_eq!(dropped_back, 0);
+        assert!(!shrank_back);
+
+        // Switch to a partial month: shrinks from 3 to 2, reporting 1 dropped.
+        let (sel_part, dropped_part, shrank_part) =
+            reconcile_composer_selection(&desired, &partial_eligible, sel_back.len());
+        assert_eq!(sel_part, partial_eligible);
+        assert_eq!(dropped_part, 1);
+        assert!(shrank_part);
     }
 }

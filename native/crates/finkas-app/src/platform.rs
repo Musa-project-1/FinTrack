@@ -19,11 +19,11 @@ pub const APP_IDENTIFIER: &str = "id.finkas.app";
 pub const REVEAL_ALLOWLIST_CAPACITY: usize = 64;
 pub const PICKED_FOLDERS_CAPACITY: usize = 16;
 pub const MAX_SNAPSHOT_BYTES: u64 = 20 * 1024 * 1024;
-pub const DEFAULT_WINDOW_WIDTH: u32 = 1280;
-pub const DEFAULT_WINDOW_HEIGHT: u32 = 820;
-pub const WINDOW_MIN_WIDTH: u32 = 960;
+pub const DEFAULT_WINDOW_WIDTH: u32 = 1200;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 720;
+pub const WINDOW_MIN_WIDTH: u32 = 860;
 pub const WINDOW_MAX_WIDTH: u32 = 3840;
-pub const WINDOW_MIN_HEIGHT: u32 = 640;
+pub const WINDOW_MIN_HEIGHT: u32 = 520;
 pub const WINDOW_MAX_HEIGHT: u32 = 2160;
 
 pub const PRINT_CSP_META: &str = concat!(
@@ -101,12 +101,46 @@ pub fn ensure_private_dir(dir: &Path) {
     }
 }
 
-/// Clamp desktop window dimensions to safe bounds (`960..=3840` × `640..=2160`).
+/// Clamp desktop window dimensions to safe bounds (`860..=3840` × `520..=2160`).
 pub fn clamp_window_size(width: u32, height: u32) -> (u32, u32) {
     (
         width.clamp(WINDOW_MIN_WIDTH, WINDOW_MAX_WIDTH),
         height.clamp(WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT),
     )
+}
+
+/// Fit a desired logical window size inside the active monitor's usable work area
+/// (accounting for DPI scale factor, titlebar/borders, and taskbar) and return
+/// `(fit_logical_w, fit_logical_h, physical_offset_x, physical_offset_y)`.
+pub fn fit_window_to_monitor(
+    desired_w: u32,
+    desired_h: u32,
+    mon_phys_w: u32,
+    mon_phys_h: u32,
+    scale_factor: f64,
+) -> (u32, u32, i32, i32) {
+    let sf = if scale_factor.is_finite() {
+        scale_factor.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
+    let mon_lw = (mon_phys_w as f64 / sf).floor() as u32;
+    let mon_lh = (mon_phys_h as f64 / sf).floor() as u32;
+    let avail_w = mon_lw.saturating_sub(40).max(640);
+    let avail_h = mon_lh.saturating_sub(92).max(460);
+    let (cw, ch) = clamp_window_size(desired_w, desired_h);
+    let fit_w = cw.min(avail_w);
+    let fit_h = ch.min(avail_h);
+    let usable_ph = mon_phys_h.saturating_sub((48.0 * sf).round() as u32);
+    let win_pw = (fit_w as f64 * sf).round() as u32;
+    let win_ph = ((fit_h as f64 + 32.0) * sf).round() as u32;
+    let off_x = ((mon_phys_w.saturating_sub(win_pw)) / 2) as i32;
+    let off_y = ((usable_ph.saturating_sub(win_ph)) / 2) as i32;
+    (fit_w, fit_h, off_x, off_y)
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Persistent UI preferences stored atomically in `app_data_dir()/preferences.json`.
@@ -122,12 +156,18 @@ pub struct AppPreferences {
     pub auto_privacy_blur: bool,
     pub reduced_motion: bool,
     pub ambient_enabled: bool,
+    /// `0 = Aurora`, `1 = Mesh Glow`, `2 = Dot Matrix`, `3 = Horizon`, `4 = Prisma`.
+    pub ambient_style: i32,
+    #[serde(default = "default_true")]
+    pub show_splash_screen: bool,
     pub kasi_visible: bool,
     pub low_ram_mode: bool,
     pub last_group_id: String,
     pub sidebar_collapsed: bool,
     pub window_width: u32,
     pub window_height: u32,
+    #[serde(default)]
+    pub window_maximized: bool,
 }
 
 impl Default for AppPreferences {
@@ -141,12 +181,15 @@ impl Default for AppPreferences {
             auto_privacy_blur: false,
             reduced_motion: false,
             ambient_enabled: true,
+            ambient_style: 0,
+            show_splash_screen: true,
             kasi_visible: true,
             low_ram_mode: false,
             last_group_id: String::new(),
             sidebar_collapsed: false,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
+            window_maximized: false,
         }
     }
 }
@@ -155,6 +198,7 @@ impl AppPreferences {
     pub fn sanitized(mut self) -> Self {
         self.palette_index = self.palette_index.clamp(0, 3);
         self.theme_mode = self.theme_mode.clamp(0, 2);
+        self.ambient_style = self.ambient_style.clamp(0, 4);
         let (w, h) = clamp_window_size(self.window_width, self.window_height);
         self.window_width = w;
         self.window_height = h;
@@ -580,39 +624,51 @@ pub fn send_os_notification(title: &str, body: &str) {
     }
 }
 
-/// Generate a crisp 32x32 cobalt Finkas shield RGBA icon for the desktop system tray.
+/// Decode the official embedded Finkas app icon as a crisp 32x32 RGBA tray icon,
+/// falling back to the procedural cobalt monogram if decoding ever fails.
 #[cfg(not(target_os = "android"))]
 pub fn build_tray_icon_rgba() -> (Vec<u8>, u32, u32) {
     let size = 32u32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let idx = ((y * size + x) * 4) as usize;
-            let dx = (x as f32 - 15.5).abs();
-            let dy = (y as f32 - 15.5).abs();
-            // Rounded square badge
-            let inside_badge = dx <= 13.5 && dy <= 13.5 && !(dx > 9.5 && dy > 9.5 && (dx - 9.5).hypot(dy - 9.5) > 4.0);
-            if inside_badge {
-                // Stylised geometric "F" monogram in white on Cobalt #0047E0
-                let is_f = (x >= 10 && x <= 14 && y >= 7 && y <= 24)
-                    || (x >= 10 && x <= 22 && y >= 7 && y <= 11)
-                    || (x >= 10 && x <= 19 && y >= 14 && y <= 17);
-                if is_f {
-                    rgba[idx] = 248;
-                    rgba[idx + 1] = 250;
-                    rgba[idx + 2] = 254;
-                    rgba[idx + 3] = 255;
-                } else {
-                    let shade = (y as f32 / 31.0 * 18.0) as u8;
-                    rgba[idx] = 0;
-                    rgba[idx + 1] = 71u8.saturating_sub(shade / 2);
-                    rgba[idx + 2] = 224u8.saturating_sub(shade);
-                    rgba[idx + 3] = 255;
+    let decoded = image::load_from_memory_with_format(
+        include_bytes!("../assets/finkas-icon.png"),
+        image::ImageFormat::Png,
+    )
+    .ok()
+    .map(|img| {
+        let resized = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
+        (resized.to_rgba8().into_raw(), size, size)
+    });
+    decoded.unwrap_or_else(|| {
+        let mut rgba = vec![0u8; (size * size * 4) as usize];
+        for y in 0..size {
+            for x in 0..size {
+                let idx = ((y * size + x) * 4) as usize;
+                let dx = (x as f32 - 15.5).abs();
+                let dy = (y as f32 - 15.5).abs();
+                let inside_badge = dx <= 13.5
+                    && dy <= 13.5
+                    && !(dx > 9.5 && dy > 9.5 && (dx - 9.5).hypot(dy - 9.5) > 4.0);
+                if inside_badge {
+                    let is_f = (x >= 10 && x <= 14 && y >= 7 && y <= 24)
+                        || (x >= 10 && x <= 22 && y >= 7 && y <= 11)
+                        || (x >= 10 && x <= 19 && y >= 14 && y <= 17);
+                    if is_f {
+                        rgba[idx] = 248;
+                        rgba[idx + 1] = 250;
+                        rgba[idx + 2] = 254;
+                        rgba[idx + 3] = 255;
+                    } else {
+                        let shade = (y as f32 / 31.0 * 18.0) as u8;
+                        rgba[idx] = 0;
+                        rgba[idx + 1] = 71u8.saturating_sub(shade / 2);
+                        rgba[idx + 2] = 224u8.saturating_sub(shade);
+                        rgba[idx + 3] = 255;
+                    }
                 }
             }
         }
-    }
-    (rgba, size, size)
+        (rgba, size, size)
+    })
 }
 
 pub fn pick_attachment_file() -> Result<Option<(String, String, Vec<u8>)>, String> {
@@ -716,12 +772,15 @@ mod tests {
             auto_privacy_blur: true,
             reduced_motion: false,
             ambient_enabled: false,
+            ambient_style: 99,
+            show_splash_screen: false,
             kasi_visible: false,
             low_ram_mode: true,
             last_group_id: "rt_04".to_owned(),
             sidebar_collapsed: true,
             window_width: 200,
             window_height: 9000,
+            window_maximized: true,
         };
         prefs.save_to(&path).unwrap();
         let loaded = AppPreferences::load_from(&path);
@@ -732,17 +791,20 @@ mod tests {
         assert!(loaded.privacy_mode);
         assert!(loaded.auto_privacy_blur);
         assert!(!loaded.ambient_enabled);
+        assert_eq!(loaded.ambient_style, 4);
+        assert!(!loaded.show_splash_screen);
         assert!(!loaded.kasi_visible);
         assert!(loaded.low_ram_mode);
         assert_eq!(loaded.last_group_id, "rt_04");
         assert!(loaded.sidebar_collapsed);
         assert_eq!(loaded.window_width, WINDOW_MIN_WIDTH);
         assert_eq!(loaded.window_height, WINDOW_MAX_HEIGHT);
+        assert!(loaded.window_maximized);
     }
 
     #[test]
     fn preferences_window_clamping_and_legacy_dark_mode_migration() {
-        assert_eq!(clamp_window_size(100, 100), (960, 640));
+        assert_eq!(clamp_window_size(100, 100), (860, 520));
         assert_eq!(clamp_window_size(1440, 900), (1440, 900));
         assert_eq!(clamp_window_size(9999, 9999), (3840, 2160));
 
@@ -753,9 +815,52 @@ mod tests {
         assert_eq!(loaded.palette_index, 1);
         assert!(loaded.dark_mode);
         assert_eq!(loaded.theme_mode, 1);
+        assert_eq!(loaded.ambient_style, 0);
+        assert!(loaded.show_splash_screen);
         assert_eq!(loaded.window_width, DEFAULT_WINDOW_WIDTH);
         assert_eq!(loaded.window_height, DEFAULT_WINDOW_HEIGHT);
+        assert!(!loaded.window_maximized);
         assert!(!loaded.auto_privacy_blur);
+    }
+
+    #[test]
+    fn fit_window_to_monitor_handles_dpi_scales_and_centers_above_taskbar() {
+        // 1080p @ 150% -> logical 1280x720, usable 1240x628
+        let (w150, h150, x150, y150) = fit_window_to_monitor(1280, 983, 1920, 1080, 1.5);
+        assert_eq!((w150, h150), (1240, 628));
+        assert_eq!(x150, 30);
+        assert_eq!(y150, 9);
+
+        // 1080p @ 125% -> logical 1536x864, usable 1496x772
+        let (w125, h125, x125, y125) = fit_window_to_monitor(1200, 720, 1920, 1080, 1.25);
+        assert_eq!((w125, h125), (1200, 720));
+        assert!(x125 > 0 && y125 > 0);
+        assert!((y125 as u32) + ((720.0 + 32.0) * 1.25_f64).round() as u32 <= 1080 - 60);
+
+        // 1080p @ 100% -> logical 1920x1080, usable 1880x988
+        let (w100, h100, x100, y100) = fit_window_to_monitor(1200, 720, 1920, 1080, 1.0);
+        assert_eq!((w100, h100), (1200, 720));
+        assert_eq!(x100, 360);
+        assert_eq!(y100, 140);
+
+        // 4K @ 200% -> logical 1920x1080, usable 1880x988
+        let (w4k, h4k, x4k, y4k) = fit_window_to_monitor(1440, 900, 3840, 2160, 2.0);
+        assert_eq!((w4k, h4k), (1440, 900));
+        assert_eq!(x4k, 480);
+        assert_eq!(y4k, 100);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn tray_icon_decodes_official_png_32x32_non_uniform() {
+        let (rgba, w, h) = build_tray_icon_rgba();
+        assert_eq!((w, h), (32, 32));
+        assert_eq!(rgba.len(), (32 * 32 * 4) as usize);
+        let first = &rgba[0..4];
+        let has_variation = rgba.chunks_exact(4).any(|px| px != first);
+        assert!(has_variation, "tray icon pixels should not be uniform");
+        let has_opaque = rgba.chunks_exact(4).any(|px| px[3] > 200);
+        assert!(has_opaque, "tray icon should contain opaque pixels");
     }
 
     #[test]

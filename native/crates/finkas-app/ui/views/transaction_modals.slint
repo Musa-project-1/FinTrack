@@ -138,11 +138,11 @@ component FlowChoiceCard inherits Rectangle {
     height: 66px;
     border-radius: 13px;
     background: root.selected
-        ? (root.is-income ? Theme.income-bg : Theme.surface)
+        ? (root.is-income ? Theme.income-bg : Theme.outflow-bg)
         : (fc-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : Theme.surface-2);
     border-width: root.selected ? 1.5px : 1px;
     border-color: root.selected
-        ? (root.is-income ? Theme.income : Theme.border-strong)
+        ? (root.is-income ? Theme.income : Theme.outflow)
         : Theme.border.with-alpha(0.45);
     animate background, border-color { duration: Theme.t-fast; }
 
@@ -158,18 +158,18 @@ component FlowChoiceCard inherits Rectangle {
             border-radius: 10px;
             background: root.is-income
                 ? Theme.income-bg
-                : Theme.surface-2;
+                : Theme.outflow-bg;
             border-width: 1px;
             border-color: root.is-income
                 ? Theme.income-border.with-alpha(0.8)
-                : Theme.border.with-alpha(0.6);
+                : Theme.outflow-border.with-alpha(0.8);
 
             Icon {
                 x: 9px;
                 y: 9px;
                 name: root.is-income ? "arrow-down-left" : "arrow-up-right";
                 size: 16px;
-                tint: root.is-income ? Theme.income-strong : Theme.text-main;
+                tint: root.is-income ? Theme.income-strong : Theme.outflow-strong;
             }
         }
 
@@ -182,7 +182,9 @@ component FlowChoiceCard inherits Rectangle {
                 text: root.title;
                 font-size: 13px;
                 font-weight: 700;
-                color: root.selected && root.is-income ? Theme.income-strong : Theme.text-main;
+                color: root.selected
+                    ? (root.is-income ? Theme.income-strong : Theme.outflow-strong)
+                    : Theme.text-main;
                 overflow: elide;
             }
 
@@ -204,7 +206,7 @@ component FlowChoiceCard inherits Rectangle {
             background: transparent;
             border-width: root.selected ? 5px : 1.5px;
             border-color: root.selected
-                ? (root.is-income ? Theme.income : Theme.accent)
+                ? (root.is-income ? Theme.income : Theme.outflow)
                 : Theme.border-strong.with-alpha(0.6);
             animate border-color { duration: Theme.t-fast; }
         }
@@ -237,6 +239,7 @@ export component TransactionComposerModal inherits Rectangle {
     in property <[SimpleOption]> member-options: [];
     in property <[ComposerMemberItem]> composer-members: [];
     in-out property <string> member-search: "";
+    in property <int> eligible-count: 0;
     in property <int> selected-count: 0;
     in property <string> total-preview-text: "Rp 0";
     in property <string> selected-cat-name: "-";
@@ -244,12 +247,16 @@ export component TransactionComposerModal inherits Rectangle {
     in property <string> selected-names-summary: "-";
     in property <string> nominal-formatted: "Rp 0";
     in property <string> edit-origin-id: "";
+    in property <string> edit-orig-nominal-text: "Rp 0";
+    in property <string> edit-delta-text: "Rp 0";
+    in property <int> edit-delta-sign: 0;
 
     callback dismissed();
     callback tab-changed(int);
     callback step-next();
     callback step-changed(int);
     callback nominal-changed(string);
+    callback period-changed();
     callback category-selected(string);
     callback member-option-selected(string);
     callback toggle-member(string);
@@ -369,7 +376,7 @@ export component TransactionComposerModal inherits Rectangle {
                         ? min(530px, parent.height - 32px)
                         : (root.is-edit && root.current-step == 1
                             ? min(510px, parent.height - 32px)
-                            : min(585px, parent.height - 32px)))));
+                            : min(648px, parent.height - 32px)))));
         x: (parent.width - self.width) / 2 + root.shake-x;
         y: max(16px, (parent.height - self.height) / 2) + ((root.open && root.entered) ? 0px : 16px);
         border-radius: 20px;
@@ -633,6 +640,7 @@ export component TransactionComposerModal inherits Rectangle {
                             horizontal-stretch: 0;
                             height: 32px;
                             border-radius: 9px;
+                            opacity: root.eligible-count == 0 ? 0.45 : 1.0;
                             background: ov-ta.has-hover ? Theme.warning-bg.darker(0.05) : Theme.warning-bg;
                             border-width: 1px;
                             border-color: Theme.warning-border;
@@ -657,6 +665,7 @@ export component TransactionComposerModal inherits Rectangle {
                             horizontal-stretch: 0;
                             height: 32px;
                             border-radius: 9px;
+                            opacity: root.eligible-count == 0 ? 0.45 : 1.0;
                             background: al-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
                             border-width: 1px;
                             border-color: Theme.border.with-alpha(0.45);
@@ -701,6 +710,38 @@ export component TransactionComposerModal inherits Rectangle {
                     }
                 }
 
+                if root.eligible-count == 0 && root.composer-members.length > 0 : Rectangle {
+                    vertical-stretch: 0;
+                    border-radius: 10px;
+                    background: Theme.warning-bg;
+                    border-width: 1px;
+                    border-color: Theme.warning-border;
+
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 8px;
+
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            name: "warning";
+                            size: 14px;
+                            tint: Theme.warning;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Semua anggota pada periode ini sudah lunas atau belum wajib bayar. Kembali ke Detail untuk memilih bulan lain.";
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: Theme.warning;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
                 // ONE spacious ScrollView — zero nested scrollbars!
                 Rectangle {
                     vertical-stretch: 1;
@@ -734,13 +775,18 @@ export component TransactionComposerModal inherits Rectangle {
                             for cm in root.composer-members : Rectangle {
                                 height: 42px;
                                 border-radius: 10px;
-                                background: cm.selected
-                                    ? Theme.income-bg
-                                    : (cm-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : Theme.surface);
+                                opacity: cm.disabled ? 0.72 : 1.0;
+                                background: cm.disabled
+                                    ? Theme.surface.with-alpha(0.55)
+                                    : (cm.selected
+                                        ? Theme.income-bg
+                                        : (cm-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : Theme.surface));
                                 border-width: 1px;
-                                border-color: cm.selected
-                                    ? Theme.income-border
-                                    : Theme.border.with-alpha(0.35);
+                                border-color: cm.disabled
+                                    ? Theme.border.with-alpha(0.28)
+                                    : (cm.selected
+                                        ? Theme.income-border
+                                        : Theme.border.with-alpha(0.35));
                                 animate background, border-color { duration: Theme.t-fast; }
 
                                 HorizontalLayout {
@@ -753,15 +799,19 @@ export component TransactionComposerModal inherits Rectangle {
                                         width: 18px;
                                         height: 18px;
                                         border-radius: 5px;
-                                        background: cm.selected ? Theme.income : transparent;
-                                        border-width: cm.selected ? 0px : 1.5px;
-                                        border-color: Theme.border-strong;
-                                        if cm.selected : Icon {
+                                        background: cm.status-kind == 2
+                                            ? Theme.income-bg
+                                            : (cm.status-kind == 3
+                                                ? Theme.surface-3
+                                                : (cm.selected ? Theme.income : transparent));
+                                        border-width: (cm.selected || cm.status-kind == 2) ? 0px : 1.5px;
+                                        border-color: cm.status-kind == 3 ? Theme.border : Theme.border-strong;
+                                        if cm.selected || cm.status-kind == 2 : Icon {
                                             x: 3px;
                                             y: 3px;
                                             name: "check";
                                             size: 12px;
-                                            tint: #FFFFFF;
+                                            tint: cm.status-kind == 2 ? Theme.income-strong : #FFFFFF;
                                         }
                                     }
 
@@ -769,8 +819,8 @@ export component TransactionComposerModal inherits Rectangle {
                                         horizontal-stretch: 1;
                                         text: cm.nama;
                                         font-size: 13px;
-                                        font-weight: cm.selected ? 700 : 500;
-                                        color: Theme.text-main;
+                                        font-weight: (!cm.disabled && cm.selected) ? 700 : 500;
+                                        color: cm.disabled ? Theme.text-muted : Theme.text-main;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
@@ -780,16 +830,28 @@ export component TransactionComposerModal inherits Rectangle {
                                         y: (parent.height - self.height) / 2;
                                         height: 22px;
                                         border-radius: Theme.r-pill;
-                                        background: cm.arrears-raw > 0 ? Theme.warning-bg : Theme.income-bg;
+                                        background: cm.status-kind == 2
+                                            ? Theme.income-bg
+                                            : (cm.status-kind == 3
+                                                ? Theme.surface-3
+                                                : (cm.status-kind == 1
+                                                    ? Theme.warning-bg
+                                                    : (cm.arrears-raw > 0 ? Theme.warning-bg : Theme.surface-3)));
                                         HorizontalLayout {
                                             padding-left: 8px;
                                             padding-right: 8px;
                                             Text {
-                                                text: cm.arrears-raw > 0 ? cm.arrears-text : "Lunas";
+                                                text: cm.status-label;
                                                 font-family: Theme.font-mono;
                                                 font-size: 10.5px;
                                                 font-weight: 600;
-                                                color: cm.arrears-raw > 0 ? Theme.warning : Theme.income-strong;
+                                                color: cm.status-kind == 2
+                                                    ? Theme.income-strong
+                                                    : (cm.status-kind == 3
+                                                        ? Theme.text-faint
+                                                        : (cm.status-kind == 1
+                                                            ? Theme.warning
+                                                            : (cm.arrears-raw > 0 ? Theme.warning : Theme.text-muted)));
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -797,8 +859,13 @@ export component TransactionComposerModal inherits Rectangle {
                                 }
 
                                 cm-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.toggle-member(cm.id); }
+                                    enabled: !cm.disabled;
+                                    mouse-cursor: cm.disabled ? default : pointer;
+                                    clicked => {
+                                        if (!cm.disabled) {
+                                            root.toggle-member(cm.id);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -824,7 +891,7 @@ export component TransactionComposerModal inherits Rectangle {
                 tc-body := VerticalLayout {
                     x: root.step-offset-x;
                     spacing: 14px;
-                    padding-right: 14px;
+                    padding-right: (root.is-iuran && root.current-step == 3) ? 2px : 14px;
                     padding-bottom: 6px;
                     alignment: start;
                     animate x {
@@ -1036,7 +1103,10 @@ export component TransactionComposerModal inherits Rectangle {
 
                                     m1-ta := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.form-bulan-index = mi; }
+                                        clicked => {
+                                            root.form-bulan-index = mi;
+                                            root.period-changed();
+                                        }
                                     }
                                 }
                             }
@@ -1068,7 +1138,10 @@ export component TransactionComposerModal inherits Rectangle {
 
                                     m2-ta := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.form-bulan-index = mi; }
+                                        clicked => {
+                                            root.form-bulan-index = mi;
+                                            root.period-changed();
+                                        }
                                     }
                                 }
                             }
@@ -1100,7 +1173,8 @@ export component TransactionComposerModal inherits Rectangle {
                                         yr-m-ta := TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => {
-                                                root.form-tahun = Math.round(max(2020.0, root.form-tahun.to-float() - 1.0)) + "";
+                                                root.form-tahun = Math.round(root.form-tahun.to-float() < 2000.0 ? 2026.0 : max(2000.0, root.form-tahun.to-float() - 1.0)) + "";
+                                                root.period-changed();
                                             }
                                         }
                                     }
@@ -1112,6 +1186,7 @@ export component TransactionComposerModal inherits Rectangle {
                                         horizontal-alignment: center;
                                         text <=> root.form-tahun;
                                         placeholder-text: "2026";
+                                        edited => { root.period-changed(); }
                                     }
                                     Rectangle {
                                         width: 28px;
@@ -1124,7 +1199,8 @@ export component TransactionComposerModal inherits Rectangle {
                                         yr-p-ta := TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => {
-                                                root.form-tahun = Math.round(min(2100.0, root.form-tahun.to-float() + 1.0)) + "";
+                                                root.form-tahun = Math.round(root.form-tahun.to-float() < 2000.0 ? 2026.0 : min(2100.0, root.form-tahun.to-float() + 1.0)) + "";
+                                                root.period-changed();
                                             }
                                         }
                                     }
@@ -1330,17 +1406,32 @@ export component TransactionComposerModal inherits Rectangle {
                             }
 
                             if root.category-options.length == 0 : Rectangle {
-                                height: 48px;
+                                min-height: 52px;
                                 border-radius: 11px;
-                                background: Theme.surface-2;
+                                background: Theme.warning-bg;
                                 border-width: 1px;
-                                border-color: Theme.border.with-alpha(0.45);
-                                Text {
-                                    text: "Belum ada kategori untuk arus ini.";
-                                    font-size: 12px;
-                                    color: Theme.text-faint;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                border-color: Theme.warning-border;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 10px;
+                                    padding-bottom: 10px;
+                                    spacing: 8px;
+                                    Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        name: "warning";
+                                        size: 15px;
+                                        tint: Theme.warning;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: "Belum ada kategori untuk arus ini. Tambahkan di Master Data → Kategori.";
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        color: Theme.warning;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
 
@@ -1652,7 +1743,7 @@ export component TransactionComposerModal inherits Rectangle {
                                 ReviewRow {
                                     label: "Arus transaksi";
                                     value: root.form-is-income ? "Pemasukan (+)" : "Pengeluaran (−)";
-                                    value-color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                    value-color: root.form-is-income ? Theme.income-strong : Theme.outflow-strong;
                                 }
                                 ReviewRow {
                                     label: "Kategori";
@@ -1675,12 +1766,12 @@ export component TransactionComposerModal inherits Rectangle {
                             }
                         }
 
-                        // Impact callout (emerald inflow, neutral outflow — NEVER red!)
+                        // Impact callout (emerald inflow, rose-red outflow — distinct from vermilion danger)
                         Rectangle {
                             border-radius: 14px;
-                            background: root.form-is-income ? Theme.income-bg : Theme.surface-2;
+                            background: root.form-is-income ? Theme.income-bg : Theme.outflow-bg;
                             border-width: 1px;
-                            border-color: root.form-is-income ? Theme.income-border : Theme.border;
+                            border-color: root.form-is-income ? Theme.income-border : Theme.outflow-border;
 
                             HorizontalLayout {
                                 padding: 14px;
@@ -1695,13 +1786,13 @@ export component TransactionComposerModal inherits Rectangle {
                                         font-family: Theme.font-mono;
                                         font-size: 12.5px;
                                         font-weight: 700;
-                                        color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                        color: root.form-is-income ? Theme.income-strong : Theme.outflow-strong;
                                     }
                                     Text {
                                         text: root.form-is-income ? "Menambah saldo kas" : "Mengurangi saldo kas";
                                         font-size: 11.5px;
                                         font-weight: 500;
-                                        color: root.form-is-income ? Theme.income-strong.with-alpha(0.82) : Theme.text-muted;
+                                        color: root.form-is-income ? Theme.income-strong : Theme.outflow-strong;
                                     }
                                 }
 
@@ -1713,7 +1804,7 @@ export component TransactionComposerModal inherits Rectangle {
                                         text: "Dampak saldo";
                                         font-size: 10.5px;
                                         font-weight: 600;
-                                        color: root.form-is-income ? Theme.income-strong.with-alpha(0.8) : Theme.text-muted;
+                                        color: root.form-is-income ? Theme.income-strong : Theme.outflow-strong;
                                         horizontal-alignment: right;
                                     }
                                     Text {
@@ -1721,7 +1812,7 @@ export component TransactionComposerModal inherits Rectangle {
                                         font-family: Theme.font-mono;
                                         font-size: 16px;
                                         font-weight: 700;
-                                        color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                        color: root.form-is-income ? Theme.income-strong : Theme.outflow-strong;
                                         horizontal-alignment: right;
                                     }
                                 }
@@ -2176,6 +2267,61 @@ export component TransactionComposerModal inherits Rectangle {
                                     }
                                 }
                             }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Tahun Iuran";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    horizontal-stretch: 0;
+                                    width: 126px;
+                                    spacing: 4px;
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 34px;
+                                        border-radius: 9px;
+                                        background: eyr-m-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                        border-width: 1px;
+                                        border-color: Theme.border.with-alpha(0.45);
+                                        Icon { x: 7px; y: 10px; name: "chevron-left"; size: 14px; tint: Theme.text-muted; }
+                                        eyr-m-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-tahun = Math.round(root.form-tahun.to-float() < 2000.0 ? 2026.0 : max(2000.0, root.form-tahun.to-float() - 1.0)) + "";
+                                            }
+                                        }
+                                    }
+                                    FinkasInput {
+                                        horizontal-stretch: 1;
+                                        min-width: 60px;
+                                        input-height: 34px;
+                                        font-family: Theme.font-mono;
+                                        horizontal-alignment: center;
+                                        text <=> root.form-tahun;
+                                        placeholder-text: "2026";
+                                    }
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 34px;
+                                        border-radius: 9px;
+                                        background: eyr-p-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                        border-width: 1px;
+                                        border-color: Theme.border.with-alpha(0.45);
+                                        Icon { x: 7px; y: 10px; name: "chevron-right"; size: 14px; tint: Theme.text-muted; }
+                                        eyr-p-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-tahun = Math.round(root.form-tahun.to-float() < 2000.0 ? 2026.0 : min(2100.0, root.form-tahun.to-float() + 1.0)) + "";
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -2205,7 +2351,7 @@ export component TransactionComposerModal inherits Rectangle {
                                 ReviewRow {
                                     label: "Arus transaksi";
                                     value: root.form-is-income ? "Pemasukan (+)" : "Pengeluaran (−)";
-                                    value-color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                    value-color: root.form-is-income ? Theme.income-strong : Theme.outflow-strong;
                                 }
                                 ReviewRow {
                                     label: "Kategori";
@@ -2223,6 +2369,25 @@ export component TransactionComposerModal inherits Rectangle {
                                 ReviewRow {
                                     label: "Keterangan";
                                     value: root.form-keterangan != "" ? root.form-keterangan : "—";
+                                }
+                                ReviewRow {
+                                    label: "Nominal sebelumnya";
+                                    value: root.edit-orig-nominal-text;
+                                    mono: true;
+                                }
+                                ReviewRow {
+                                    label: "Nominal baru";
+                                    value: (root.form-is-income ? "+ " : "− ") + root.nominal-formatted;
+                                    mono: true;
+                                    value-color: root.form-is-income ? Theme.income-strong : Theme.outflow-strong;
+                                }
+                                ReviewRow {
+                                    label: "Selisih saldo";
+                                    value: root.edit-delta-text;
+                                    mono: true;
+                                    value-color: root.edit-delta-sign > 0
+                                        ? Theme.income-strong
+                                        : (root.edit-delta-sign < 0 ? Theme.outflow-strong : Theme.text-muted);
                                     show-divider: false;
                                 }
                             }
@@ -2230,9 +2395,13 @@ export component TransactionComposerModal inherits Rectangle {
 
                         Rectangle {
                             border-radius: 14px;
-                            background: root.form-is-income ? Theme.income-bg : Theme.surface-2;
+                            background: root.edit-delta-sign > 0
+                                ? Theme.income-bg
+                                : (root.edit-delta-sign < 0 ? Theme.outflow-bg : Theme.surface-2);
                             border-width: 1px;
-                            border-color: root.form-is-income ? Theme.income-border : Theme.border;
+                            border-color: root.edit-delta-sign > 0
+                                ? Theme.income-border
+                                : (root.edit-delta-sign < 0 ? Theme.outflow-border : Theme.border);
 
                             HorizontalLayout {
                                 padding: 14px;
@@ -2243,17 +2412,18 @@ export component TransactionComposerModal inherits Rectangle {
                                     alignment: center;
                                     spacing: 2px;
                                     Text {
-                                        text: "Nominal baru: " + root.nominal-formatted;
+                                        text: root.edit-orig-nominal-text + "  →  " + (root.form-is-income ? "+ " : "− ") + root.nominal-formatted;
                                         font-family: Theme.font-mono;
-                                        font-size: 12.5px;
+                                        font-size: 12px;
                                         font-weight: 700;
-                                        color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                        color: root.edit-delta-sign > 0 ? Theme.income-strong : Theme.text-main;
+                                        wrap: word-wrap;
                                     }
                                     Text {
                                         text: "Buku kas & ringkasan akan otomatis diperbarui";
                                         font-size: 11.5px;
                                         font-weight: 500;
-                                        color: root.form-is-income ? Theme.income-strong.with-alpha(0.82) : Theme.text-muted;
+                                        color: root.edit-delta-sign > 0 ? Theme.income-strong.with-alpha(0.82) : Theme.text-muted;
                                     }
                                 }
 
@@ -2262,18 +2432,18 @@ export component TransactionComposerModal inherits Rectangle {
                                     alignment: center;
                                     spacing: 2px;
                                     Text {
-                                        text: "Nilai tercatat";
+                                        text: "Selisih saldo";
                                         font-size: 10.5px;
                                         font-weight: 600;
-                                        color: root.form-is-income ? Theme.income-strong.with-alpha(0.8) : Theme.text-muted;
+                                        color: root.edit-delta-sign > 0 ? Theme.income-strong.with-alpha(0.8) : Theme.text-muted;
                                         horizontal-alignment: right;
                                     }
                                     Text {
-                                        text: (root.form-is-income ? "+ " : "− ") + root.nominal-formatted;
+                                        text: root.edit-delta-text;
                                         font-family: Theme.font-mono;
-                                        font-size: 16px;
+                                        font-size: 15px;
                                         font-weight: 700;
-                                        color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                        color: root.edit-delta-sign > 0 ? Theme.income-strong : (root.edit-delta-sign < 0 ? Theme.text-main : Theme.text-muted);
                                         horizontal-alignment: right;
                                     }
                                 }
@@ -2347,7 +2517,7 @@ export component TransactionComposerModal inherits Rectangle {
                     font-family: Theme.font-mono;
                     font-size: 12px;
                     font-weight: 700;
-                    color: (root.is-iuran || root.form-is-income) ? Theme.income-strong : Theme.text-main;
+                    color: (root.is-iuran || root.form-is-income) ? Theme.income-strong : Theme.outflow-strong;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -2361,10 +2531,11 @@ export component TransactionComposerModal inherits Rectangle {
                     horizontal-stretch: 0;
                     height: 40px;
                     y: next-ta.pressed ? 1px : 0px;
+                    opacity: (root.is-iuran-step2 && root.selected-count == 0) ? 0.45 : 1.0;
                     border-radius: 11px;
                     background: root.shake-step > 0
                         ? Theme.danger
-                        : (next-ta.has-hover ? Theme.accent-strong : Theme.accent);
+                        : (next-ta.has-hover && !(root.is-iuran-step2 && root.selected-count == 0) ? Theme.accent-strong : Theme.accent);
                     animate background { duration: Theme.t-fast; }
 
                     HorizontalLayout {
@@ -2385,7 +2556,7 @@ export component TransactionComposerModal inherits Rectangle {
                             height: 15px;
                             y: (parent.height - self.height) / 2;
                             Icon {
-                                x: (next-ta.has-hover && !Theme.reduced-motion) ? 3px : 0px;
+                                x: (next-ta.has-hover && !(root.is-iuran-step2 && root.selected-count == 0) && !Theme.reduced-motion) ? 3px : 0px;
                                 y: 0px;
                                 name: "arrow-right";
                                 size: 15px;
@@ -2444,6 +2615,10 @@ export component QuickPayRapelModal inherits Rectangle {
     in-out property <string> note: "";
     in property <string> error-text: "";
     in property <int> liquid-save-state: 0;
+    in property <int> single-status: 0; // 0 = full/lunas, 1 = partial, 2 = overpayment/invalid
+    in property <string> single-hint: "";
+    in property <string> nominal-placeholder: "10000";
+    in property <[SimpleOption]> presets: [];
 
     callback dismissed();
     callback toggle-month(int);
@@ -2707,7 +2882,7 @@ export component QuickPayRapelModal inherits Rectangle {
                     // Rapel month picker wrap
                     Rectangle {
                         border-radius: 13px;
-                        background: root.is-rapel ? Theme.accent-tint.with-alpha(0.45) : Theme.surface-2;
+                        background: root.is-rapel ? (Theme.dark-mode ? Theme.accent-tint : Theme.accent-tint.with-alpha(0.55)) : Theme.surface-2;
                         border-width: 1px;
                         border-color: root.is-rapel ? Theme.accent-border.with-alpha(0.75) : Theme.border.with-alpha(0.5);
                         animate background, border-color { duration: Theme.t-fast; }
@@ -2966,20 +3141,16 @@ export component QuickPayRapelModal inherits Rectangle {
                                 vertical-alignment: center;
                             }
 
-                            if !root.is-rapel : HorizontalLayout {
+                            if !root.is-rapel && root.presets.length > 0 : HorizontalLayout {
                                 spacing: 5px;
-                                for qn in [
-                                    { label: "10rb", val: "10000" },
-                                    { label: "20rb", val: "20000" },
-                                    { label: "50rb", val: "50000" },
-                                ] : Rectangle {
+                                for qn in root.presets : Rectangle {
                                     height: 23px;
                                     border-radius: Theme.r-pill;
-                                    background: root.nominal == qn.val
+                                    background: root.nominal == qn.id
                                         ? Theme.accent-tint
                                         : (qp-pr-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
                                     border-width: 1px;
-                                    border-color: root.nominal == qn.val ? Theme.accent-border : Theme.border.with-alpha(0.4);
+                                    border-color: root.nominal == qn.id ? Theme.accent-border : Theme.border.with-alpha(0.4);
                                     HorizontalLayout {
                                         padding-left: 8px;
                                         padding-right: 8px;
@@ -2987,16 +3158,16 @@ export component QuickPayRapelModal inherits Rectangle {
                                             text: qn.label;
                                             font-family: Theme.font-mono;
                                             font-size: 10.5px;
-                                            font-weight: root.nominal == qn.val ? 700 : 500;
-                                            color: root.nominal == qn.val ? Theme.accent-strong : Theme.text-muted;
+                                            font-weight: root.nominal == qn.id ? 700 : 500;
+                                            color: root.nominal == qn.id ? Theme.accent-strong : Theme.text-muted;
                                             vertical-alignment: center;
                                         }
                                     }
                                     qp-pr-ta := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => {
-                                            root.nominal = qn.val;
-                                            root.nominal-changed(qn.val);
+                                            root.nominal = qn.id;
+                                            root.nominal-changed(qn.id);
                                         }
                                     }
                                 }
@@ -3018,7 +3189,7 @@ export component QuickPayRapelModal inherits Rectangle {
                             font-size: 14.5px;
                             enabled: !root.is-rapel;
                             text <=> root.nominal;
-                            placeholder-text: "10000";
+                            placeholder-text: root.nominal-placeholder != "" ? root.nominal-placeholder : "10000";
                             edited(v) => { root.nominal-changed(v); }
                         }
                     }
@@ -3060,12 +3231,21 @@ export component QuickPayRapelModal inherits Rectangle {
                         }
                     }
 
-                    // Emerald impact callout
-                    Rectangle {
+                    // Live impact callout (emerald = lunas, amber = partial, danger = overpayment)
+                    qp-callout := Rectangle {
+                        property <int> eff-status: (!root.is-rapel && root.selected-count == 1) ? root.single-status : 0;
+                        property <color> callout-fg: self.eff-status == 2
+                            ? Theme.danger-strong
+                            : (self.eff-status == 1 ? Theme.warning : Theme.income-strong);
                         border-radius: 13px;
-                        background: Theme.income-bg;
+                        background: self.eff-status == 2
+                            ? Theme.danger-bg
+                            : (self.eff-status == 1 ? Theme.warning-bg : Theme.income-bg);
                         border-width: 1px;
-                        border-color: Theme.income-border;
+                        border-color: self.eff-status == 2
+                            ? Theme.danger-border
+                            : (self.eff-status == 1 ? Theme.warning-border : Theme.income-border);
+                        animate background, border-color { duration: Theme.t-fast; }
 
                         HorizontalLayout {
                             padding: 13px;
@@ -3078,16 +3258,19 @@ export component QuickPayRapelModal inherits Rectangle {
                                 Text {
                                     text: root.selected-count == 0
                                         ? "Pilih minimal 1 bulan"
-                                        : (root.is-rapel ? "Akan Lunas (" + root.selected-count + " bulan)" : "Akan Lunas / Terbayar");
+                                        : (root.is-rapel
+                                            ? "Akan Lunas (" + root.selected-count + " bulan)"
+                                            : (root.single-hint != "" ? root.single-hint : "Akan Lunas / Terbayar"));
                                     font-size: 12.5px;
                                     font-weight: 700;
-                                    color: Theme.income-strong;
+                                    color: qp-callout.callout-fg;
+                                    wrap: word-wrap;
                                 }
                                 Text {
                                     text: root.period-summary != "" ? root.period-summary : "—";
                                     font-size: 11px;
                                     font-weight: 500;
-                                    color: Theme.income-strong.with-alpha(0.82);
+                                    color: qp-callout.callout-fg;
                                     wrap: word-wrap;
                                 }
                             }
@@ -3100,7 +3283,7 @@ export component QuickPayRapelModal inherits Rectangle {
                                     text: "Kas masuk";
                                     font-size: 10.5px;
                                     font-weight: 600;
-                                    color: Theme.income-strong.with-alpha(0.8);
+                                    color: qp-callout.callout-fg;
                                     horizontal-alignment: right;
                                 }
                                 Text {
@@ -3108,7 +3291,7 @@ export component QuickPayRapelModal inherits Rectangle {
                                     font-family: Theme.font-mono;
                                     font-size: 15.5px;
                                     font-weight: 700;
-                                    color: Theme.income-strong;
+                                    color: qp-callout.callout-fg;
                                     horizontal-alignment: right;
                                 }
                             }

@@ -14,7 +14,8 @@ use crate::controller::{
     dispatch_ui_event, handle_begin_edit, handle_cancel_google_login,
     handle_composer_clear_members,
     handle_composer_flow_changed, handle_composer_member_search_changed,
-    handle_composer_nominal_changed, handle_composer_option_changed, handle_composer_select_all,
+    handle_composer_nominal_changed, handle_composer_option_changed, handle_composer_period_changed,
+    handle_composer_select_all,
     handle_composer_select_overdue, handle_composer_step_changed, handle_composer_step_next,
     handle_composer_tab_changed, handle_composer_toggle_member, handle_confirm_accepted,
     handle_copy_member_wa, handle_copy_receipt, handle_copy_self_pay, handle_copy_wa_reminder,
@@ -32,7 +33,7 @@ use crate::controller::{
     handle_quickpay_select_all_overdue, handle_quickpay_select_single_next,
     handle_quickpay_toggle_month, handle_request_admin_login, handle_request_delete, handle_request_delete_attachment, handle_request_google_login, handle_request_logout,
     handle_restore_snapshot, handle_reveal_toast_path, handle_run_backup_now,
-    handle_save_backup_config, handle_submit_composer, handle_submit_edit,
+    handle_save_backup_config, handle_submit_composer,
     open_composer_for_bulk, open_composer_modal_tab, open_quickpay_modal, request_switch_group,
     spawn_add_super_admin, spawn_boot, spawn_check_updates, spawn_download_attachment,
     spawn_export_snapshot, spawn_fetch_audit_log, spawn_fetch_group_admin_list,
@@ -44,7 +45,7 @@ use crate::controller::{
 };
 use crate::models_ui::{build_dues_view, filter_history, step_month_key};
 #[cfg(not(target_os = "android"))]
-use crate::platform::clamp_window_size;
+use crate::platform::{clamp_window_size, fit_window_to_monitor};
 
 #[cfg(not(target_os = "android"))]
 use crate::platform::build_tray_icon_rgba;
@@ -125,14 +126,67 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.set_kasi_particles(ModelRc::from(c.kasi_particles_model.clone()));
     }
 
-    // Restore clamped window geometry from persisted preferences (desktop only).
+    // Restore clamped window geometry from persisted preferences and fit to active monitor (desktop only).
     #[cfg(not(target_os = "android"))]
     {
-        let c = ctrl.borrow();
-        let (w, h) = clamp_window_size(c.prefs.window_width, c.prefs.window_height);
+        let (desired_w, desired_h, was_maximized) = {
+            let c = ctrl.borrow();
+            (
+                c.prefs.window_width,
+                c.prefs.window_height,
+                c.prefs.window_maximized,
+            )
+        };
+        // Set a conservative pre-run size so the window does not flash oversized on high-DPI displays
+        // before the event loop creates the real winit window handle.
+        let (clamped_w, clamped_h) = clamp_window_size(desired_w, desired_h);
+        let init_w = clamped_w.min(1200);
+        let init_h = clamped_h.min(680);
         ui.window()
-            .set_size(slint::LogicalSize::new(w as f32, h as f32));
-        ui.set_inspector_open(w >= 1340);
+            .set_size(slint::LogicalSize::new(init_w as f32, init_h as f32));
+        ui.set_inspector_open(false);
+
+        let ui_fit = ui.as_weak();
+        let ctrl_fit = ctrl.clone();
+        let _ = slint::spawn_local(async move {
+            let Some(ui) = ui_fit.upgrade() else {
+                return;
+            };
+            let Ok(win) = ui.window().winit_window().await else {
+                return;
+            };
+            {
+                let mut c = ctrl_fit.borrow_mut();
+                c.os_dark_mode = matches!(win.theme(), Some(winit::window::Theme::Dark));
+                if c.prefs.theme_mode == 2 {
+                    c.apply_theme_to_ui(&ui);
+                }
+            }
+            let mut fit_w = init_w;
+            if let Some(mon) = win.current_monitor().or_else(|| win.primary_monitor()) {
+                let mon_size = mon.size();
+                let mon_pos = mon.position();
+                let sf = mon.scale_factor();
+                let (fw, fh, off_x, off_y) = fit_window_to_monitor(
+                    desired_w,
+                    desired_h,
+                    mon_size.width,
+                    mon_size.height,
+                    sf,
+                );
+                fit_w = fw;
+                ui.window()
+                    .set_size(slint::LogicalSize::new(fit_w as f32, fh as f32));
+                win.set_outer_position(winit::dpi::PhysicalPosition::new(
+                    mon_pos.x + off_x,
+                    mon_pos.y + off_y,
+                ));
+            }
+            if was_maximized {
+                win.set_maximized(true);
+            }
+            ui.set_inspector_open(fit_w >= 1340 || was_maximized);
+        });
     }
 
     // Save clamped window geometry when closing (desktop only).
@@ -142,14 +196,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.window().on_close_requested(move || {
             if let Some(ui) = ui_w.upgrade() {
-                let sf = ui.window().scale_factor().max(0.5);
-                let phys = ui.window().size();
-                let lw = (phys.width as f32 / sf).round() as u32;
-                let lh = (phys.height as f32 / sf).round() as u32;
-                let (cw, ch) = clamp_window_size(lw, lh);
+                let is_maximized = ui
+                    .window()
+                    .with_winit_window(|w| w.is_maximized())
+                    .unwrap_or(false);
                 let mut c = ctrl.borrow_mut();
-                c.prefs.window_width = cw;
-                c.prefs.window_height = ch;
+                c.prefs.window_maximized = is_maximized;
+                if !is_maximized {
+                    let sf = ui.window().scale_factor().max(0.5);
+                    let phys = ui.window().size();
+                    let lw = (phys.width as f32 / sf).round() as u32;
+                    let lh = (phys.height as f32 / sf).round() as u32;
+                    let (cw, ch) = clamp_window_size(lw, lh);
+                    c.prefs.window_width = cw;
+                    c.prefs.window_height = ch;
+                }
                 c.save_prefs();
             }
             slint::CloseRequestResponse::HideWindow
@@ -191,13 +252,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
             }
             EventResult::Propagate
         });
-        // Seed initial OS dark theme state when available.
-        let _ = ui.window().with_winit_window(|win| {
-            if let Some(t) = win.theme() {
-                let mut c = ctrl.borrow_mut();
-                c.os_dark_mode = matches!(t, winit::window::Theme::Dark);
-            }
-        });
     }
 
     // Optional non-fatal desktop system tray icon.
@@ -231,6 +285,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
         c.sync_session_to_ui(&ui);
         c.sync_groups_to_ui(&ui);
         c.refresh_palette_ui(&ui);
+        ui.set_splash_version_text(format!("v{}", crate::controller::APP_VERSION).into());
+        ui.set_splash_status_text("Menyiapkan buku kas…".into());
+        ui.set_splash_exit_progress(0.0);
+        ui.set_splash_visible(c.splash_active);
         c.push_toast(
             &ui,
             0,
@@ -338,12 +396,29 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     ui.set_inspector_mode("priorities".into());
                     c.refresh_priority_members_ui(&ui);
                 } else if next != "admin" {
+                    c.editing_trx_id.clear();
+                    c.editing_orig_nominal = 0;
+                    c.editing_orig_is_income = true;
+                    c.history_bulk_selection.clear();
+                    c.composer_desired_members.clear();
+                    c.composer_selected_members.clear();
+                    c.composer_member_search.clear();
                     c.pending_delete_trx_id.clear();
                     c.pending_confirm = PendingConfirm::None;
                     c.pending_clear_bulk_on_save = false;
+                    c.reopen_modal_on_error = 0;
+                    ui.set_composer_member_search("".into());
                     ui.set_confirm_open(false);
                     ui.set_composer_modal_open(false);
                     ui.set_quickpay_open(false);
+                    if matches!(
+                        ui.get_inspector_mode().as_str(),
+                        "composer" | "edit-trx" | "priorities"
+                    ) {
+                        ui.set_inspector_mode("theme".into());
+                    }
+                    c.refresh_history_ui(&ui);
+                    c.refresh_composer_ui(&ui);
                 }
                 c.refresh_palette_ui(&ui);
             }
@@ -467,6 +542,65 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 ui.global::<Theme>()
                     .set_ambient_enabled(c.prefs.ambient_enabled);
             }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_select_ambient_style(move |idx| {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.prefs.ambient_style = idx.clamp(0, 4);
+                if !c.prefs.ambient_enabled {
+                    c.prefs.ambient_enabled = true;
+                }
+                c.save_prefs();
+                let theme = ui.global::<Theme>();
+                theme.set_ambient_enabled(c.prefs.ambient_enabled);
+                theme.set_ambient_style(c.prefs.ambient_style);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_toggle_show_splash_screen(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.prefs.show_splash_screen = !c.prefs.show_splash_screen;
+                c.save_prefs();
+                ui.set_show_splash_screen(c.prefs.show_splash_screen);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
+        ui.on_preview_splash_requested(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                {
+                    let mut c = ctrl.borrow_mut();
+                    c.splash_active = true;
+                    c.splash_data_ready = true;
+                    c.splash_elapsed_ms = 0.0;
+                    c.splash_exit_ms = 0.0;
+                    c.splash_skip_requested = false;
+                    c.splash_frames_seen = 0;
+                }
+                ui.set_splash_status_text("Pratinjau layar pembuka…".into());
+                ui.set_splash_exit_progress(0.0);
+                ui.set_splash_visible(true);
+                wake();
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let wake = wake_anim_timer.clone();
+        ui.on_splash_skip_requested(move || {
+            ctrl.borrow_mut().splash_skip_requested = true;
+            wake();
         });
     }
 
@@ -785,6 +919,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_master_tab_changed(move |idx| {
             if let Some(ui) = ui_w.upgrade() {
+                ui.set_master_editing_member_id("".into());
+                ui.set_master_selected_group_admin_id("".into());
+                ui.set_master_member_error("".into());
+                ui.set_master_member_edit_error("".into());
+                ui.set_master_cat_error("".into());
+                ui.set_master_rules_error("".into());
+                ui.set_master_group_error("".into());
+                ui.set_master_superadmin_error("".into());
                 let is_super = ctrl.borrow().client.is_super_admin();
                 if is_super && idx >= 3 {
                     spawn_fetch_group_admin_list(&ctrl);
@@ -817,8 +959,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
     {
         let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
         ui.on_master_toggle_member_status(move |id, st| {
-            handle_master_toggle_member_status(&ctrl, id.as_str(), st.as_str());
+            if let Some(ui) = ui_w.upgrade() {
+                handle_master_toggle_member_status(&ctrl, &ui, id.as_str(), st.as_str());
+            }
         });
     }
     {
@@ -1145,14 +1290,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_restart_app_requested(move || {
             if let Some(ui) = ui_w.upgrade() {
-                let sf = ui.window().scale_factor().max(0.5);
-                let phys = ui.window().size();
-                let lw = (phys.width as f32 / sf).round() as u32;
-                let lh = (phys.height as f32 / sf).round() as u32;
-                let (cw, ch) = clamp_window_size(lw, lh);
+                let is_maximized = ui
+                    .window()
+                    .with_winit_window(|w| w.is_maximized())
+                    .unwrap_or(false);
                 let mut c = ctrl.borrow_mut();
-                c.prefs.window_width = cw;
-                c.prefs.window_height = ch;
+                c.prefs.window_maximized = is_maximized;
+                if !is_maximized {
+                    let sf = ui.window().scale_factor().max(0.5);
+                    let phys = ui.window().size();
+                    let lw = (phys.width as f32 / sf).round() as u32;
+                    let lh = (phys.height as f32 / sf).round() as u32;
+                    let (cw, ch) = clamp_window_size(lw, lh);
+                    c.prefs.window_width = cw;
+                    c.prefs.window_height = ch;
+                }
                 c.save_prefs();
             }
             let spawned = std::env::current_exe().ok().and_then(|exe| {
@@ -1367,7 +1519,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_inspector_submit_edit(move || {
             if let Some(ui) = ui_w.upgrade() {
-                handle_submit_edit(&ctrl, &ui);
+                submit_edit_trx(&ctrl, &ui);
             }
         });
     }
@@ -1432,6 +1584,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.on_composer_nominal_changed(move |_v| {
             if let Some(ui) = ui_w.upgrade() {
                 handle_composer_nominal_changed(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_period_changed(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_period_changed(&ctrl, &ui);
             }
         });
     }
@@ -1685,9 +1846,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_escape_pressed(move || {
             if let Some(ui) = ui_w.upgrade() {
-                if ui.get_confirm_open() {
+                let splash_open = ctrl.borrow().splash_active;
+                if splash_open {
+                    ctrl.borrow_mut().splash_skip_requested = true;
+                    wake();
+                } else if ui.get_confirm_open() {
                     ui.set_confirm_open(false);
                     let mut c = ctrl.borrow_mut();
                     c.pending_delete_trx_id.clear();
@@ -1934,16 +2100,23 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         c.apply_privacy_to_ui(&ui);
                         c.refresh_palette_ui(&ui);
                     } else if ev.id == *quit_id {
-                        let sf = ui.window().scale_factor().max(0.5);
-                        let phys = ui.window().size();
-                        let (cw, ch) = clamp_window_size(
-                            (phys.width as f32 / sf).round() as u32,
-                            (phys.height as f32 / sf).round() as u32,
-                        );
+                        let is_maximized = ui
+                            .window()
+                            .with_winit_window(|w| w.is_maximized())
+                            .unwrap_or(false);
                         {
                             let mut c = ctrl.borrow_mut();
-                            c.prefs.window_width = cw;
-                            c.prefs.window_height = ch;
+                            c.prefs.window_maximized = is_maximized;
+                            if !is_maximized {
+                                let sf = ui.window().scale_factor().max(0.5);
+                                let phys = ui.window().size();
+                                let (cw, ch) = clamp_window_size(
+                                    (phys.width as f32 / sf).round() as u32,
+                                    (phys.height as f32 / sf).round() as u32,
+                                );
+                                c.prefs.window_width = cw;
+                                c.prefs.window_height = ch;
+                            }
                             c.save_prefs();
                         }
                         let _ = slint::quit_event_loop();
@@ -1964,12 +2137,51 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
             // Demand-driven Theme.anim-tick (zero idle full-window repaints)
             let needs_anim_tick = !reduced
-                && (c.medallion_stage == 1
+                && (c.splash_active
+                    || c.medallion_stage == 1
                     || is_loading
                     || c.save_btn.phase == motion_engine::LiquidSavePhase::Saving);
             if needs_anim_tick {
                 let elapsed_s = (now - c.start_instant).as_secs_f32();
                 ui.global::<Theme>().set_anim_tick(elapsed_s);
+            }
+
+            // Startup splash screen lifecycle
+            if c.splash_active {
+                const SPLASH_MIN_MS: f32 = 1450.0;
+                const SPLASH_MAX_MS: f32 = 3800.0;
+                const SPLASH_EXIT_MS: f32 = 340.0;
+                if c.splash_frames_seen < 2 {
+                    c.splash_frames_seen += 1;
+                } else {
+                    c.splash_elapsed_ms += wall_dt_ms;
+                }
+                if c.splash_data_ready
+                    && c.splash_exit_ms <= 0.0
+                    && ui.get_splash_status_text().as_str() != "Pratinjau layar pembuka…"
+                {
+                    ui.set_splash_status_text("Siap digunakan".into());
+                }
+                let should_exit = c.splash_skip_requested
+                    || (c.splash_data_ready && c.splash_elapsed_ms >= SPLASH_MIN_MS)
+                    || c.splash_elapsed_ms >= SPLASH_MAX_MS;
+                if should_exit {
+                    if reduced {
+                        c.splash_active = false;
+                        c.splash_exit_ms = SPLASH_EXIT_MS;
+                        ui.set_splash_exit_progress(1.0);
+                        ui.set_splash_visible(false);
+                    } else {
+                        c.splash_exit_ms = (c.splash_exit_ms + wall_dt_ms).min(SPLASH_EXIT_MS);
+                        let t = (c.splash_exit_ms / SPLASH_EXIT_MS).clamp(0.0, 1.0);
+                        let eased = 1.0 - (1.0 - t).powi(3);
+                        ui.set_splash_exit_progress(eased);
+                        if c.splash_exit_ms >= SPLASH_EXIT_MS {
+                            c.splash_active = false;
+                            ui.set_splash_visible(false);
+                        }
+                    }
+                }
             }
 
             // Demand-driven KPI odometer rolls
@@ -2094,6 +2306,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 && (c.kasi.has_active_animation() || c.kasi_particles_had_active || kasi_was_animating);
             let kasi_awake_idle = c.kasi.visible && !modal_overlay_open && !c.kasi.is_sleeping_idle();
             let needs_fast = received_event
+                || c.splash_active
                 || kpi_active
                 || c.medallion_stage > 0
                 || c.save_btn.phase != motion_engine::LiquidSavePhase::Idle

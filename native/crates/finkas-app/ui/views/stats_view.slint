@@ -148,7 +148,9 @@ export component StatsView inherits VerticalLayout {
                     horizontal-stretch: 1;
                     height: 74px;
                     border-radius: 12px;
-                    background: Theme.accent-tint.with-alpha(Theme.dark-mode ? 0.65 : 0.72);
+                    background: Theme.accent-tint;
+                    border-width: 1px;
+                    border-color: Theme.accent-border.with-alpha(0.45);
                     VerticalLayout {
                         padding-left: 16px;
                         padding-right: 16px;
@@ -216,6 +218,8 @@ export component StatsView inherits VerticalLayout {
                     height: 44px;
                     border-radius: 11px;
                     background: Theme.accent-tint;
+                    border-width: 1px;
+                    border-color: Theme.accent-border.with-alpha(0.45);
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
@@ -272,7 +276,7 @@ export component StatsView inherits VerticalLayout {
                     }
                     HorizontalLayout {
                         spacing: 6px;
-                        Rectangle { y: 4px; width: 8px; height: 8px; border-radius: 4px; background: Theme.text-muted.with-alpha(0.75); }
+                        Rectangle { y: 4px; width: 8px; height: 8px; border-radius: 4px; background: Theme.outflow; }
                         Text { text: "Keluar"; font-size: 11.5px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
                     }
                 }
@@ -328,7 +332,7 @@ export component StatsView inherits VerticalLayout {
                                 font-family: Theme.font-mono;
                                 font-size: 11.5px;
                                 font-weight: 700;
-                                color: Theme.text-main;
+                                color: Theme.outflow-strong;
                                 vertical-alignment: center;
                             }
                         }
@@ -370,7 +374,7 @@ export component StatsView inherits VerticalLayout {
                                 font-family: Theme.font-mono;
                                 font-size: 10.5px;
                                 font-weight: 600;
-                                color: Theme.text-main;
+                                color: Theme.outflow-strong;
                                 overflow: elide;
                             }
                         }
@@ -455,7 +459,7 @@ export component StatsView inherits VerticalLayout {
                                         }
                                     }
 
-                                    // Outflow bar (neutral slate, never red!)
+                                    // Outflow bar (rose-red, distinct from Deep Vermilion danger)
                                     Rectangle {
                                         width: root.is-desktop ? 12px : 7px;
                                         height: root.is-desktop ? 172px : 142px;
@@ -467,7 +471,7 @@ export component StatsView inherits VerticalLayout {
                                                 ? max(b.outflow-ratio > 0 ? 4px : 0px, (root.is-desktop ? 166px : 136px) * b.outflow-ratio)
                                                 : 0px;
                                             border-radius: 4px;
-                                            background: Theme.text-muted.with-alpha(0.75);
+                                            background: Theme.outflow;
                                             animate height {
                                                 duration: Theme.reduced-motion ? 0ms : 360ms;
                                                 delay: Theme.reduced-motion ? 0ms : (idx * 22ms + 30ms);
@@ -545,7 +549,7 @@ export component StatsView inherits VerticalLayout {
                                 font-family: Theme.font-mono;
                                 font-size: 10.5px;
                                 font-weight: 700;
-                                color: item.is-compliance ? Theme.income-strong : Theme.text-main;
+                                color: item.is-compliance ? Theme.income-strong : Theme.outflow-strong;
                                 vertical-alignment: center;
                             }
                         }

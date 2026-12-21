@@ -1,7 +1,7 @@
 Unicode true
 
 !ifndef VERSION
-  !define VERSION "2.1.1"
+  !define VERSION "2.1.2"
 !endif
 !ifndef BINARY
   !define BINARY "..\..\target\release\finkas.exe"

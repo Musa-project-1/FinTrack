@@ -66,7 +66,7 @@ use crate::{
     ToastItem,
 };
 
-pub const APP_VERSION: &str = "2.1.1";
+pub const APP_VERSION: &str = "2.1.2";
 pub(crate) const MAX_BULK_TRANSACTIONS: usize = 300;
 
 pub(crate) fn validate_bulk_transaction_count(count: usize) -> Result<(), String> {

@@ -205,23 +205,28 @@ jobs:
           "$SDKMGR" --sdk_root="$SDK_ROOT" "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS" "platforms;android-36" "platforms;android-35"
           NDK_HOME="$SDK_ROOT/ndk/$NDK_VERSION"
           LLVM_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          for tool in aarch64-linux-android24-clang armv7a-linux-androideabi24-clang x86_64-linux-android24-clang llvm-ar llvm-ranlib; do
+          for tool in aarch64-linux-android26-clang aarch64-linux-android26-clang++ x86_64-linux-android26-clang x86_64-linux-android26-clang++ llvm-ar llvm-ranlib; do
             [[ -x "$LLVM_BIN/$tool" ]] || { echo "Missing NDK tool: $LLVM_BIN/$tool" >&2; exit 1; }
           done
           echo "$LLVM_BIN" >> "$GITHUB_PATH"
-          printf '%s\n' "NDK_HOME=$NDK_HOME" "ANDROID_NDK_HOME=$NDK_HOME" \
-            "CC_aarch64_linux_android=$LLVM_BIN/aarch64-linux-android24-clang" \
+          printf '%s\n' \
+            "NDK_HOME=$NDK_HOME" \
+            "ANDROID_NDK_HOME=$NDK_HOME" \
+            "ANDROID_NDK_ROOT=$NDK_HOME" \
+            "ANDROID_NDK=$NDK_HOME" \
+            "ANDROID_BUILD_TOOLS_VERSION=$BUILD_TOOLS" \
+            "ANDROID_PLATFORM=android-36" \
+            "CC_aarch64_linux_android=$LLVM_BIN/aarch64-linux-android26-clang" \
+            "CXX_aarch64_linux_android=$LLVM_BIN/aarch64-linux-android26-clang++" \
             "AR_aarch64_linux_android=$LLVM_BIN/llvm-ar" \
             "RANLIB_aarch64_linux_android=$LLVM_BIN/llvm-ranlib" \
-            "CC_armv7_linux_androideabi=$LLVM_BIN/armv7a-linux-androideabi24-clang" \
-            "AR_armv7_linux_androideabi=$LLVM_BIN/llvm-ar" \
-            "RANLIB_armv7_linux_androideabi=$LLVM_BIN/llvm-ranlib" \
-            "CC_x86_64_linux_android=$LLVM_BIN/x86_64-linux-android24-clang" \
+            "CC_x86_64_linux_android=$LLVM_BIN/x86_64-linux-android26-clang" \
+            "CXX_x86_64_linux_android=$LLVM_BIN/x86_64-linux-android26-clang++" \
             "AR_x86_64_linux_android=$LLVM_BIN/llvm-ar" \
             "RANLIB_x86_64_linux_android=$LLVM_BIN/llvm-ranlib" >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
-      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - name: Resolve release version
@@ -242,8 +247,8 @@ jobs:
         working-directory: native
         run: |
           cargo ndk \
+            --platform 26 \
             -t arm64-v8a \
-            -t armeabi-v7a \
             -t x86_64 \
             -o packaging/android/app/src/main/jniLibs \
             build -p finkas-app --lib --release
@@ -252,18 +257,19 @@ jobs:
           [[ -x "$READELF" ]] || READELF="readelf"
           for pair in \
             "arm64-v8a:aarch64-linux-android" \
-            "armeabi-v7a:arm-linux-androideabi" \
             "x86_64:x86_64-linux-android"; do
             abi="${pair%%:*}"
             triple="${pair##*:}"
             so_dir="packaging/android/app/src/main/jniLibs/$abi"
             app_so="$so_dir/libfinkas_app.so"
             libcpp_src="$SYSROOT_LIB/$triple/libc++_shared.so"
-            if [[ -f "$libcpp_src" ]]; then
-              cp "$libcpp_src" "$so_dir/libc++_shared.so"
-            elif [[ -f "$app_so" ]] && "$READELF" -d "$app_so" | grep -q 'libc++_shared.so'; then
-              echo "Missing required libc++_shared.so for $abi at $libcpp_src" >&2
-              exit 1
+            if [[ -f "$app_so" ]] && "$READELF" -d "$app_so" | grep -q 'libc++_shared.so'; then
+              if [[ -f "$libcpp_src" ]]; then
+                cp "$libcpp_src" "$so_dir/libc++_shared.so"
+              else
+                echo "Missing required libc++_shared.so for $abi at $libcpp_src" >&2
+                exit 1
+              fi
             fi
           done
       - name: Package APK (and AAB when signing secrets are set)

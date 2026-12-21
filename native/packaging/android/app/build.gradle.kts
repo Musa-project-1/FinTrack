@@ -2,7 +2,7 @@ plugins {
     id("com.android.application")
 }
 
-val finkasVersion: String = (project.findProperty("finkasVersion") as String?)?.takeIf { it.isNotBlank() } ?: "2.1.0"
+val finkasVersion: String = (project.findProperty("finkasVersion") as String?)?.takeIf { it.isNotBlank() } ?: "2.1.1"
 
 val computedVersionCode: Int = run {
     val parts = finkasVersion.substringBefore("-").split(".")
@@ -22,7 +22,7 @@ android {
 
     defaultConfig {
         applicationId = "id.finkas.app"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 35
         versionCode = computedVersionCode
         versionName = finkasVersion

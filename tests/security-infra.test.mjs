@@ -279,4 +279,8 @@ test('native-auth route uses scoped loopback form-action CSP and zero inline scr
     }
   }
   dom.window.close();
+
+  const authJs = read('src/pages/native-auth.js');
+  assert.doesNotMatch(authJs, /addEventListener\(\s*'click'\s*,\s*async\b/, 'native-auth click handler must invoke requestAccessToken synchronously');
+  assert.match(authJs, /prepareGoogleClient\(\)/, 'native-auth must preload Google GIS before user click');
 });

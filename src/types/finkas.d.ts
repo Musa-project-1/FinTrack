@@ -158,7 +158,7 @@ interface GoogleOAuth2 {
     client_id: string;
     scope: string;
     callback(response: { access_token?: string; error?: string; error_description?: string }): void;
-    error_callback(error: { message?: string }): void;
+    error_callback(error: { type?: string; message?: string }): void;
   }): { requestAccessToken(options: { prompt: string }): void };
 }
 

@@ -74,16 +74,26 @@
     form.submit();
   };
 
-  btn?.addEventListener('click', async () => {
-    setBusy(true, 'Membuka Google Sign-In…');
-    setStatus('info', 'Pilih akun Google Super Admin pada jendela popup Google.');
+  /** @type {{ requestAccessToken(options: { prompt: string }): void } | null} */
+  let tokenClient = null;
+  let sdkLoading = false;
+
+  /**
+   * Preload Google Identity Services and build the token client ahead of the
+   * user click so `requestAccessToken` runs synchronously inside the click
+   * gesture (avoiding browser popup blockers).
+   */
+  const prepareGoogleClient = async () => {
+    if (tokenClient || sdkLoading) return;
+    sdkLoading = true;
+    setBusy(true, 'Menyiapkan Google Sign-In…');
     try {
       await loadGoogleSdk();
       const oauth2 = window.google?.accounts?.oauth2;
       if (!oauth2) {
         throw new Error('Layanan Google Sign-In tidak tersedia. Periksa koneksi internet Anda.');
       }
-      const client = oauth2.initTokenClient({
+      tokenClient = oauth2.initTokenClient({
         client_id: GOOGLE_CLIENT_ID,
         scope: 'email profile openid',
         callback: (response) => {
@@ -100,13 +110,44 @@
           deliverToNative(response.access_token);
         },
         error_callback: (err) => {
-          setStatus('error', err?.message || 'Jendela Google ditutup sebelum selesai.');
+          const kind = err?.type || '';
+          const msg = kind === 'popup_failed_to_open'
+            ? 'Jendela popup Google diblokir oleh browser. Izinkan popup untuk finkas.vercel.app lalu klik Coba Lagi.'
+            : kind === 'popup_closed'
+              ? 'Jendela login Google ditutup sebelum selesai. Klik tombol di bawah untuk mencoba lagi.'
+              : (err?.message || 'Jendela Google ditutup sebelum selesai.');
+          setStatus('error', msg);
           setBusy(false, 'Coba Lagi dengan Google');
         }
       });
-      client.requestAccessToken({ prompt: 'select_account' });
+      setBusy(false, 'Lanjutkan dengan Google');
     } catch (err) {
-      setStatus('error', err instanceof Error ? err.message : 'Gagal memulai autentikasi Google.');
+      setStatus(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Gagal memuat Google Sign-In. Periksa koneksi atau nonaktifkan pemblokir skrip lalu coba lagi.'
+      );
+      setBusy(false, 'Muat Ulang Google Sign-In');
+    } finally {
+      sdkLoading = false;
+    }
+  };
+
+  void prepareGoogleClient();
+
+  btn?.addEventListener('click', () => {
+    if (!tokenClient) {
+      void prepareGoogleClient();
+      return;
+    }
+    setBusy(true, 'Membuka Google Sign-In…');
+    setStatus('info', 'Pilih akun Google Super Admin pada jendela popup Google.');
+    try {
+      // Must be called synchronously inside the click handler to keep browser user activation.
+      tokenClient.requestAccessToken({ prompt: 'select_account' });
+    } catch (err) {
+      setStatus('error', err instanceof Error ? err.message : 'Gagal membuka jendela Google Sign-In.');
       setBusy(false, 'Coba Lagi dengan Google');
     }
   });

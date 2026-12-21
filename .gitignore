@@ -14,16 +14,14 @@ node_modules/
 # Build artifacts
 *.zip
 /dist/
-/native/dist/
 /native/target/
-/native/src-tauri/target/
-/native/src-tauri/gen/
 /src/ui/*.map
 /index.html
 /onboarding.html
 /privacy.html
 /404.html
 /offline.html
+/native-auth.html
 /style.css
 /css/
 

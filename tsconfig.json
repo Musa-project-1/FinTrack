@@ -31,9 +31,7 @@
     "src/ui/svelte-onboarding.d.ts",
     "api/**/*.ts",
     "src/svelte/**/*.ts",
-    "src/svelte/**/*.svelte",
-    "native/ui/**/*.ts",
-    "native/ui/**/*.svelte"
+    "src/svelte/**/*.svelte"
   ],
   "exclude": ["src/ui/svelte-dashboard.js", "src/ui/svelte-onboarding.js"]
 }

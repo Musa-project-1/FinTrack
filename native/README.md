@@ -2,8 +2,6 @@
 
 Finkas v2.1.2 runs as a **100% pure Rust + Slint** application (`crates/finkas-app`) backed by the shared pure-Rust domain crate (`crates/finkas-core`). It targets **Windows**, **Linux**, and **Android** with a single process, no WebView/Chromium runtime, and instant startup (~11–60 MB RAM on desktop, including optional Low-RAM Software Mode).
 
-The legacy Tauri 2 shell (`src-tauri`, v1.2.0) remains in the workspace during the transition and still builds cleanly, while releases now publish `finkas-app` v2.1.2.
-
 ## Workspace layout
 
 | Path | Purpose |
@@ -13,7 +11,6 @@ The legacy Tauri 2 shell (`src-tauri`, v1.2.0) remains in the workspace during t
 | `packaging/windows` | Per-user Unicode NSIS installer script (`finkas.nsi`). |
 | `packaging/linux` | Freedesktop `.desktop` file and `package-linux.sh` (`.deb`, `.rpm`, portable `.tar.gz`). |
 | `packaging/android` | Self-contained Gradle + `NativeActivity` Android project (AGP 8.7.3, `id.finkas.app`). |
-| `src-tauri` | Legacy Tauri 2 shell (v1.2.0, kept building in workspace; not used for v2.1.2 release packages). |
 | `releases/` | Release notes published with `v*-native` GitHub tags. |
 
 ## Features (`finkas-app` v2.1.2)
@@ -55,7 +52,6 @@ $env:Path = "C:\PROGRA~2\msys64\ucrt64\bin;$HOME\.rustup\toolchains\stable-x86_6
 cargo check --manifest-path native/Cargo.toml --workspace
 cargo test --manifest-path native/Cargo.toml --workspace
 cargo build --manifest-path native/Cargo.toml -p finkas-app --bin finkas
-cargo check --manifest-path native/Cargo.toml -p finkas-tauri --features tauri/custom-protocol
 ```
 
 ### Linux
@@ -109,4 +105,4 @@ gradle --project-dir native/packaging/android --no-daemon -PfinkasVersion=2.1.2 
 
 ## CI releases
 
-Run **Actions → Native release → Run workflow** with an optional `api_base_url`, or push a tag matching `v*-native`. `.github/workflows/native-release.yml` verifies web/API checks and the full Rust workspace, builds Windows (`.exe` NSIS), Linux (`.deb`, `.rpm`, `.tar.gz`), and Android (`.apk`, plus signed `.aab` when all four `ANDROID_*` signing secrets are configured), and publishes the release as **Latest** with notes from `native/releases/${GITHUB_REF_NAME}.md`.
+Run **Actions → Native release → Run workflow** with an optional `api_base_url`, or push a tag matching `v*-native`. `.github/workflows/native-release.yml` uses `concurrency` (`cancel-in-progress: true`) and `Swatinem/rust-cache` across jobs, verifies web/API checks and the full Rust workspace, builds Windows (`.exe` NSIS), Linux (`.deb`, `.rpm`, `.tar.gz`), and Android (`.apk`, plus signed `.aab` when all four `ANDROID_*` signing secrets are configured), and publishes the release as **Latest** with notes from `native/releases/${GITHUB_REF_NAME}.md`.

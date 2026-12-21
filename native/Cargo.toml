@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/finkas-core", "crates/finkas-app", "src-tauri"]
+members = ["crates/finkas-core", "crates/finkas-app"]
 resolver = "2"
 
 [workspace.package]

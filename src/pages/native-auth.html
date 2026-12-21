@@ -4,190 +4,816 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f6fb">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#070d19">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f1f5fb">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#060b16">
   <title>Login Super Admin — Finkas Native</title>
   <link rel="icon" type="image/svg+xml" href="icons/favicon.svg">
   <style>
+    @font-face {
+      font-family: 'Plus Jakarta Sans';
+      font-style: normal;
+      font-weight: 400 800;
+      font-display: swap;
+      src: url('/fonts/ledger/plus-jakarta-sans-latin.woff2') format('woff2');
+    }
+    @font-face {
+      font-family: 'JetBrains Mono';
+      font-style: normal;
+      font-weight: 400 600;
+      font-display: swap;
+      src: url('/fonts/ledger/jetbrains-mono-latin.woff2') format('woff2');
+    }
+
     :root {
       color-scheme: light dark;
-      --bg: #f3f6fb;
-      --surface: #ffffff;
-      --surface-2: #eaf0f8;
-      --border: #cbd8ea;
+      --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+      /* Light — Cobalt Anchor */
+      --bg: #f1f5fb;
+      --aurora-1: rgba(0, 82, 255, 0.11);
+      --aurora-2: rgba(14, 165, 233, 0.09);
+      --aurora-3: rgba(79, 70, 229, 0.07);
+      --dot-color: rgba(15, 23, 42, 0.08);
+
+      --surface-glass: rgba(255, 255, 255, 0.84);
+      --surface-subtle: rgba(241, 245, 251, 0.86);
+      --surface-badge: rgba(234, 240, 249, 0.9);
+      --card-border: rgba(15, 23, 42, 0.09);
+      --card-inset: rgba(255, 255, 255, 0.92);
+      --card-shadow:
+        0 28px 60px -18px rgba(6, 27, 49, 0.15),
+        0 10px 24px -10px rgba(0, 82, 255, 0.08),
+        0 1px 2px rgba(6, 27, 49, 0.04);
+      --divider: rgba(15, 23, 42, 0.08);
+      --top-rim: linear-gradient(90deg, transparent 8%, rgba(0, 82, 255, 0.28) 50%, transparent 92%);
+
       --text-main: #061b31;
-      --text-muted: #425466;
+      --text-muted: #4b5d73;
+      --text-faint: #64748b;
+
       --accent: #0052ff;
-      --accent-strong: #0040c9;
+      --accent-soft: rgba(0, 82, 255, 0.10);
+      --accent-border: rgba(0, 82, 255, 0.22);
       --accent-ink: #ffffff;
-      --danger: #dc2626;
-      --danger-bg: rgba(220, 38, 38, 0.09);
-      --income: #059669;
-      --income-bg: rgba(5, 150, 105, 0.10);
+      --btn-grad: linear-gradient(135deg, #0052ff 0%, #1d4ed8 100%);
+      --btn-grad-hover: linear-gradient(135deg, #0047e0 0%, #1e40af 100%);
+      --btn-shadow: 0 12px 26px -10px rgba(0, 82, 255, 0.52), 0 3px 8px -2px rgba(0, 82, 255, 0.22);
+      --btn-shadow-hover: 0 16px 32px -10px rgba(0, 82, 255, 0.58), 0 5px 12px -2px rgba(0, 82, 255, 0.26);
+
+      --success: #047857;
+      --success-dot: #10b981;
+      --success-bg: rgba(16, 185, 129, 0.11);
+      --success-border: rgba(16, 185, 129, 0.26);
+      --success-ring: rgba(16, 185, 129, 0.4);
+
+      --danger: #be123c;
+      --danger-dot: #f43f5e;
+      --danger-bg: rgba(244, 63, 94, 0.09);
+      --danger-border: rgba(244, 63, 94, 0.24);
+
+      --info-bg: rgba(0, 82, 255, 0.07);
+      --info-border: rgba(0, 82, 255, 0.2);
+
+      --step-idle-bg: rgba(15, 23, 42, 0.05);
+      --step-idle-border: rgba(15, 23, 42, 0.10);
+      --step-line: rgba(15, 23, 42, 0.12);
     }
+
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #070d19;
-        --surface: #0e172a;
-        --surface-2: #16223b;
-        --border: #1e2f50;
-        --text-main: #f0f6fc;
-        --text-muted: #94a3b8;
-        --accent: #3b82f6;
-        --accent-strong: #2563eb;
+        /* Dark — Cobalt / Obsidian */
+        --bg: #060b16;
+        --aurora-1: rgba(37, 99, 235, 0.24);
+        --aurora-2: rgba(14, 165, 233, 0.14);
+        --aurora-3: rgba(99, 102, 241, 0.12);
+        --dot-color: rgba(148, 163, 184, 0.12);
+
+        --surface-glass: rgba(11, 18, 34, 0.78);
+        --surface-subtle: rgba(15, 23, 42, 0.66);
+        --surface-badge: rgba(20, 32, 58, 0.78);
+        --card-border: rgba(148, 163, 184, 0.15);
+        --card-inset: rgba(255, 255, 255, 0.09);
+        --card-shadow:
+          0 32px 68px -18px rgba(2, 6, 18, 0.78),
+          0 12px 30px -12px rgba(37, 99, 235, 0.18),
+          0 1px 0 rgba(255, 255, 255, 0.04);
+        --divider: rgba(148, 163, 184, 0.13);
+        --top-rim: linear-gradient(90deg, transparent 8%, rgba(96, 165, 250, 0.45) 50%, transparent 92%);
+
+        --text-main: #f1f5f9;
+        --text-muted: #9aa9be;
+        --text-faint: #7c8da6;
+
+        --accent: #60a5fa;
+        --accent-soft: rgba(59, 130, 246, 0.15);
+        --accent-border: rgba(96, 165, 250, 0.30);
         --accent-ink: #ffffff;
-        --danger: #f87171;
-        --danger-bg: rgba(248, 113, 113, 0.14);
-        --income: #34d399;
-        --income-bg: rgba(52, 211, 153, 0.14);
+        --btn-grad: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+        --btn-grad-hover: linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%);
+        --btn-shadow: 0 12px 30px -10px rgba(37, 99, 235, 0.6), 0 3px 10px -2px rgba(2, 6, 23, 0.5);
+        --btn-shadow-hover: 0 16px 36px -10px rgba(59, 130, 246, 0.66), 0 6px 14px -2px rgba(2, 6, 23, 0.55);
+
+        --success: #34d399;
+        --success-dot: #34d399;
+        --success-bg: rgba(16, 185, 129, 0.13);
+        --success-border: rgba(52, 211, 153, 0.28);
+        --success-ring: rgba(52, 211, 153, 0.42);
+
+        --danger: #fb7185;
+        --danger-dot: #fb7185;
+        --danger-bg: rgba(244, 63, 94, 0.14);
+        --danger-border: rgba(251, 113, 133, 0.28);
+
+        --info-bg: rgba(59, 130, 246, 0.12);
+        --info-border: rgba(96, 165, 250, 0.28);
+
+        --step-idle-bg: rgba(148, 163, 184, 0.08);
+        --step-idle-border: rgba(148, 163, 184, 0.16);
+        --step-line: rgba(148, 163, 184, 0.18);
       }
     }
-    * { box-sizing: border-box; }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
     html, body {
       margin: 0;
       padding: 0;
       min-height: 100%;
       background: var(--bg);
       color: var(--text-main);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
       -webkit-tap-highlight-color: transparent;
     }
+
     body {
+      position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
       min-height: 100dvh;
-      padding: 24px 16px;
+      padding: 28px 16px;
+      overflow-x: hidden;
     }
+
+    /* Atmospheric cobalt/obsidian aurora wash */
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(640px 440px at 14% 12%, var(--aurora-1), transparent 68%),
+        radial-gradient(560px 420px at 88% 88%, var(--aurora-2), transparent 68%),
+        radial-gradient(480px 340px at 86% 10%, var(--aurora-3), transparent 72%);
+    }
+
+    /* Subtle 22px radial dot-grid texture */
+    body::after {
+      content: '';
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background-image: radial-gradient(var(--dot-color) 1px, transparent 1px);
+      background-size: 22px 22px;
+      mask-image: radial-gradient(ellipse 78% 72% at 50% 48%, #000 35%, transparent 100%);
+      -webkit-mask-image: radial-gradient(ellipse 78% 72% at 50% 48%, #000 35%, transparent 100%);
+    }
+
     main.card {
+      position: relative;
+      z-index: 1;
       width: 100%;
-      max-width: 420px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 28px 24px;
-      box-shadow: 0 20px 44px rgba(6, 27, 49, 0.12);
+      max-width: 448px;
+      background: var(--surface-glass);
+      border: 1px solid var(--card-border);
+      border-radius: 24px;
+      padding: 28px 26px 24px;
+      backdrop-filter: blur(20px) saturate(145%);
+      -webkit-backdrop-filter: blur(20px) saturate(145%);
+      box-shadow: inset 0 1px 0 var(--card-inset), var(--card-shadow);
+      overflow: hidden;
+      animation: card-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
-    .brand {
+
+    main.card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 1px;
+      background: var(--top-rim);
+      pointer-events: none;
+    }
+
+    @keyframes card-enter {
+      from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.99);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    /* Executive Header + Live Bridge Pill */
+    .card-header {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 12px;
       margin-bottom: 18px;
     }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      min-width: 0;
+    }
+
     .logo {
-      width: 44px;
-      height: 44px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, #0052ff, #1d4ed8);
+      width: 48px;
+      height: 48px;
+      border-radius: 14px;
+      background: linear-gradient(145deg, #0047e0 0%, #2563eb 100%);
       color: #ffffff;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-weight: 800;
-      font-size: 20px;
-      letter-spacing: -0.02em;
       flex-shrink: 0;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.34),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.16),
+        0 10px 22px -6px rgba(0, 71, 224, 0.5),
+        0 0 0 1px rgba(255, 255, 255, 0.12);
     }
+
+    .brand-copy {
+      min-width: 0;
+    }
+
     .eyebrow {
       font-size: 11px;
       font-weight: 700;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.09em;
       text-transform: uppercase;
       color: var(--accent);
       margin: 0 0 2px;
+      line-height: 1.2;
     }
+
     h1 {
-      font-size: 20px;
-      line-height: 1.25;
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1.18;
       margin: 0;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.025em;
+      color: var(--text-main);
     }
+
+    .bridge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--success-bg);
+      border: 1px solid var(--success-border);
+      color: var(--success);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+    }
+
+    .bridge-dot {
+      position: relative;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--success-dot);
+      flex-shrink: 0;
+    }
+
+    .bridge-dot::after {
+      content: '';
+      position: absolute;
+      inset: -3px;
+      border-radius: 50%;
+      border: 1.5px solid var(--success-ring);
+      opacity: 0;
+      animation: dot-pulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+
+    .bridge-pill.is-invalid {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+
+    .bridge-pill.is-invalid .bridge-dot {
+      background: var(--danger-dot);
+    }
+
+    .bridge-pill.is-invalid .bridge-dot::after,
+    .bridge-pill.is-sent .bridge-dot::after {
+      animation: none;
+      opacity: 0;
+    }
+
+    .bridge-pill.is-sent {
+      background: var(--success-dot);
+      border-color: transparent;
+      color: #052e1e;
+      font-weight: 600;
+    }
+
+    .bridge-pill.is-sent .bridge-dot {
+      background: #052e1e;
+    }
+
+    @keyframes dot-pulse {
+      0% { transform: scale(0.75); opacity: 0.75; }
+      70% { transform: scale(1.65); opacity: 0; }
+      100% { transform: scale(1.65); opacity: 0; }
+    }
+
     p.desc {
       margin: 0 0 20px;
       font-size: 13.5px;
-      line-height: 1.55;
+      line-height: 1.58;
       color: var(--text-muted);
     }
+
+    /* Status Banner */
     .status {
       display: none;
-      margin: 0 0 16px;
-      padding: 11px 13px;
-      border-radius: 12px;
+      align-items: flex-start;
+      gap: 9px;
+      margin: 0 0 18px;
+      padding: 11px 14px;
+      border-radius: 14px;
+      border: 1px solid transparent;
+      border-left-width: 3px;
       font-size: 13px;
-      line-height: 1.45;
+      line-height: 1.48;
       font-weight: 500;
+      animation: status-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
-    .status.is-visible { display: block; }
-    .status.is-info { background: var(--surface-2); color: var(--text-main); }
-    .status.is-error { background: var(--danger-bg); color: var(--danger); }
-    .status.is-success { background: var(--income-bg); color: var(--income); }
-    .btn-google {
-      width: 100%;
-      height: 46px;
-      border: 0;
-      border-radius: 12px;
-      background: var(--accent);
-      color: var(--accent-ink);
-      font-size: 14px;
-      font-weight: 600;
+
+    .status::before {
+      content: '';
+      width: 7px;
+      height: 7px;
+      margin-top: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: currentColor;
+      opacity: 0.9;
+    }
+
+    .status.is-visible { display: flex; }
+
+    .status.is-info {
+      background: var(--info-bg);
+      border-color: var(--info-border);
+      border-left-color: var(--accent);
+      color: var(--text-main);
+    }
+
+    .status.is-info::before { background: var(--accent); }
+
+    .status.is-error {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      border-left-color: var(--danger-dot);
+      color: var(--danger);
+    }
+
+    .status.is-success {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+      border-left-color: var(--success-dot);
+      color: var(--success);
+    }
+
+    @keyframes status-enter {
+      from {
+        opacity: 0;
+        transform: translateY(-4px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    /* 3-Step Visual Progress Rail */
+    .steps {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr auto 1fr;
+      align-items: center;
+      gap: 6px;
+      margin: 0 0 18px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--divider);
+      list-style: none;
+    }
+
+    .step {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 10px;
+      gap: 6px;
+      min-width: 0;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text-faint);
+      transition: color 180ms ease;
+    }
+
+    .step-index {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      flex-shrink: 0;
+      background: var(--step-idle-bg);
+      border: 1px solid var(--step-idle-border);
+      color: var(--text-faint);
+      transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 180ms ease;
+    }
+
+    .step-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .step-line {
+      width: 18px;
+      height: 1.5px;
+      border-radius: 999px;
+      background: var(--step-line);
+      transition: background-color 220ms ease;
+    }
+
+    /* Step states driven by data-step="1"|"2"|"3" */
+    .steps[data-step="1"] .step-1,
+    .steps[data-step="2"] .step-2 {
+      color: var(--text-main);
+    }
+
+    .steps[data-step="1"] .step-1 .step-index,
+    .steps[data-step="2"] .step-2 .step-index {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .steps[data-step="2"] .step-1,
+    .steps[data-step="3"] .step-1,
+    .steps[data-step="3"] .step-2 {
+      color: var(--success);
+    }
+
+    .steps[data-step="2"] .step-1 .step-index,
+    .steps[data-step="3"] .step-1 .step-index,
+    .steps[data-step="3"] .step-2 .step-index {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    .steps[data-step="2"] .step-line-1,
+    .steps[data-step="3"] .step-line-1,
+    .steps[data-step="3"] .step-line-2 {
+      background: var(--success-dot);
+    }
+
+    .steps[data-step="3"] .step-3 {
+      color: var(--success);
+    }
+
+    .steps[data-step="3"] .step-3 .step-index {
+      background: var(--success-dot);
+      border-color: transparent;
+      color: #052e1e;
+      box-shadow: 0 0 0 3px var(--success-bg);
+    }
+
+    .steps.is-invalid .step-1 {
+      color: var(--danger);
+    }
+
+    .steps.is-invalid .step-1 .step-index {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: var(--danger);
+      box-shadow: none;
+    }
+
+    /* Tactile Primary Google CTA */
+    .btn-google {
+      width: 100%;
+      height: 50px;
+      padding: 0 14px 0 12px;
+      border: 0;
+      border-radius: 14px;
+      background: var(--btn-grad);
+      color: var(--accent-ink);
+      font-family: var(--font-sans);
+      font-size: 14.5px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
       cursor: pointer;
       touch-action: manipulation;
-      transition: background-color 140ms ease, opacity 140ms ease;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), var(--btn-shadow);
+      transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background 180ms ease, opacity 160ms ease;
     }
+
+    .btn-google:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+
     .btn-google:disabled {
-      opacity: 0.55;
+      opacity: 0.62;
       cursor: not-allowed;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
     }
+
     @media (hover: hover) and (pointer: fine) {
-      .btn-google:not(:disabled):hover { background: var(--accent-strong); }
+      .btn-google:not(:disabled):hover {
+        background: var(--btn-grad-hover);
+        transform: translateY(-1px);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), var(--btn-shadow-hover);
+      }
     }
+
+    .btn-google:not(:disabled):active {
+      transform: scale(0.985);
+    }
+
     .google-badge {
-      width: 22px;
-      height: 22px;
-      border-radius: 6px;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
       background: #ffffff;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+      box-shadow: 0 1px 3px rgba(6, 27, 49, 0.16);
     }
-    .footnote {
-      margin: 16px 0 0;
-      font-size: 12px;
-      line-height: 1.5;
+
+    .btn-label {
+      flex: 1 1 auto;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .btn-trail {
+      width: 24px;
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      opacity: 0.92;
+    }
+
+    .btn-arrow {
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .btn-google:not(:disabled):hover .btn-arrow {
+        transform: translateX(2px);
+      }
+    }
+
+    .btn-spinner {
+      display: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.34);
+      border-top-color: #ffffff;
+      animation: spin 680ms linear infinite;
+    }
+
+    .btn-google.is-busy .btn-arrow { display: none; }
+    .btn-google.is-busy .btn-spinner { display: inline-block; }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Compact Security Trust Strip Footer */
+    .trust-footer {
+      margin-top: 22px;
+      padding-top: 16px;
+      border-top: 1px solid var(--divider);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .trust-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .trust-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-badge);
+      border: 1px solid var(--divider);
       color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.1;
+      letter-spacing: -0.01em;
+    }
+
+    .trust-badge svg {
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .footnote {
+      margin: 0;
+      font-size: 11.5px;
+      line-height: 1.48;
+      color: var(--text-faint);
       text-align: center;
     }
+
     .hidden-form { display: none; }
+
+    @media (max-width: 420px) {
+      main.card {
+        padding: 24px 20px 20px;
+        border-radius: 22px;
+      }
+      .card-header {
+        flex-wrap: wrap;
+        align-items: flex-start;
+      }
+      .steps {
+        padding: 9px 8px;
+        gap: 4px;
+      }
+      .step {
+        gap: 4px;
+        font-size: 11px;
+      }
+      .step-line {
+        width: 10px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      main.card,
+      .status,
+      .bridge-dot::after,
+      .btn-spinner {
+        animation: none !important;
+      }
+      .btn-google,
+      .btn-arrow,
+      .bridge-pill,
+      .step,
+      .step-index,
+      .step-line {
+        transition: none !important;
+      }
+      .btn-google:not(:disabled):hover {
+        transform: none;
+      }
+      .btn-google:not(:disabled):hover .btn-arrow {
+        transform: none;
+      }
+    }
   </style>
 </head>
 <body>
   <main class="card">
-    <div class="brand">
-      <div class="logo" role="img" aria-label="Logo Finkas">F</div>
-      <div>
-        <p class="eyebrow">Finkas Native Desktop</p>
-        <h1>Login Super Admin</h1>
+    <header class="card-header">
+      <div class="brand">
+        <div class="logo" role="img" aria-label="Logo Finkas">
+          <svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true" focusable="false">
+            <path d="M19.5 7.5H10.5V21" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M10.5 14H17.2" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+            <circle cx="20.6" cy="14" r="1.75" fill="#93C5FD"/>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <p class="eyebrow">FINKAS NATIVE</p>
+          <h1>Login Super Admin</h1>
+        </div>
       </div>
-    </div>
+      <div id="native-auth-bridge-pill" class="bridge-pill" role="status" aria-live="polite">
+        <span class="bridge-dot" aria-hidden="true"></span>
+        <span id="native-auth-bridge-label">Bridge Aktif</span>
+      </div>
+    </header>
+
     <p class="desc">Masuk menggunakan akun Google pemilik yang terdaftar untuk membuka manajemen Grup Kas &amp; Whitelist Super Admin di aplikasi desktop Finkas.</p>
+
     <div id="native-auth-status" class="status" role="status" aria-live="polite"></div>
+
+    <ol id="native-auth-steps" class="steps" data-step="1" aria-label="Tahapan otentikasi">
+      <li class="step step-1">
+        <span class="step-index" aria-hidden="true">1</span>
+        <span class="step-label">Pilih Akun</span>
+      </li>
+      <li class="step-line step-line-1" aria-hidden="true"></li>
+      <li class="step step-2">
+        <span class="step-index" aria-hidden="true">2</span>
+        <span class="step-label">Verifikasi</span>
+      </li>
+      <li class="step-line step-line-2" aria-hidden="true"></li>
+      <li class="step step-3">
+        <span class="step-index" aria-hidden="true">3</span>
+        <span class="step-label">Selesai</span>
+      </li>
+    </ol>
+
     <button type="button" id="btn-native-google" class="btn-google">
       <span class="google-badge" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87Z"/>
           <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.88-3c-1.08.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.96H1.28v3.1A12 12 0 0 0 12 24Z"/>
           <path fill="#FBBC05" d="M5.28 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.28v-3.1H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.38l4-3.1Z"/>
           <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.43-3.43C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l4 3.1c.95-2.85 3.6-4.96 6.72-4.96Z"/>
         </svg>
       </span>
-      <span id="btn-native-google-label">Lanjutkan dengan Google</span>
+      <span id="btn-native-google-label" class="btn-label">Lanjutkan dengan Google</span>
+      <span class="btn-trail" aria-hidden="true">
+        <svg class="btn-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false">
+          <path d="M5 12h14"/>
+          <path d="m13 6 6 6-6 6"/>
+        </svg>
+        <span class="btn-spinner"></span>
+      </span>
     </button>
-    <p class="footnote">Token dikirim aman lewat koneksi lokal perangkat Anda (127.0.0.1) dan tidak disimpan di riwayat URL.</p>
+
+    <footer class="trust-footer">
+      <div class="trust-badges">
+        <span class="trust-badge">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <rect x="4" y="11" width="16" height="10" rx="2"/>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+          </svg>
+          <span id="native-auth-port">127.0.0.1</span>
+        </span>
+        <span class="trust-badge">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M12 3 5 6v6c0 4.6 3.1 8.1 7 9 3.9-.9 7-4.4 7-9V6l-7-3Z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+          <span>POST &middot; Tanpa Riwayat URL</span>
+        </span>
+      </div>
+      <p class="footnote">Tab ini dapat ditutup setelah aplikasi desktop Finkas terbuka.</p>
+    </footer>
+
     <form id="native-auth-form" class="hidden-form" method="POST">
       <input type="hidden" name="token" id="native-auth-token" value="">
       <input type="hidden" name="state" id="native-auth-state" value="">

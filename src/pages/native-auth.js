@@ -6,6 +6,10 @@
   const STATE_RE = /^[0-9a-f]{32,128}$/;
 
   const statusEl = document.getElementById('native-auth-status');
+  const bridgePill = document.getElementById('native-auth-bridge-pill');
+  const bridgeLabel = document.getElementById('native-auth-bridge-label');
+  const stepsEl = /** @type {HTMLOListElement | null} */ (document.getElementById('native-auth-steps'));
+  const portEl = document.getElementById('native-auth-port');
   const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('btn-native-google'));
   const btnLabel = document.getElementById('btn-native-google-label');
   const form = /** @type {HTMLFormElement | null} */ (document.getElementById('native-auth-form'));
@@ -19,10 +23,31 @@
     statusEl.textContent = message;
   };
 
-  /** @param {boolean} busy @param {string} label */
-  const setBusy = (busy, label) => {
-    if (btn) btn.disabled = busy;
+  /** @param {boolean} busy @param {string} label @param {boolean} [showSpinner] */
+  const setBusy = (busy, label, showSpinner = busy) => {
+    if (btn) {
+      btn.disabled = busy;
+      btn.classList.toggle('is-busy', showSpinner);
+      btn.setAttribute('aria-busy', String(showSpinner));
+    }
     if (btnLabel && label) btnLabel.textContent = label;
+  };
+
+  /** @param {'1' | '2' | '3'} step @param {boolean} [invalid] */
+  const setStep = (step, invalid = false) => {
+    if (!stepsEl) return;
+    stepsEl.dataset.step = step;
+    stepsEl.classList.toggle('is-invalid', invalid);
+  };
+
+  /** @param {'active' | 'invalid' | 'sent'} stateName @param {string} label */
+  const setBridgeState = (stateName, label) => {
+    if (bridgePill) {
+      bridgePill.classList.remove('is-invalid', 'is-sent');
+      if (stateName === 'invalid') bridgePill.classList.add('is-invalid');
+      if (stateName === 'sent') bridgePill.classList.add('is-sent');
+    }
+    if (bridgeLabel) bridgeLabel.textContent = label;
   };
 
   const params = new URLSearchParams(window.location.search || '');
@@ -32,10 +57,17 @@
   const paramsValid = Number.isInteger(port) && port >= 1024 && port <= 65535 && STATE_RE.test(state);
 
   if (!paramsValid) {
-    setBusy(true, 'Tautan tidak valid');
+    if (portEl) portEl.textContent = 'Loopback lokal';
+    setBridgeState('invalid', 'Tautan Invalid');
+    setStep('1', true);
+    setBusy(true, 'Tautan tidak valid', false);
     setStatus('error', 'Parameter autentikasi dari Finkas Native tidak valid atau kedaluwarsa. Tutup tab ini lalu klik ulang "Masuk dengan Google" dari aplikasi Finkas.');
     return;
   }
+
+  if (portEl) portEl.textContent = `127.0.0.1:${port}`;
+  setBridgeState('active', 'Bridge Aktif');
+  setStep('1');
 
   /** @returns {Promise<void>} */
   const loadGoogleSdk = () => new Promise((resolve, reject) => {
@@ -62,10 +94,13 @@
   /** @param {string} accessToken */
   const deliverToNative = (accessToken) => {
     if (!form || !tokenInput || !stateInput) {
+      setStep('1');
       setStatus('error', 'Komponen pengiriman tidak tersedia.');
       setBusy(false, 'Lanjutkan dengan Google');
       return;
     }
+    setStep('3');
+    setBridgeState('sent', 'Terkirim');
     setStatus('success', 'Akun Google terverifikasi. Mengirim sesi ke Finkas Native…');
     setBusy(true, 'Menghubungkan ke aplikasi…');
     form.action = `http://127.0.0.1:${port}/callback`;
@@ -98,11 +133,13 @@
         scope: 'email profile openid',
         callback: (response) => {
           if (response?.error) {
+            setStep('1');
             setStatus('error', response.error_description || `Login Google dibatalkan (${response.error}).`);
             setBusy(false, 'Coba Lagi dengan Google');
             return;
           }
           if (!response?.access_token) {
+            setStep('1');
             setStatus('error', 'Token otentikasi tidak diterima dari Google.');
             setBusy(false, 'Coba Lagi dengan Google');
             return;
@@ -116,12 +153,15 @@
             : kind === 'popup_closed'
               ? 'Jendela login Google ditutup sebelum selesai. Klik tombol di bawah untuk mencoba lagi.'
               : (err?.message || 'Jendela Google ditutup sebelum selesai.');
+          setStep('1');
           setStatus('error', msg);
           setBusy(false, 'Coba Lagi dengan Google');
         }
       });
+      setStep('1');
       setBusy(false, 'Lanjutkan dengan Google');
     } catch (err) {
+      setStep('1');
       setStatus(
         'error',
         err instanceof Error
@@ -141,12 +181,14 @@
       void prepareGoogleClient();
       return;
     }
+    setStep('2');
     setBusy(true, 'Membuka Google Sign-In…');
     setStatus('info', 'Pilih akun Google Super Admin pada jendela popup Google.');
     try {
       // Must be called synchronously inside the click handler to keep browser user activation.
       tokenClient.requestAccessToken({ prompt: 'select_account' });
     } catch (err) {
+      setStep('1');
       setStatus('error', err instanceof Error ? err.message : 'Gagal membuka jendela Google Sign-In.');
       setBusy(false, 'Coba Lagi dengan Google');
     }

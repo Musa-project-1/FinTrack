@@ -66,7 +66,7 @@ use crate::{
     ToastItem,
 };
 
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.1.0";
 pub(crate) const MAX_BULK_TRANSACTIONS: usize = 300;
 
 pub(crate) fn validate_bulk_transaction_count(count: usize) -> Result<(), String> {
@@ -3508,7 +3508,7 @@ pub fn handle_submit_composer(ctrl: &SharedController, ui: &AppWindow) {
             })
             .collect();
         let payload = build_add_bulk_transactions(list);
-        let amt_text = format!("+ {}", format_rupiah(nominal * count as i64));
+        let amt_text = format!("+ {}", format_rupiah(nominal.saturating_mul(count as i64)));
         let sub_text = format!("{count} anggota · {bulan} {tahun}");
         let detail = format!("{amt_text}\n{sub_text}");
         {
@@ -5778,6 +5778,9 @@ pub fn handle_master_add_member(
     nama: &str,
     no_wa: &str,
 ) {
+    if !ctrl.borrow().is_effective_admin() {
+        return;
+    }
     let name = nama.trim();
     if name.is_empty() {
         ctrl.borrow_mut()
@@ -5795,6 +5798,9 @@ pub fn handle_master_toggle_member_status(
     id: &str,
     current_status: &str,
 ) {
+    if !ctrl.borrow().is_effective_admin() {
+        return;
+    }
     let next_status = if current_status.eq_ignore_ascii_case("Aktif") {
         "Nonaktif"
     } else {
@@ -5811,6 +5817,9 @@ pub fn handle_master_save_member_edit(
     nama: &str,
     no_wa: &str,
 ) {
+    if !ctrl.borrow().is_effective_admin() {
+        return;
+    }
     let name = nama.trim();
     if name.is_empty() {
         ctrl.borrow_mut()
@@ -5882,6 +5891,9 @@ pub fn handle_master_add_category(
     nama: &str,
     is_income: bool,
 ) {
+    if !ctrl.borrow().is_effective_admin() {
+        return;
+    }
     let name = nama.trim();
     if name.is_empty() {
         ctrl.borrow_mut()
@@ -6059,9 +6071,26 @@ pub fn spawn_group_admin_create(
     password: String,
     skip_admin: bool,
 ) {
+    {
+        let c = ctrl.borrow();
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
+            return;
+        }
+    }
     if nama.trim().is_empty() {
         ctrl.borrow_mut()
             .push_toast(ui, 2, "Nama grup kosong", "Masukkan nama grup baru.", "");
+        return;
+    }
+    let pin_trimmed = pin.trim().to_owned();
+    if pin_trimmed.len() != 4 || !pin_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        ctrl.borrow_mut().push_toast(
+            ui,
+            2,
+            "PIN tidak valid",
+            "PIN grup wajib tepat 4 digit angka.",
+            "",
+        );
         return;
     }
     let (rt, client, tx) = {
@@ -6070,7 +6099,7 @@ pub fn spawn_group_admin_create(
     };
     rt.spawn(async move {
         let res = client
-            .group_admin_create(&nama, &pin, &email, &password, skip_admin)
+            .group_admin_create(&nama, &pin_trimmed, &email, &password, skip_admin)
             .await;
         let _ = tx.send(UiEvent::GroupAdminMutated {
             title: "Grup Dibuat",
@@ -6086,6 +6115,12 @@ pub fn spawn_group_admin_rename(
     group_id: String,
     nama: String,
 ) {
+    {
+        let c = ctrl.borrow();
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
+            return;
+        }
+    }
     if nama.trim().is_empty() {
         ctrl.borrow_mut()
             .push_toast(ui, 2, "Nama grup kosong", "Masukkan nama baru untuk grup.", "");
@@ -6111,9 +6146,21 @@ pub fn spawn_group_admin_set_pin(
     group_id: String,
     pin: String,
 ) {
-    if pin.trim().len() < 4 {
-        ctrl.borrow_mut()
-            .push_toast(ui, 2, "PIN terlalu pendek", "PIN minimal 4 karakter.", "");
+    {
+        let c = ctrl.borrow();
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
+            return;
+        }
+    }
+    let pin_trimmed = pin.trim().to_owned();
+    if pin_trimmed.len() != 4 || !pin_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        ctrl.borrow_mut().push_toast(
+            ui,
+            2,
+            "PIN tidak valid",
+            "PIN grup wajib tepat 4 digit angka.",
+            "",
+        );
         return;
     }
     let (rt, client, tx) = {
@@ -6121,7 +6168,7 @@ pub fn spawn_group_admin_set_pin(
         (c.rt.clone(), c.client.clone(), c.tx.clone())
     };
     rt.spawn(async move {
-        let res = client.group_admin_set_pin(&group_id, &pin).await;
+        let res = client.group_admin_set_pin(&group_id, &pin_trimmed).await;
         let _ = tx.send(UiEvent::GroupAdminMutated {
             title: "PIN Grup Diperbarui",
             deleted_group_id: None,
@@ -6137,6 +6184,12 @@ pub fn spawn_group_admin_set_credentials(
     email: String,
     password: String,
 ) {
+    {
+        let c = ctrl.borrow();
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
+            return;
+        }
+    }
     if email.trim().is_empty() || password.is_empty() {
         ctrl.borrow_mut().push_toast(
             ui,
@@ -6194,6 +6247,9 @@ pub fn handle_master_request_delete_group(
 pub fn spawn_group_admin_remove(ctrl: &SharedController, group_id: String) {
     let (rt, client, tx) = {
         let c = ctrl.borrow();
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
+            return;
+        }
         (c.rt.clone(), c.client.clone(), c.tx.clone())
     };
     rt.spawn(async move {
@@ -6207,6 +6263,12 @@ pub fn spawn_group_admin_remove(ctrl: &SharedController, group_id: String) {
 }
 
 pub fn spawn_add_super_admin(ctrl: &SharedController, ui: &AppWindow, email: String) {
+    {
+        let c = ctrl.borrow();
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
+            return;
+        }
+    }
     let cleaned = email.trim().to_lowercase();
     if cleaned.is_empty() || !cleaned.contains('@') {
         ctrl.borrow_mut()
@@ -6250,6 +6312,9 @@ pub fn handle_master_request_revoke_super_admin(
 pub fn spawn_remove_super_admin(ctrl: &SharedController, email: String) {
     let (rt, client, tx) = {
         let c = ctrl.borrow();
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
+            return;
+        }
         (c.rt.clone(), c.client.clone(), c.tx.clone())
     };
     rt.spawn(async move {

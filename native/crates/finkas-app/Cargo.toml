@@ -1,6 +1,6 @@
 [package]
 name = "finkas-app"
-version = "2.0.0"
+version = "2.1.0"
 edition.workspace = true
 license = "MIT"
 description = "Finkas Native v2 — Pure Rust + Slint GUI"
@@ -40,6 +40,7 @@ slint = { version = "1.19", default-features = false, features = ["backend-andro
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["macros"] }
 
 [build-dependencies]
 slint-build = "1.19"

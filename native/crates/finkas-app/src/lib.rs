@@ -217,7 +217,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let icon = TrayNativeIcon::from_rgba(rgba, w, h).ok()?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Finkas v2.0.0")
+            .with_tooltip(format!("Finkas v{}", crate::controller::APP_VERSION))
             .with_icon(icon)
             .build()
             .ok()?;
@@ -234,7 +234,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         c.push_toast(
             &ui,
             0,
-            "Finkas Native v2.0.0 siap",
+            &format!("Finkas Native v{} siap", crate::controller::APP_VERSION),
             "Menghubungkan ke server & cache lokal...",
             "",
         );

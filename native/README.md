@@ -1,22 +1,22 @@
 # Finkas native builds
 
-Finkas v2.0.0 runs as a **100% pure Rust + Slint** application (`crates/finkas-app`) backed by the shared pure-Rust domain crate (`crates/finkas-core`). It targets **Windows**, **Linux**, and **Android** with a single process, no WebView/Chromium runtime, and instant startup (~25–50 MB RAM on desktop).
+Finkas v2.1.0 runs as a **100% pure Rust + Slint** application (`crates/finkas-app`) backed by the shared pure-Rust domain crate (`crates/finkas-core`). It targets **Windows**, **Linux**, and **Android** with a single process, no WebView/Chromium runtime, and instant startup (~11–60 MB RAM on desktop, including optional Low-RAM Software Mode).
 
-The legacy Tauri 2 shell (`src-tauri`, v1.2.0) remains in the workspace during the transition and still builds cleanly, while releases now publish `finkas-app` v2.0.0.
+The legacy Tauri 2 shell (`src-tauri`, v1.2.0) remains in the workspace during the transition and still builds cleanly, while releases now publish `finkas-app` v2.1.0.
 
 ## Workspace layout
 
 | Path | Purpose |
 | --- | --- |
 | `crates/finkas-core` | Shared pure-Rust domain logic: API proxy, SQLite WAL offline queue, vault, external URL validation, accounting, dues matrix, CSV/HTML exports, attachments, auto-backup, and GitHub updater. |
-| `crates/finkas-app` | Primary **Finkas v2.0.0** GUI (`finkas` desktop binary + `finkas_app` Android `cdylib`) built with Slint 1.19, motion engine, Kasi mascot, and native OS integration. |
+| `crates/finkas-app` | Primary **Finkas v2.1.0** GUI (`finkas` desktop binary + `finkas_app` Android `cdylib`) built with Slint 1.19, motion engine, Kasi mascot, and native OS integration. |
 | `packaging/windows` | Per-user Unicode NSIS installer script (`finkas.nsi`). |
 | `packaging/linux` | Freedesktop `.desktop` file and `package-linux.sh` (`.deb`, `.rpm`, portable `.tar.gz`). |
 | `packaging/android` | Self-contained Gradle + `NativeActivity` Android project (AGP 8.7.3, `id.finkas.app`). |
-| `src-tauri` | Legacy Tauri 2 shell (v1.2.0, kept building in workspace; not used for v2.0.0 release packages). |
+| `src-tauri` | Legacy Tauri 2 shell (v1.2.0, kept building in workspace; not used for v2.1.0 release packages). |
 | `releases/` | Release notes published with `v*-native` GitHub tags. |
 
-## Features (`finkas-app` v2.0.0)
+## Features (`finkas-app` v2.1.0)
 
 - **Responsive Desktop & Mobile Layouts:**
   - Desktop (`>= 860px`): Collapsible left sidebar, top bar with `Ctrl+K` Command Palette, main ledger canvas, docked right inspector, system tray icon, and 28px status bar.
@@ -28,7 +28,7 @@ The legacy Tauri 2 shell (`src-tauri`, v1.2.0) remains in the workspace during t
 ## Data and security
 
 - `crates/finkas-core` restricts API calls to the configured HTTPS origin, rejects redirects, and validates external links (WhatsApp, public Finkas origins, and GitHub releases).
-- **App data directory:** Both v1.x and v2.0.0 share `id.finkas.app` (`%LOCALAPPDATA%\id.finkas.app` on Windows, `${XDG_DATA_HOME:-~/.local/share}/id.finkas.app` on Linux, and Android `internal_data_path()`), preserving offline queues, preferences, and backup configuration across upgrades.
+- **App data directory:** Both v1.x and v2.x share `id.finkas.app` (`%LOCALAPPDATA%\id.finkas.app` on Windows, `${XDG_DATA_HOME:-~/.local/share}/id.finkas.app` on Linux, and Android `internal_data_path()`), preserving offline queues, preferences, and backup configuration across upgrades.
 - **Vault modes:** Windows uses Credential Manager (`os-keyring`). Linux uses Secret Service when available and can fall back to private files. **Android currently uses plaintext app-private files (`FileVault`)** until Keystore-backed storage is implemented.
 - **Local backups:** Auto-backup and JSON v2 snapshots store plaintext ledger and attachment data. Choose a private or encrypted directory.
 
@@ -80,10 +80,10 @@ The default API origin is `https://finkas.vercel.app`. Set `FINKAS_API_BASE_URL`
 
 ```powershell
 makensis `
-  "-DVERSION=2.0.0" `
+  "-DVERSION=2.1.0" `
   "-DBINARY=$PWD\native\target\release\finkas.exe" `
   "-DICON=$PWD\native\crates\finkas-app\assets\finkas.ico" `
-  "-DOUTFILE=$PWD\native\target\release\bundle\Finkas_2.0.0_x64-setup.exe" `
+  "-DOUTFILE=$PWD\native\target\release\bundle\Finkas_2.1.0_x64-setup.exe" `
   native\packaging\windows\finkas.nsi
 ```
 
@@ -92,7 +92,7 @@ makensis `
 ```sh
 native/packaging/linux/package-linux.sh \
   native/target/release/finkas \
-  2.0.0 \
+  2.1.0 \
   native/target/release/bundle
 ```
 
@@ -104,7 +104,7 @@ Requires JDK 21, Gradle 8.11.1, Android SDK (`platforms;android-36`, `platforms;
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
   -o native/packaging/android/app/src/main/jniLibs \
   build --manifest-path native/Cargo.toml -p finkas-app --lib --release
-gradle --project-dir native/packaging/android --no-daemon -PfinkasVersion=2.0.0 assembleDebug
+gradle --project-dir native/packaging/android --no-daemon -PfinkasVersion=2.1.0 assembleDebug
 ```
 
 ## CI releases

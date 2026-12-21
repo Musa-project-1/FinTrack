@@ -1664,8 +1664,13 @@ export component DownloadActionChip inherits Rectangle {
 
     sweep-timer := Timer {
         interval: 16ms;
-        running: root.phase == 1 && !Theme.reduced-motion;
+        running: root.phase == 1;
         triggered => {
+            if (Theme.reduced-motion) {
+                root.ring-deg = 0.0;
+                root.phase = 2;
+                return;
+            }
             root.ring-deg += 24.0;
             if (root.ring-deg >= 360.0) {
                 root.ring-deg = 0.0;
@@ -1779,7 +1784,7 @@ export component WaActionChip inherits Rectangle {
 
     fly-timer := Timer {
         interval: 220ms;
-        running: root.phase == 1 && !Theme.reduced-motion;
+        running: root.phase == 1;
         triggered => {
             root.phase = 2;
         }

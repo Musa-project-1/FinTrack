@@ -85,7 +85,7 @@ impl GoogleLoopbackSession {
 async fn handle_connection(mut stream: TcpStream, expected_state: &str) -> Option<String> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 1024];
-    let read_deadline = Instant::now() + Duration::from_secs(5);
+    let read_deadline = Instant::now() + Duration::from_secs(2);
     let mut header_end: Option<usize> = None;
     let mut content_len: usize = 0;
 
@@ -138,6 +138,21 @@ async fn handle_connection(mut stream: TcpStream, expected_state: &str) -> Optio
         return None;
     }
 
+    if let Some(host) = parse_header_value(&head, "host") {
+        let h = host.to_ascii_lowercase();
+        if !h.starts_with("127.0.0.1:") && h != "127.0.0.1" {
+            let _ = write_html_response(&mut stream, "400 Bad Request", "Host lokal tidak valid.", false).await;
+            return None;
+        }
+    }
+    if let Some(ct) = parse_header_value(&head, "content-type") {
+        let ct_lower = ct.to_ascii_lowercase();
+        if !ct_lower.starts_with("application/x-www-form-urlencoded") {
+            let _ = write_html_response(&mut stream, "415 Unsupported Media Type", "Format permintaan tidak didukung.", false).await;
+            return None;
+        }
+    }
+
     let body_end = (end + content_len).min(buf.len());
     let body_str = String::from_utf8_lossy(&buf[end..body_end]);
     let (token, state) = parse_form_token_and_state(&body_str);
@@ -179,6 +194,18 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|i| i + 4)
+}
+
+#[cfg(not(target_os = "android"))]
+fn parse_header_value<'a>(head: &'a str, target: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (name, val) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case(target) {
+            Some(val.trim())
+        } else {
+            None
+        }
+    })
 }
 
 #[cfg(not(target_os = "android"))]

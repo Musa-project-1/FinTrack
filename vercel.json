@@ -5,7 +5,8 @@
   "rewrites": [
     { "source": "/onboarding", "destination": "/onboarding.html" },
     { "source": "/privacy", "destination": "/privacy.html" },
-    { "source": "/offline", "destination": "/offline.html" }
+    { "source": "/offline", "destination": "/offline.html" },
+    { "source": "/native-auth", "destination": "/native-auth.html" }
   ],
   "buildCommand": "npm run build",
   "devCommand": "npx vite preview --host 127.0.0.1 --port $PORT",
@@ -153,6 +154,32 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/native-auth",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://oauth2.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self' http://127.0.0.1:*; frame-ancestors 'none'"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate, private"
+        }
+      ]
+    },
+    {
+      "source": "/native-auth.html",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://oauth2.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self' http://127.0.0.1:*; frame-ancestors 'none'"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate, private"
         }
       ]
     }

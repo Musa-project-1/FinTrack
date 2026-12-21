@@ -11,6 +11,7 @@ import { addTransaction, addBulkTransactions, editTransaction, deleteDocument } 
 import {
   changeSkippedMonth,
   setKasStart,
+  setMonthlyFee,
   setPaymentAccount,
   addMember,
   updateMemberStatus,
@@ -30,6 +31,7 @@ export { addTransaction, addBulkTransactions, editTransaction, deleteDocument } 
 export {
   changeSkippedMonth,
   setKasStart,
+  setMonthlyFee,
   setPaymentAccount,
   addMember,
   updateMemberStatus,
@@ -59,6 +61,7 @@ export const WRITE_HANDLERS: Record<string, GroupWriteHandler> = {
   addSkippedMonth: (gid, payload, headers) => changeSkippedMonth(gid, payload, headers, true),
   removeSkippedMonth: (gid, payload, headers) => changeSkippedMonth(gid, payload, headers, false),
   setKasStart,
+  setMonthlyFee,
   setPaymentAccount,
   catatAktivitas: noteClientAudit,
   restoreSnapshot

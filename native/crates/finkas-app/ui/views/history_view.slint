@@ -1,177 +1,522 @@
-import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../tokens.slint";
 import { Icon } from "../icons.slint";
-import { KineticCard } from "../motion.slint";
-import { HistoryRowItem } from "types.slint";
+import { DownloadActionChip, FinkasInput, KineticCard, SkeletonPulse, SlidingPillBar } from "../motion.slint";
+import { HistoryRowItem, SimpleOption } from "types.slint";
 
 export component HistoryView inherits VerticalLayout {
     in property <bool> cascade-entered: true;
+    in property <bool> is-desktop: true;
     in property <bool> is-admin: false;
     in property <bool> is-loading: false;
     in-out property <string> search-query: "";
-    in property <int> flow-filter: 0; // 0 = Semua, 1 = Masuk, 2 = Keluar
+    in-out property <int> flow-filter: 0; // 0 = Semua, 1 = Masuk, 2 = Keluar
+    in property <[SimpleOption]> category-options: [];
+    in property <string> selected-category-id: "";
+    in property <string> selected-category-label: "Semua Kategori";
+    in property <string> month-filter-label: "Semua Bulan";
+    in property <bool> month-filter-active: false;
+    in property <int> bulk-count: 0;
     in property <[HistoryRowItem]> rows: [];
     in property <string> selected-id: "";
 
     callback search-changed(string);
     callback flow-filter-changed(int);
+    callback category-filter-changed(string);
+    callback month-filter-stepped(int);
+    callback month-filter-cleared();
+    callback toggle-row-check(string);
+    callback toggle-select-all();
     callback row-clicked(string);
     callback export-csv();
     callback open-new-composer();
 
-    spacing: 14px;
+    property <bool> cat-menu-open: false;
 
+    spacing: 14px;
+    alignment: start;
+
+    // ── UNIFIED CARD: Header + Filters + Transaction List ───────────────────
     KineticCard {
         entered: root.cascade-entered;
         stagger-index: 0;
 
         VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+            padding: 0px;
+            spacing: 0px;
 
-            HorizontalLayout {
-                spacing: 10px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 2px;
-                    Text {
-                        text: "Riwayat Transaksi";
-                        font-size: 17px;
-                        font-weight: 800;
-                        color: Theme.text-main;
-                    }
-                    Text {
-                        text: root.rows.length + " transaksi ditampilkan · klik baris untuk membuka struk di inspektor";
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                    }
-                }
+            VerticalLayout {
+                padding: root.is-desktop ? 20px : 14px;
+                spacing: 12px;
 
-                Rectangle {
-                    height: 34px;
-                    border-radius: Theme.r-lg;
-                    background: csv-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 6px;
-                        Icon { y: 9px; name: "download"; size: 15px; tint: Theme.text-main; }
-                        Text { text: "Ekspor CSV"; font-size: 12px; font-weight: 700; color: Theme.text-main; vertical-alignment: center; }
-                    }
-                    csv-ta := TouchArea { mouse-cursor: pointer; clicked => { root.export-csv(); } }
-                }
-
-                if root.is-admin : Rectangle {
-                    height: 34px;
-                    border-radius: Theme.r-lg;
-                    background: Theme.accent;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 6px;
-                        Icon { y: 9px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
-                        Text { text: "Catat"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
-                    }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.open-new-composer(); } }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-
-                LineEdit {
-                    horizontal-stretch: 1;
-                    height: 34px;
-                    placeholder-text: "Cari ID, keterangan, anggota, kategori...";
-                    text <=> root.search-query;
-                    edited(t) => { root.search-changed(t); }
-                }
-
-                for f[idx] in ["Semua", "Masuk", "Keluar"] : Rectangle {
-                    height: 34px;
-                    min-width: 78px;
-                    border-radius: Theme.r-lg;
-                    background: root.flow-filter == idx ? Theme.accent-tint : Theme.surface-2;
-                    border-width: 1px;
-                    border-color: root.flow-filter == idx ? Theme.accent : Theme.border;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
                         Text {
-                            text: f;
+                            text: "Riwayat Transaksi";
+                            font-family: Theme.font-display;
+                            font-size: root.is-desktop ? 18px : 16px;
+                            font-weight: 700;
+                            letter-spacing: -0.3px;
+                            color: Theme.text-main;
+                        }
+                        Text {
+                            text: root.is-desktop
+                                ? root.rows.length + " transaksi ditampilkan · klik baris untuk membuka struk di inspektor"
+                                : root.rows.length + " transaksi ditampilkan";
                             font-size: 12px;
-                            font-weight: root.flow-filter == idx ? 700 : 600;
-                            color: root.flow-filter == idx ? Theme.accent-strong : Theme.text-muted;
-                            vertical-alignment: center;
-                            horizontal-alignment: center;
+                            color: Theme.text-muted;
+                            overflow: elide;
                         }
                     }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.flow-filter-changed(idx); } }
+
+                    if root.is-admin && root.rows.length > 0 : Rectangle {
+                        horizontal-stretch: 0;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: root.bulk-count > 0 ? Theme.accent-tint : (selall-ta.has-hover ? Theme.surface-2 : transparent);
+                        border-width: 1px;
+                        border-color: root.bulk-count > 0 ? Theme.accent-border : Theme.border.with-alpha(0.5);
+                        animate background { duration: Theme.t-fast; }
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            spacing: 5px;
+                            alignment: center;
+                            Icon {
+                                y: 9px;
+                                name: root.bulk-count > 0 ? "check" : "list";
+                                size: 13px;
+                                tint: root.bulk-count > 0 ? Theme.accent-strong : Theme.text-muted;
+                            }
+                            Text {
+                                text: root.bulk-count > 0 ? ("Pilih (" + root.bulk-count + ")") : "Pilih";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: root.bulk-count > 0 ? Theme.accent-strong : Theme.text-main;
+                                vertical-alignment: center;
+                            }
+                        }
+                        selall-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-select-all(); }
+                        }
+                    }
+
+                    // Animated DownloadActionChip for Ekspor CSV
+                    DownloadActionChip {
+                        horizontal-stretch: 0;
+                        compact: !root.is-desktop;
+                        label: "Ekspor CSV";
+                        done-label: "Terunduh";
+                        icon-name: "download";
+                        clicked => { root.export-csv(); }
+                    }
+                }
+
+                if root.is-desktop : HorizontalLayout {
+                    spacing: 10px;
+
+                    FinkasInput {
+                        horizontal-stretch: 1;
+                        input-height: 34px;
+                        leading-icon: "search";
+                        clearable: true;
+                        placeholder-text: "Cari ID, keterangan, anggota, kategori...";
+                        text <=> root.search-query;
+                        edited(t) => { root.search-changed(t); }
+                    }
+
+                    SlidingPillBar {
+                        horizontal-stretch: 0;
+                        active-index <=> root.flow-filter;
+                        item-min-width: 78px;
+                        bar-height: 34px;
+                        items: [
+                            { label: "Semua", icon: "" },
+                            { label: "Masuk", icon: "" },
+                            { label: "Keluar", icon: "" },
+                        ];
+                        selected(idx) => { root.flow-filter-changed(idx); }
+                    }
+                }
+
+                if !root.is-desktop : VerticalLayout {
+                    spacing: 8px;
+
+                    FinkasInput {
+                        input-height: 36px;
+                        leading-icon: "search";
+                        clearable: true;
+                        placeholder-text: "Cari ID, keterangan, anggota...";
+                        text <=> root.search-query;
+                        edited(t) => { root.search-changed(t); }
+                    }
+
+                    SlidingPillBar {
+                        active-index <=> root.flow-filter;
+                        item-min-width: 78px;
+                        bar-height: 34px;
+                        items: [
+                            { label: "Semua", icon: "" },
+                            { label: "Masuk", icon: "" },
+                            { label: "Keluar", icon: "" },
+                        ];
+                        selected(idx) => { root.flow-filter-changed(idx); }
+                    }
+                }
+
+                // Category & Month period filter row (collapses cleanly on 360px mobile)
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    // Month period stepper/chip
+                    Rectangle {
+                        horizontal-stretch: root.is-desktop ? 0 : 1;
+                        height: 30px;
+                        border-radius: 8px;
+                        background: root.month-filter-active ? Theme.accent-tint : Theme.surface-2;
+                        border-width: 1px;
+                        border-color: root.month-filter-active ? Theme.accent-border : Theme.border.with-alpha(0.45);
+                        HorizontalLayout {
+                            padding-left: 3px;
+                            padding-right: 3px;
+                            spacing: 2px;
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                width: 24px; height: 24px; y: 2px;
+                                border-radius: 6px;
+                                background: hm-prev.has-hover ? Theme.surface-3 : transparent;
+                                Icon { x: 5px; y: 5px; name: "chevron-left"; size: 13px; tint: Theme.text-main; }
+                                hm-prev := TouchArea { mouse-cursor: pointer; clicked => { root.month-filter-stepped(-1); } }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 88px;
+                                background: transparent;
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.month-filter-label;
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    font-weight: root.month-filter-active ? 700 : 600;
+                                    color: root.month-filter-active ? Theme.accent-strong : Theme.text-main;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (root.month-filter-active) {
+                                            root.month-filter-cleared();
+                                        } else {
+                                            root.month-filter-stepped(0);
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                width: 24px; height: 24px; y: 2px;
+                                border-radius: 6px;
+                                background: hm-next.has-hover ? Theme.surface-3 : transparent;
+                                Icon { x: 5px; y: 5px; name: "chevron-right"; size: 13px; tint: Theme.text-main; }
+                                hm-next := TouchArea { mouse-cursor: pointer; clicked => { root.month-filter-stepped(1); } }
+                            }
+                        }
+                    }
+
+                    // Category filter toggle chip
+                    Rectangle {
+                        horizontal-stretch: root.is-desktop ? 0 : 1;
+                        height: 30px;
+                        border-radius: 8px;
+                        background: root.selected-category-id != "" ? Theme.accent-tint : (cat-tog-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                        border-width: 1px;
+                        border-color: root.selected-category-id != "" ? Theme.accent-border : Theme.border.with-alpha(0.45);
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 9px;
+                            spacing: 5px;
+                            alignment: center;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.selected-category-label;
+                                font-size: 11.5px;
+                                font-weight: root.selected-category-id != "" ? 700 : 600;
+                                color: root.selected-category-id != "" ? Theme.accent-strong : Theme.text-main;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Icon {
+                                y: 8px;
+                                name: root.cat-menu-open ? "chevron-up" : "chevron-down";
+                                size: 12px;
+                                tint: root.selected-category-id != "" ? Theme.accent-strong : Theme.text-muted;
+                            }
+                        }
+                        cat-tog-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.cat-menu-open = !root.cat-menu-open; }
+                        }
+                    }
+
+                    if root.is-desktop : Rectangle { horizontal-stretch: 1; }
+                }
+
+                // Expandable Category chip strip
+                if root.cat-menu-open : Rectangle {
+                    border-radius: 10px;
+                    background: Theme.surface-2.with-alpha(0.65);
+                    border-width: 1px;
+                    border-color: Theme.border.with-alpha(0.5);
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 4px;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: 7px;
+                            background: root.selected-category-id == "" ? Theme.accent-tint : (call-ta.has-hover ? Theme.surface-3 : transparent);
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "Semua Kategori";
+                                    font-size: 11.5px;
+                                    font-weight: root.selected-category-id == "" ? 700 : 500;
+                                    color: root.selected-category-id == "" ? Theme.accent-strong : Theme.text-main;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            call-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.cat-menu-open = false;
+                                    root.category-filter-changed("");
+                                }
+                            }
+                        }
+                        for opt in root.category-options : Rectangle {
+                            height: 28px;
+                            border-radius: 7px;
+                            background: root.selected-category-id == opt.id ? Theme.accent-tint : (copt-ta.has-hover ? Theme.surface-3 : transparent);
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: opt.label;
+                                    font-size: 11.5px;
+                                    font-weight: root.selected-category-id == opt.id ? 700 : 500;
+                                    color: root.selected-category-id == opt.id ? Theme.accent-strong : Theme.text-main;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            copt-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.cat-menu-open = false;
+                                    root.category-filter-changed(opt.id);
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        }
-    }
 
-    KineticCard {
-        entered: root.cascade-entered;
-        stagger-index: 1;
+            // Whisper hairline separating Header from List
+            Rectangle { height: 1px; background: Theme.border.with-alpha(0.6); }
 
-        VerticalLayout {
-            padding: 0px;
+            if root.is-loading && root.rows.length == 0 : VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+                for sidx in [0, 1, 2, 3] : Rectangle {
+                    height: root.is-desktop ? 62px : 64px;
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border.with-alpha(0.45);
+                    }
+                    HorizontalLayout {
+                        padding-left: root.is-desktop ? 20px : 14px;
+                        padding-right: root.is-desktop ? 20px : 14px;
+                        spacing: root.is-desktop ? 12px : 10px;
+                        alignment: start;
+                        SkeletonPulse { y: 15px; width: 32px; height: 32px; corner-radius: 9px; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+                            SkeletonPulse { width: 190px; height: 14px; corner-radius: 6px; }
+                            SkeletonPulse { width: 130px; height: 11px; corner-radius: 5px; }
+                        }
+                        SkeletonPulse { y: 22px; width: 88px; height: 16px; corner-radius: 6px; }
+                    }
+                }
+            }
 
-            if root.rows.length == 0 : Rectangle {
-                height: 120px;
+            if !root.is-loading && root.rows.length == 0 : VerticalLayout {
+                padding-top: 32px;
+                padding-bottom: 36px;
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 10px;
+                alignment: center;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: 14px;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border.with-alpha(0.6);
+                        Icon {
+                            x: 13px;
+                            y: 13px;
+                            name: "history";
+                            size: 22px;
+                            tint: Theme.text-muted;
+                        }
+                    }
+                }
+
                 Text {
-                    text: root.is-loading ? "Memuat riwayat transaksi..." : "Belum ada transaksi yang sesuai filter.";
-                    font-size: 13px;
+                    text: "Belum ada transaksi untuk filter ini";
+                    font-family: Theme.font-display;
+                    font-size: 14.5px;
+                    font-weight: 700;
+                    color: Theme.text-main;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "Coba ubah kata kunci pencarian atau pilih filter arus kas lainnya.";
+                    font-size: 12px;
                     color: Theme.text-muted;
                     horizontal-alignment: center;
-                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                if root.is-admin : HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 9px;
+                        background: hist-empty-cta.has-hover ? Theme.accent-strong : Theme.accent;
+                        animate background { duration: Theme.t-fast; }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 6px;
+                            alignment: center;
+                            Icon { y: 10px; name: "plus"; size: 14px; tint: Theme.accent-ink; }
+                            Text {
+                                text: "Catat Transaksi";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: Theme.accent-ink;
+                                vertical-alignment: center;
+                            }
+                        }
+                        hist-empty-cta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-new-composer(); }
+                        }
+                    }
                 }
             }
 
             for row in root.rows : Rectangle {
-                height: 60px;
+                min-height: root.is-desktop ? 62px : 64px;
                 background: row.id-transaksi == root.selected-id
-                    ? Theme.accent-tint
-                    : (r-ta.has-hover ? Theme.surface-2 : transparent);
+                    ? Theme.accent-tint.with-alpha(Theme.dark-mode ? 0.35 : 0.48)
+                    : (r-ta.has-hover ? Theme.surface-2.with-alpha(0.55) : transparent);
+                animate background { duration: Theme.t-fast; }
+
+                if row.id-transaksi == root.selected-id : Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 3px;
+                    height: parent.height;
+                    background: Theme.accent;
+                }
 
                 Rectangle {
                     y: parent.height - 1px;
                     width: parent.width;
                     height: 1px;
-                    background: Theme.border;
+                    background: Theme.border.with-alpha(0.45);
                 }
 
                 r-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
                     mouse-cursor: pointer;
                     clicked => { root.row-clicked(row.id-transaksi); }
                 }
 
                 HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    spacing: 12px;
+                    padding-left: root.is-desktop ? 20px : 14px;
+                    padding-right: root.is-desktop ? 20px : 14px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: root.is-desktop ? 12px : 10px;
 
-                    // Flow indicator chip (neutral for outflow!)
-                    Rectangle {
-                        y: 14px;
-                        width: 32px;
-                        height: 32px;
-                        border-radius: Theme.r-md;
-                        background: row.is-income ? Theme.income-bg : Theme.surface-2;
-                        border-width: 1px;
-                        border-color: row.is-income ? Theme.income-border : Theme.border;
-                        Text {
-                            text: row.is-income ? "+" : "−";
-                            font-family: Theme.font-mono;
-                            font-size: 16px;
-                            font-weight: 800;
-                            color: row.is-income ? Theme.income : Theme.text-main;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                    // Admin bulk-delete checkbox
+                    if root.is-admin : VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            background: transparent;
+                            Rectangle {
+                                x: 3px; y: 3px;
+                                width: 18px;
+                                height: 18px;
+                                border-radius: 5px;
+                                background: row.checked ? Theme.danger : Theme.surface;
+                                border-width: 1.5px;
+                                border-color: row.checked ? Theme.danger : Theme.border-strong.with-alpha(0.75);
+                                animate background, border-color { duration: Theme.t-fast; }
+                                if row.checked : Icon {
+                                    x: 2px; y: 2px;
+                                    name: "check";
+                                    size: 12px;
+                                    stroke-width: 2.6px;
+                                    tint: Theme.danger-ink;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-row-check(row.id-transaksi); }
+                            }
+                        }
+                    }
+
+                    // Borderless soft flow badge (neutral for outflow!)
+                    VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        Rectangle {
+                            width: 32px;
+                            height: 32px;
+                            border-radius: 9px;
+                            background: row.is-income ? Theme.income-bg : Theme.surface-2;
+                            Icon {
+                                x: 8px;
+                                y: 8px;
+                                name: row.is-income ? "arrow-down-left" : "arrow-up-right";
+                                size: 16px;
+                                tint: row.is-income ? Theme.income-strong : Theme.text-main;
+                            }
                         }
                     }
 
@@ -183,24 +528,25 @@ export component HistoryView inherits VerticalLayout {
                         HorizontalLayout {
                             spacing: 6px;
                             Text {
+                                horizontal-stretch: 1;
                                 text: row.keterangan;
-                                font-size: 13px;
-                                font-weight: 700;
+                                font-size: root.is-desktop ? 13.5px : 13px;
+                                font-weight: 600;
                                 color: Theme.text-main;
                                 overflow: elide;
                             }
                             if row.is-pending : Rectangle {
+                                horizontal-stretch: 0;
                                 height: 18px; y: 1px;
-                                border-radius: Theme.r-xs;
+                                border-radius: Theme.r-pill;
                                 background: Theme.warning-bg;
-                                border-width: 1px;
-                                border-color: Theme.warning-border;
                                 HorizontalLayout {
-                                    padding-left: 5px; padding-right: 5px;
-                                    Text { text: "Antrean"; font-size: 9.5px; font-weight: 700; color: Theme.warning; vertical-alignment: center; }
+                                    padding-left: 7px; padding-right: 7px;
+                                    Text { text: "Antrean"; font-size: 10.5px; font-weight: 600; color: Theme.warning; vertical-alignment: center; }
                                 }
                             }
                             if row.has-attachment : Icon {
+                                horizontal-stretch: 0;
                                 y: 2px;
                                 name: "paperclip";
                                 size: 13px;
@@ -211,29 +557,30 @@ export component HistoryView inherits VerticalLayout {
                         Text {
                             text: row.date-text + " · " + row.kategori-name
                                 + (row.anggota-name != "" ? " · " + row.anggota-name : "")
-                                + (row.period-text != "" ? " · " + row.period-text : "");
+                                + (root.is-desktop && row.period-text != "" ? " · " + row.period-text : "");
                             font-size: 11.5px;
                             color: Theme.text-muted;
                             overflow: elide;
                         }
                     }
 
-                    // Amount: green for inflow, strictly NEUTRAL Theme.text-main + true minus for outflow
+                    // Amount: income tone for inflow, strictly NEUTRAL Theme.text-main + true minus for outflow
                     VerticalLayout {
+                        horizontal-stretch: 0;
                         alignment: center;
                         spacing: 2px;
                         Text {
                             text: Theme.privacy-mode ? "Rp ••••••" : row.amount-text;
                             font-family: Theme.font-mono;
-                            font-size: 13.5px;
-                            font-weight: 800;
-                            color: row.is-income ? Theme.income : Theme.text-main;
+                            font-size: root.is-desktop ? 13px : 12.5px;
+                            font-weight: 600;
+                            color: row.is-income ? Theme.income-strong : Theme.text-main;
                             horizontal-alignment: right;
                         }
                         Text {
                             text: row.id-transaksi;
                             font-family: Theme.font-mono;
-                            font-size: 10px;
+                            font-size: 11px;
                             color: Theme.text-faint;
                             horizontal-alignment: right;
                         }

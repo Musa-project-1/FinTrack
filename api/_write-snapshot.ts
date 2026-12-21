@@ -11,6 +11,7 @@
 import type { Anggota, FirestoreDoc, FirestoreHeaders, Kategori, SnapshotData, SnapshotEnvelope, Transaksi } from '../src/types/finkas.d.ts';
 import type { FirestoreWrite } from './_sa.ts';
 import { Buffer } from 'node:buffer';
+import { parseMonthlyFeeInput, resolveMonthlyFee } from '../src/svelte/core/config.ts';
 import { normalizePaymentAccount, validatePaymentAccount } from '../src/svelte/core/payment-account.ts';
 import {
   FIRESTORE_BASE,
@@ -205,6 +206,16 @@ export function validateSnapshot(raw: Record<string, unknown> & {data?: Record<s
     rawKasStart = String(rawKasStartInput).trim();
   }
 
+  const rawMonthlyFeeInput = data.monthlyFee ?? raw.monthlyFee;
+  let monthlyFee: number | undefined;
+  if (rawMonthlyFeeInput !== undefined && rawMonthlyFeeInput !== null && rawMonthlyFeeInput !== '') {
+    const parsedFee = parseMonthlyFeeInput(rawMonthlyFeeInput);
+    if ('error' in parsedFee) {
+      return { valid: false, error: `Nominal iuran di snapshot tidak valid: ${parsedFee.error}` };
+    }
+    monthlyFee = parsedFee.value;
+  }
+
   if (data.paymentAccount != null && validatePaymentAccount(data.paymentAccount)) {
     return { valid: false, error: 'Pengaturan rekening di snapshot tidak valid.' };
   }
@@ -384,6 +395,7 @@ export function validateSnapshot(raw: Record<string, unknown> & {data?: Record<s
       transaksi: normalizedTransaksi,
       skippedMonths,
       kasStart: rawKasStart,
+      ...(monthlyFee !== undefined ? { monthlyFee } : {}),
       ...(paymentAccount ? { paymentAccount } : {}),
       attachments: validAttachments,
       operations: validOperations
@@ -472,6 +484,7 @@ export async function exportSnapshot(gid: string, payloadOrHeaders: Record<strin
     const s = settings;
     const skippedMonths = Array.isArray(s?.skippedMonths) ? s.skippedMonths : [];
     const kasStart = s?.kasStart || '';
+    const monthlyFee = resolveMonthlyFee(s?.monthlyFee);
     const gname = groupDocInfo?.nama || gid;
 
     const snapshot: SnapshotEnvelope = {
@@ -494,6 +507,7 @@ export async function exportSnapshot(gid: string, payloadOrHeaders: Record<strin
         transaksi,
         skippedMonths,
         kasStart,
+        monthlyFee,
         ...(s?.paymentAccount ? { paymentAccount: s.paymentAccount } : {}),
         attachments,
         operations
@@ -538,7 +552,7 @@ export async function restoreSnapshot(gid: string, payload: Record<string, any> 
     return fail(validated.error);
   }
 
-  const { anggota, kategori, transaksi, skippedMonths, kasStart, paymentAccount, attachments, operations } = validated.data;
+  const { anggota, kategori, transaksi, skippedMonths, kasStart, monthlyFee, paymentAccount, attachments, operations } = validated.data;
   const timestamp = nowIso();
   const idOf = (doc: {name?: string}) => String(doc.name || '').split('/').pop() || '';
 
@@ -674,6 +688,7 @@ export async function restoreSnapshot(gid: string, payload: Record<string, any> 
 
   // Restoring a cash ledger across groups must retain the target group's transfer account.
   const settings: Record<string, any> = { skippedMonths, kasStart: kasStart || '' };
+  if (monthlyFee !== undefined) settings.monthlyFee = monthlyFee;
   if (paymentAccount && sourceGid === gid) settings.paymentAccount = paymentAccount;
   await fsPatch(settingsDoc(gid), settings, headers, Object.keys(settings));
 

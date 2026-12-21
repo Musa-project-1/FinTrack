@@ -1,7 +1,7 @@
-import { AboutSlint, CheckBox, LineEdit } from "std-widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "../tokens.slint";
 import { Icon } from "../icons.slint";
-import { KineticCard, SlidingPillBar } from "../motion.slint";
+import { FinkasInput, FinkasToggle, KineticCard, SlidingPillBar } from "../motion.slint";
 
 component SettingBtn inherits Rectangle {
     in property <string> label: "";
@@ -10,20 +10,20 @@ component SettingBtn inherits Rectangle {
     in property <bool> enabled-btn: true;
     callback clicked();
 
+    horizontal-stretch: 0;
     height: 36px;
-    border-radius: Theme.r-lg;
+    border-radius: 10px;
     background: !root.enabled-btn ? Theme.surface-2
         : root.primary ? (ta.has-hover ? Theme.accent-strong : Theme.accent)
         : (ta.has-hover ? Theme.surface-3 : Theme.surface-2);
-    border-width: 1px;
-    border-color: !root.enabled-btn ? Theme.border
-        : root.primary ? Theme.accent
-        : Theme.border;
+    border-width: !root.enabled-btn ? 1px : 0px;
+    border-color: Theme.border.with-alpha(0.55);
     opacity: root.enabled-btn ? 1.0 : 0.48;
+    animate background { duration: Theme.t-fast; }
 
     HorizontalLayout {
-        padding-left: 13px;
-        padding-right: 13px;
+        padding-left: 14px;
+        padding-right: 14px;
         spacing: 6px;
         alignment: center;
         if root.icon != "" : Icon {
@@ -36,7 +36,7 @@ component SettingBtn inherits Rectangle {
         Text {
             text: root.label;
             font-size: 12px;
-            font-weight: 700;
+            font-weight: 600;
             color: !root.enabled-btn ? Theme.text-muted
                 : root.primary ? Theme.accent-ink : Theme.text-main;
             vertical-alignment: center;
@@ -47,6 +47,130 @@ component SettingBtn inherits Rectangle {
         enabled: root.enabled-btn;
         mouse-cursor: root.enabled-btn ? pointer : default;
         clicked => { root.clicked(); }
+    }
+}
+
+component SettingToggleRow inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <string> icon: "";
+    in property <string> badge: "";
+    in property <bool> checked: false;
+    in property <bool> show-divider: true;
+    callback toggled();
+
+    background: row-ta.has-hover ? Theme.surface-2.with-alpha(0.55) : transparent;
+    border-radius: 10px;
+    animate background { duration: Theme.t-fast; }
+
+    VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            padding-top: 11px;
+            padding-bottom: 11px;
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 12px;
+
+            if root.icon != "" : Rectangle {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 0;
+                width: 34px;
+                height: 34px;
+                border-radius: 9px;
+                background: root.checked ? Theme.accent-tint : Theme.surface-2;
+                border-width: 1px;
+                border-color: root.checked ? Theme.accent-border.with-alpha(0.45) : Theme.border.with-alpha(0.35);
+                animate background, border-color { duration: Theme.t-fast; }
+                Icon {
+                    x: 9px;
+                    y: 9px;
+                    name: root.icon;
+                    size: 16px;
+                    tint: root.checked ? Theme.accent-strong : Theme.text-muted;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 7px;
+                    Text {
+                        text: root.title;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.text-main;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.badge != "" : Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        horizontal-stretch: 0;
+                        height: 19px;
+                        border-radius: 6px;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border.with-alpha(0.65);
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            Text {
+                                text: root.badge;
+                                font-family: Theme.font-mono;
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if root.subtitle != "" : Text {
+                    text: root.subtitle;
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 0;
+                width: 38px;
+                height: 22px;
+                border-radius: 11px;
+                background: root.checked ? Theme.accent : Theme.surface-3;
+                animate background { duration: Theme.t-fast; }
+
+                Rectangle {
+                    x: root.checked ? 19px : 3px;
+                    y: 3px;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: root.checked ? Theme.accent-ink : Theme.surface;
+                    animate x {
+                        duration: Theme.reduced-motion ? 0ms : Theme.t-fast;
+                        easing: cubic-bezier(0.22, 1, 0.36, 1);
+                    }
+                }
+            }
+        }
+
+        if root.show-divider : Rectangle {
+            height: 1px;
+            background: Theme.border.with-alpha(0.45);
+        }
+    }
+
+    row-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
     }
 }
 
@@ -62,6 +186,8 @@ export component SettingsView inherits VerticalLayout {
     in property <bool> privacy-persisted: false;
     in-out property <bool> auto-privacy-blur: false;
     in-out property <bool> kasi-visible: true;
+    in property <bool> low-ram-mode: false;
+    in property <bool> low-ram-restart-needed: false;
 
     // Auto-Backup
     in-out property <bool> backup-enabled: false;
@@ -91,6 +217,8 @@ export component SettingsView inherits VerticalLayout {
     callback toggle-reduced-motion();
     callback toggle-ambient();
     callback toggle-kasi();
+    callback toggle-low-ram-mode();
+    callback restart-app-requested();
 
     callback pick-backup-folder();
     callback save-backup-config(bool, string, string);
@@ -101,78 +229,309 @@ export component SettingsView inherits VerticalLayout {
 
     callback check-updates();
     callback open-release-url();
+    callback open-login-requested();
 
-    spacing: 14px;
+    spacing: 16px;
+
+    // ── Editorial Page Header ─────────────────────────────────────────────────
+    if root.is-desktop : HorizontalLayout {
+        spacing: 12px;
+        alignment: space-between;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            Text {
+                text: "Pengaturan";
+                font-family: Theme.font-display;
+                font-size: 22px;
+                font-weight: 700;
+                letter-spacing: -0.4px;
+                color: Theme.text-main;
+            }
+            Text {
+                text: "Kelola tampilan, privasi, cadangan lokal, dan pembaruan aplikasi.";
+                font-size: 12.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+        if root.active-group-name != "" : Rectangle {
+            y: (parent.height - self.height) / 2;
+            horizontal-stretch: 0;
+            height: 28px;
+            border-radius: Theme.r-pill;
+            background: Theme.accent-tint;
+            border-width: 1px;
+            border-color: Theme.accent-border.with-alpha(0.45);
+            HorizontalLayout {
+                padding-left: 11px;
+                padding-right: 11px;
+                spacing: 6px;
+                alignment: center;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: "wallet";
+                    size: 13px;
+                    tint: Theme.accent-strong;
+                }
+                Text {
+                    text: root.active-group-name;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.accent-strong;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+    if !root.is-desktop : VerticalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            spacing: 3px;
+            Text {
+                text: "Pengaturan";
+                font-family: Theme.font-display;
+                font-size: 22px;
+                font-weight: 700;
+                letter-spacing: -0.4px;
+                color: Theme.text-main;
+            }
+            Text {
+                text: "Kelola tampilan, privasi, cadangan lokal, dan pembaruan aplikasi.";
+                font-size: 12.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+        if root.active-group-name != "" : HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                horizontal-stretch: 0;
+                height: 26px;
+                border-radius: Theme.r-pill;
+                background: Theme.accent-tint;
+                border-width: 1px;
+                border-color: Theme.accent-border.with-alpha(0.45);
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    alignment: center;
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        name: "wallet";
+                        size: 13px;
+                        tint: Theme.accent-strong;
+                    }
+                    Text {
+                        text: root.active-group-name;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: Theme.accent-strong;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
 
     // ── 1. Tampilan, Animasi & Privasi ────────────────────────────────────────
     KineticCard {
         entered: root.cascade-entered;
         stagger-index: 0;
         VerticalLayout {
-            padding: 20px;
-            spacing: 14px;
+            padding: root.is-desktop ? 22px : 16px;
+            spacing: 16px;
 
             Text {
                 text: "Tampilan, Animasi & Privasi";
+                font-family: Theme.font-display;
                 font-size: 16px;
-                font-weight: 800;
+                font-weight: 700;
+                letter-spacing: -0.3px;
                 color: Theme.text-main;
             }
 
-            // Palette swatches
+            // Palette swatches (borderless calm fills)
             VerticalLayout {
-                spacing: 6px;
+                spacing: 7px;
                 Text {
                     text: "Palet Warna";
                     font-size: 12px;
-                    font-weight: 700;
+                    font-weight: 600;
                     color: Theme.text-muted;
                 }
-                HorizontalLayout {
+                if root.is-desktop : HorizontalLayout {
                     spacing: 8px;
                     for p[idx] in [
-                        { label: "Cobalt", swatch: #0047E0 },
-                        { label: "Terracotta", swatch: #C84628 },
-                        { label: "Charcoal", swatch: #181A20 },
-                        { label: "Indigo", swatch: #4338CA },
+                        { label: "Cobalt Anchor", side: #0C1424, hero: #1D4ED8 },
+                        { label: "Warm Emerald", side: #EBE6DD, hero: #0E6245 },
+                        { label: "Obsidian Card", side: #F6F8FB, hero: #11131B },
+                        { label: "Indigo Pulse", side: #111026, hero: #4338CA },
                     ] : Rectangle {
                         horizontal-stretch: 1;
-                        height: 38px;
-                        border-radius: Theme.r-lg;
-                        background: Theme.palette-index == idx ? Theme.accent-tint : Theme.surface-2;
+                        height: 44px;
+                        border-radius: 10px;
+                        background: Theme.palette-index == idx ? Theme.accent-tint : (pd-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : Theme.surface-2);
                         border-width: Theme.palette-index == idx ? 1.5px : 1px;
-                        border-color: Theme.palette-index == idx ? Theme.accent : Theme.border;
+                        border-color: Theme.palette-index == idx ? Theme.accent : Theme.border.with-alpha(0.5);
+                        animate background, border-color { duration: Theme.t-fast; }
                         HorizontalLayout {
                             alignment: center;
-                            spacing: 7px;
+                            spacing: 8px;
+                            padding-left: 8px;
+                            padding-right: 8px;
                             Rectangle {
-                                y: 12px; width: 14px; height: 14px; border-radius: 7px;
-                                background: p.swatch;
-                                border-width: 1px; border-color: rgba(255,255,255,0.4);
+                                y: (parent.height - 14px) / 2;
+                                width: 23px;
+                                height: 14px;
+                                background: transparent;
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0.5px;
+                                    width: 13px;
+                                    height: 13px;
+                                    border-radius: 6.5px;
+                                    background: p.side;
+                                    border-width: 1px;
+                                    border-color: Theme.border-strong;
+                                }
+                                Rectangle {
+                                    x: 9.5px;
+                                    y: 0.5px;
+                                    width: 13px;
+                                    height: 13px;
+                                    border-radius: 6.5px;
+                                    background: p.hero;
+                                    border-width: 1px;
+                                    border-color: Theme.surface;
+                                }
                             }
                             Text {
                                 text: p.label;
                                 font-size: 12px;
-                                font-weight: Theme.palette-index == idx ? 800 : 600;
-                                color: Theme.text-main;
+                                font-weight: Theme.palette-index == idx ? 700 : 500;
+                                color: Theme.palette-index == idx ? Theme.accent-strong : Theme.text-main;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
-                        TouchArea {
+                        pd-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.select-palette(idx); }
+                        }
+                    }
+                }
+                if !root.is-desktop : VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for p[idx] in [
+                            { label: "Cobalt Anchor", side: #0C1424, hero: #1D4ED8, pid: 0 },
+                            { label: "Warm Emerald", side: #EBE6DD, hero: #0E6245, pid: 1 },
+                        ] : Rectangle {
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            border-radius: 10px;
+                            background: Theme.palette-index == p.pid ? Theme.accent-tint : Theme.surface-2;
+                            border-width: Theme.palette-index == p.pid ? 1.5px : 1px;
+                            border-color: Theme.palette-index == p.pid ? Theme.accent : Theme.border.with-alpha(0.5);
+                            animate background, border-color { duration: Theme.t-fast; }
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 7px;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Rectangle {
+                                    y: (parent.height - 14px) / 2;
+                                    width: 23px;
+                                    height: 14px;
+                                    background: transparent;
+                                    Rectangle {
+                                        x: 0px;
+                                        y: 0.5px;
+                                        width: 13px;
+                                        height: 13px;
+                                        border-radius: 6.5px;
+                                        background: p.side;
+                                        border-width: 1px;
+                                        border-color: Theme.border-strong;
+                                    }
+                                    Rectangle {
+                                        x: 9.5px;
+                                        y: 0.5px;
+                                        width: 13px;
+                                        height: 13px;
+                                        border-radius: 6.5px;
+                                        background: p.hero;
+                                        border-width: 1px;
+                                        border-color: Theme.surface;
+                                    }
+                                }
+                                Text { text: p.label; font-size: 11.5px; font-weight: Theme.palette-index == p.pid ? 700 : 500; color: Theme.palette-index == p.pid ? Theme.accent-strong : Theme.text-main; vertical-alignment: center; overflow: elide; }
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.select-palette(p.pid); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for p[idx] in [
+                            { label: "Obsidian Card", side: #F6F8FB, hero: #11131B, pid: 2 },
+                            { label: "Indigo Pulse", side: #111026, hero: #4338CA, pid: 3 },
+                        ] : Rectangle {
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            border-radius: 10px;
+                            background: Theme.palette-index == p.pid ? Theme.accent-tint : Theme.surface-2;
+                            border-width: Theme.palette-index == p.pid ? 1.5px : 1px;
+                            border-color: Theme.palette-index == p.pid ? Theme.accent : Theme.border.with-alpha(0.5);
+                            animate background, border-color { duration: Theme.t-fast; }
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 7px;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Rectangle {
+                                    y: (parent.height - 14px) / 2;
+                                    width: 23px;
+                                    height: 14px;
+                                    background: transparent;
+                                    Rectangle {
+                                        x: 0px;
+                                        y: 0.5px;
+                                        width: 13px;
+                                        height: 13px;
+                                        border-radius: 6.5px;
+                                        background: p.side;
+                                        border-width: 1px;
+                                        border-color: Theme.border-strong;
+                                    }
+                                    Rectangle {
+                                        x: 9.5px;
+                                        y: 0.5px;
+                                        width: 13px;
+                                        height: 13px;
+                                        border-radius: 6.5px;
+                                        background: p.hero;
+                                        border-width: 1px;
+                                        border-color: Theme.surface;
+                                    }
+                                }
+                                Text { text: p.label; font-size: 11.5px; font-weight: Theme.palette-index == p.pid ? 700 : 500; color: Theme.palette-index == p.pid ? Theme.accent-strong : Theme.text-main; vertical-alignment: center; overflow: elide; }
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.select-palette(p.pid); } }
                         }
                     }
                 }
             }
 
             // Theme Mode & Number Format
-            HorizontalLayout {
+            if root.is-desktop : HorizontalLayout {
                 spacing: 14px;
                 VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 6px;
-                    Text { text: "Mode Tema"; font-size: 12px; font-weight: 700; color: Theme.text-muted; }
+                    Text { text: "Mode Tema"; font-size: 12px; font-weight: 600; color: Theme.text-muted; }
                     SlidingPillBar {
                         active-index <=> root.theme-mode;
                         item-min-width: 78px;
@@ -187,7 +546,37 @@ export component SettingsView inherits VerticalLayout {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 6px;
-                    Text { text: "Format Nominal"; font-size: 12px; font-weight: 700; color: Theme.text-muted; }
+                    Text { text: "Format Nominal"; font-size: 12px; font-weight: 600; color: Theme.text-muted; }
+                    SlidingPillBar {
+                        active-index <=> root.compact-mode;
+                        item-min-width: 84px;
+                        items: [
+                            { label: "Lengkap", icon: "" },
+                            { label: "Ringkas", icon: "" },
+                        ];
+                        selected(i) => { root.set-compact-mode(i); }
+                    }
+                }
+            }
+            if !root.is-desktop : VerticalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Mode Tema"; font-size: 12px; font-weight: 600; color: Theme.text-muted; }
+                    SlidingPillBar {
+                        active-index <=> root.theme-mode;
+                        item-min-width: 72px;
+                        items: [
+                            { label: "Terang", icon: "sun" },
+                            { label: "Gelap", icon: "moon" },
+                            { label: "Otomatis", icon: "sparkle" },
+                        ];
+                        selected(i) => { root.set-theme-mode(i); }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Format Nominal"; font-size: 12px; font-weight: 600; color: Theme.text-muted; }
                     SlidingPillBar {
                         active-index <=> root.compact-mode;
                         item-min-width: 84px;
@@ -200,35 +589,92 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
-            Rectangle { height: 1px; background: Theme.border; }
+            Rectangle { height: 1px; background: Theme.border.with-alpha(0.5); }
 
-            // Privacy & Motion switches
+            // Privacy & Motion switches (SettingToggleRow, Rust-controlled)
             VerticalLayout {
-                spacing: 8px;
-                CheckBox {
-                    text: "Mode Privasi — sembunyikan seluruh nominal Rupiah (Ctrl+Shift+P)";
+                spacing: 0px;
+                SettingToggleRow {
+                    title: "Mode Privasi";
+                    subtitle: "Sembunyikan seluruh nominal Rupiah di layar";
+                    icon: "eye";
+                    badge: "Ctrl+Shift+P";
                     checked: root.privacy-persisted;
                     toggled => { root.toggle-privacy(); }
                 }
-                CheckBox {
-                    text: "Samarkan otomatis saat jendela kehilangan fokus (tanpa mengubah preferensi tersimpan)";
+                SettingToggleRow {
+                    title: "Samarkan Saat Tidak Aktif";
+                    subtitle: "Samarkan otomatis saat jendela kehilangan fokus tanpa mengubah preferensi tersimpan";
+                    icon: "lock";
                     checked: root.auto-privacy-blur;
                     toggled => { root.toggle-auto-privacy-blur(); }
                 }
-                CheckBox {
-                    text: "Kurangi animasi (Reduced Motion)";
+                SettingToggleRow {
+                    title: "Kurangi Animasi";
+                    subtitle: "Minimalkan transisi gerak (Reduced Motion) di seluruh aplikasi";
+                    icon: "sparkle";
                     checked: Theme.reduced-motion;
                     toggled => { root.toggle-reduced-motion(); }
                 }
-                CheckBox {
-                    text: "Latar Ambient Aurora";
+                SettingToggleRow {
+                    title: "Latar Ambient Aurora";
+                    subtitle: "Efek cahaya lembut di belakang kartu workspace";
+                    icon: "sun";
                     checked: Theme.ambient-enabled;
                     toggled => { root.toggle-ambient(); }
                 }
-                CheckBox {
-                    text: "Tampilkan maskot Kasi di sudut workspace";
+                SettingToggleRow {
+                    title: "Maskot Kasi";
+                    subtitle: "Tampilkan pendamping Kasi di sudut workspace";
+                    icon: "heart";
                     checked: root.kasi-visible;
+                    show-divider: root.is-desktop;
                     toggled => { root.toggle-kasi(); }
+                }
+                if root.is-desktop : SettingToggleRow {
+                    title: "Mode Hemat RAM (Software Renderer)";
+                    subtitle: "Matikan akselerasi GPU agar konsumsi RAM ekstra rendah. Blur kaca dinonaktifkan; berlaku setelah mulai ulang.";
+                    icon: "settings";
+                    badge: "~15 MB";
+                    checked: root.low-ram-mode;
+                    show-divider: false;
+                    toggled => { root.toggle-low-ram-mode(); }
+                }
+            }
+
+            if root.is-desktop && root.low-ram-restart-needed : Rectangle {
+                border-radius: 11px;
+                background: Theme.accent-tint;
+                border-width: 1px;
+                border-color: Theme.accent-border.with-alpha(0.65);
+
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        name: "sync";
+                        size: 16px;
+                        tint: Theme.accent-strong;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.low-ram-mode
+                            ? "Mode Hemat RAM aktif untuk sesi berikutnya. Mulai ulang aplikasi untuk menerapkan."
+                            : "Akselerasi GPU 60 FPS aktif untuk sesi berikutnya. Mulai ulang aplikasi untuk menerapkan.";
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: Theme.text-main;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    SettingBtn {
+                        label: "Mulai Ulang Sekarang";
+                        icon: "sync";
+                        primary: true;
+                        clicked => { root.restart-app-requested(); }
+                    }
                 }
             }
         }
@@ -239,17 +685,19 @@ export component SettingsView inherits VerticalLayout {
         entered: root.cascade-entered;
         stagger-index: 1;
         VerticalLayout {
-            padding: 20px;
-            spacing: 12px;
+            padding: root.is-desktop ? 22px : 16px;
+            spacing: 14px;
 
-            HorizontalLayout {
+            if root.is-desktop : HorizontalLayout {
                 spacing: 8px;
                 Icon { y: 2px; name: "folder"; size: 17px; tint: Theme.accent; }
                 Text {
                     horizontal-stretch: 1;
                     text: "Auto-Backup Lokal (Desktop)";
+                    font-family: Theme.font-display;
                     font-size: 16px;
-                    font-weight: 800;
+                    font-weight: 700;
+                    letter-spacing: -0.3px;
                     color: Theme.text-main;
                 }
                 Text {
@@ -260,17 +708,44 @@ export component SettingsView inherits VerticalLayout {
                     vertical-alignment: center;
                 }
             }
+            if !root.is-desktop : VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Icon { y: 2px; name: "folder"; size: 17px; tint: Theme.accent; }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Auto-Backup Lokal (Desktop)";
+                        font-family: Theme.font-display;
+                        font-size: 16px;
+                        font-weight: 700;
+                        letter-spacing: -0.3px;
+                        color: Theme.text-main;
+                        wrap: word-wrap;
+                    }
+                }
+                Text {
+                    text: "Backup terakhir: " + root.backup-last-at;
+                    font-family: Theme.font-mono;
+                    font-size: 11px;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
+                }
+            }
 
             // Plaintext security notice
             Rectangle {
-                border-radius: Theme.r-lg;
+                border-radius: 10px;
                 background: Theme.warning-bg;
                 border-width: 1px;
-                border-color: Theme.warning-border;
+                border-color: Theme.warning-border.with-alpha(0.55);
                 HorizontalLayout {
-                    padding: 10px;
-                    spacing: 8px;
-                    Icon { y: 2px; name: "warning"; size: 15px; tint: Theme.warning; }
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 10px;
+                    Icon { y: (parent.height - self.height) / 2; name: "warning"; size: 15px; tint: Theme.warning; }
                     Text {
                         horizontal-stretch: 1;
                         text: "Catatan keamanan: Berkas snapshot JSON disimpan tanpa enkripsi (plaintext) di folder lokal pilihan Anda. Gunakan folder pribadi atau drive terenkripsi.";
@@ -281,15 +756,82 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
-            if !root.is-admin : Text {
-                text: "Masuk sebagai Pengurus untuk mengonfigurasi dan menjalankan Auto-Backup lokal.";
-                font-size: 12px;
-                color: Theme.text-muted;
+            if !root.is-admin && root.is-desktop : Rectangle {
+                border-radius: 10px;
+                background: Theme.surface-2;
+                border-width: 1px;
+                border-color: Theme.border.with-alpha(0.45);
+                HorizontalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        name: "lock";
+                        size: 16px;
+                        tint: Theme.text-muted;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Masuk sebagai Pengurus untuk mengonfigurasi dan menjalankan Auto-Backup lokal.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    SettingBtn {
+                        y: (parent.height - self.height) / 2;
+                        label: "Masuk Pengurus";
+                        icon: "sign-in";
+                        primary: true;
+                        clicked => { root.open-login-requested(); }
+                    }
+                }
+            }
+            if !root.is-admin && !root.is-desktop : Rectangle {
+                border-radius: 10px;
+                background: Theme.surface-2;
+                border-width: 1px;
+                border-color: Theme.border.with-alpha(0.45);
+                VerticalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Icon {
+                            y: 2px;
+                            name: "lock";
+                            size: 15px;
+                            tint: Theme.text-muted;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Masuk sebagai Pengurus untuk mengonfigurasi dan menjalankan Auto-Backup lokal.";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        SettingBtn {
+                            label: "Masuk Pengurus";
+                            icon: "sign-in";
+                            primary: true;
+                            clicked => { root.open-login-requested(); }
+                        }
+                    }
+                }
             }
 
             if root.is-admin : VerticalLayout {
                 spacing: 10px;
-                CheckBox {
+                FinkasToggle {
                     text: "Aktifkan Backup Otomatis berkala untuk grup aktif";
                     checked <=> root.backup-enabled;
                 }
@@ -299,12 +841,11 @@ export component SettingsView inherits VerticalLayout {
                     Rectangle {
                         horizontal-stretch: 1;
                         height: 36px;
-                        border-radius: Theme.r-lg;
+                        border-radius: 10px;
                         background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: Theme.border;
+                        border-width: 0px;
                         HorizontalLayout {
-                            padding-left: 11px; padding-right: 11px;
+                            padding-left: 12px; padding-right: 12px;
                             Text {
                                 text: root.backup-folder == "" ? "Belum ada folder backup dipilih" : root.backup-folder;
                                 font-family: Theme.font-mono;
@@ -326,20 +867,22 @@ export component SettingsView inherits VerticalLayout {
                     spacing: 10px;
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 4px;
-                        Text { text: "Interval (1–720 jam)"; font-size: 11.5px; font-weight: 700; color: Theme.text-muted; }
-                        LineEdit {
-                            height: 34px;
+                        spacing: 5px;
+                        Text { text: "Interval (1–720 jam)"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; }
+                        FinkasInput {
+                            input-height: 36px;
+                            font-family: Theme.font-mono;
                             placeholder-text: "24";
                             text <=> root.backup-interval-hours;
                         }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 4px;
-                        Text { text: "Retensi Maksimum (1–100 berkas)"; font-size: 11.5px; font-weight: 700; color: Theme.text-muted; }
-                        LineEdit {
-                            height: 34px;
+                        spacing: 5px;
+                        Text { text: "Retensi Maksimum (1–100 berkas)"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; }
+                        FinkasInput {
+                            input-height: 36px;
+                            font-family: Theme.font-mono;
                             placeholder-text: "10";
                             text <=> root.backup-max-files;
                         }
@@ -377,14 +920,47 @@ export component SettingsView inherits VerticalLayout {
         entered: root.cascade-entered;
         stagger-index: 2;
         VerticalLayout {
-            padding: 20px;
-            spacing: 12px;
+            padding: root.is-desktop ? 22px : 16px;
+            spacing: 14px;
 
-            Text {
-                text: "Snapshot JSON v2 — " + root.active-group-name;
-                font-size: 16px;
-                font-weight: 800;
-                color: Theme.text-main;
+            HorizontalLayout {
+                spacing: 8px;
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    name: "cloud";
+                    size: 17px;
+                    tint: Theme.accent;
+                }
+                Text {
+                    text: "Snapshot JSON v2";
+                    font-family: Theme.font-display;
+                    font-size: 16px;
+                    font-weight: 700;
+                    letter-spacing: -0.3px;
+                    color: Theme.text-main;
+                    vertical-alignment: center;
+                }
+                if root.active-group-name != "" : Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    horizontal-stretch: 0;
+                    height: 22px;
+                    border-radius: Theme.r-pill;
+                    background: Theme.surface-2;
+                    border-width: 1px;
+                    border-color: Theme.border.with-alpha(0.5);
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        Text {
+                            text: root.active-group-name;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
             }
             Text {
                 text: "Ekspor penuh seluruh anggota, kategori, transaksi, dan pengaturan grup ke berkas JSON v2. Pemulihan membatasi berkas maks. 20 MB serta memvalidasi skema & asal grup.";
@@ -394,12 +970,11 @@ export component SettingsView inherits VerticalLayout {
             }
 
             if root.pending-queue-count > 0 : Rectangle {
-                border-radius: Theme.r-lg;
+                border-radius: 10px;
                 background: Theme.warning-bg;
-                border-width: 1px;
-                border-color: Theme.warning-border;
+                border-width: 0px;
                 HorizontalLayout {
-                    padding: 10px;
+                    padding: 12px;
                     spacing: 8px;
                     Icon { y: 1px; name: "warning"; size: 14px; tint: Theme.warning; }
                     Text {
@@ -429,6 +1004,13 @@ export component SettingsView inherits VerticalLayout {
                     clicked => { root.restore-snapshot(); }
                 }
             }
+
+            if !root.is-admin : Text {
+                text: "Masuk sebagai Pengurus untuk mengekspor atau memulihkan snapshot grup.";
+                font-size: 11.5px;
+                color: Theme.text-faint;
+                wrap: word-wrap;
+            }
         }
     }
 
@@ -437,7 +1019,7 @@ export component SettingsView inherits VerticalLayout {
         entered: root.cascade-entered;
         stagger-index: 3;
         VerticalLayout {
-            padding: 20px;
+            padding: root.is-desktop ? 22px : 16px;
             spacing: 14px;
 
             HorizontalLayout {
@@ -445,7 +1027,7 @@ export component SettingsView inherits VerticalLayout {
                 Rectangle {
                     width: 48px; height: 48px; border-radius: 12px;
                     background: Theme.accent-tint;
-                    border-width: 1px; border-color: Theme.accent-border;
+                    border-width: 0px;
                     Image {
                         x: 6px; y: 6px; width: 36px; height: 36px;
                         source: @image-url("../../assets/finkas-icon.png");
@@ -454,30 +1036,32 @@ export component SettingsView inherits VerticalLayout {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
-                    spacing: 2px;
+                    spacing: 3px;
                     HorizontalLayout {
+                        alignment: start;
                         spacing: 8px;
                         Text {
                             text: "Finkas v2.0.0";
+                            font-family: Theme.font-display;
                             font-size: 16px;
-                            font-weight: 800;
+                            font-weight: 700;
                             color: Theme.text-main;
                             vertical-alignment: center;
                         }
                         Rectangle {
+                            horizontal-stretch: 0;
                             height: 21px;
                             border-radius: Theme.r-pill;
                             background: root.vault-mode == "os-keyring" ? Theme.income-bg : Theme.warning-bg;
-                            border-width: 1px;
-                            border-color: root.vault-mode == "os-keyring" ? Theme.income-border : Theme.warning-border;
+                            border-width: 0px;
                             HorizontalLayout {
                                 padding-left: 8px; padding-right: 8px; spacing: 4px;
                                 Icon { y: 4px; name: "shield"; size: 12px; tint: root.vault-mode == "os-keyring" ? Theme.income-strong : Theme.warning; }
                                 Text {
                                     text: "Vault: " + root.vault-mode;
                                     font-family: Theme.font-mono;
-                                    font-size: 10px;
-                                    font-weight: 700;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
                                     color: root.vault-mode == "os-keyring" ? Theme.income-strong : Theme.warning;
                                     vertical-alignment: center;
                                 }
@@ -492,13 +1076,13 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
-            HorizontalLayout {
+            if root.is-desktop : HorizontalLayout {
                 spacing: 8px;
                 Text {
                     horizontal-stretch: 1;
                     text: root.update-status-text;
                     font-size: 12.5px;
-                    font-weight: 600;
+                    font-weight: 500;
                     color: root.update-available ? Theme.accent-strong : Theme.text-muted;
                     vertical-alignment: center;
                     wrap: word-wrap;
@@ -516,14 +1100,39 @@ export component SettingsView inherits VerticalLayout {
                     clicked => { root.open-release-url(); }
                 }
             }
+            if !root.is-desktop : VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.update-status-text;
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: root.update-available ? Theme.accent-strong : Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    SettingBtn {
+                        label: root.update-checking ? "Memeriksa..." : "Periksa Pembaruan";
+                        icon: "sync";
+                        enabled-btn: !root.update-checking;
+                        clicked => { root.check-updates(); }
+                    }
+                    if root.update-available : SettingBtn {
+                        label: "Buka Rilis";
+                        icon: "download";
+                        primary: true;
+                        clicked => { root.open-release-url(); }
+                    }
+                }
+            }
 
             if root.update-notes != "" : Rectangle {
-                border-radius: Theme.r-lg;
+                border-radius: 10px;
                 background: Theme.surface-2;
-                border-width: 1px;
-                border-color: Theme.border;
+                border-width: 0px;
                 VerticalLayout {
-                    padding: 10px;
+                    padding: 12px;
                     Text {
                         text: root.update-notes;
                         font-size: 11.5px;
@@ -534,17 +1143,17 @@ export component SettingsView inherits VerticalLayout {
             }
 
             Text {
-                text: "Tipografi: Plus Jakarta Sans & JetBrains Mono (SIL Open Font License 1.1).";
+                text: "Tipografi: Bricolage Grotesque, IBM Plex Sans & Geist Mono (SIL OFL 1.1) · Ikon: Phosphor (MIT).";
                 font-size: 11.5px;
                 color: Theme.text-faint;
+                wrap: word-wrap;
             }
 
             Rectangle {
                 height: 146px;
-                border-radius: Theme.r-2xl;
+                border-radius: 12px;
                 background: Theme.surface-2;
-                border-width: 1px;
-                border-color: Theme.border;
+                border-width: 0px;
                 clip: true;
                 AboutSlint { width: parent.width; height: parent.height; }
             }

@@ -11,8 +11,8 @@ use tempfile::NamedTempFile;
 
 use crate::api_proxy::{ApiProxy, ApiResponse};
 use crate::models::{
-    is_valid_group_id, normalize_payment_account_value, now_iso_utc, AuditEntry, Group,
-    LedgerState, SuperAdminEntry,
+    is_valid_group_id, normalize_monthly_fee, normalize_payment_account_value, now_iso_utc,
+    AuditEntry, Group, LedgerState, SuperAdminEntry, DEFAULT_MONTHLY_FEE,
 };
 use crate::offline_queue::OfflineQueue;
 use crate::vault::SecretVault;
@@ -789,6 +789,14 @@ impl FinkasClient {
                     .get("paymentAccount")
                     .filter(|v| v.is_object())
                     .map(normalize_payment_account_value);
+                let monthly_fee = settings
+                    .get("monthlyFee")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                    })
+                    .map(normalize_monthly_fee)
+                    .unwrap_or(DEFAULT_MONTHLY_FEE);
                 let state = LedgerState {
                     anggota: serde_json::from_value(data["anggota"].clone()).unwrap_or_default(),
                     kategori: serde_json::from_value(data["kategori"].clone()).unwrap_or_default(),
@@ -797,6 +805,7 @@ impl FinkasClient {
                     skipped_months: serde_json::from_value(settings["skippedMonths"].clone())
                         .unwrap_or_default(),
                     kas_start: settings["kasStart"].as_str().unwrap_or_default().to_owned(),
+                    monthly_fee,
                     payment_account,
                 };
                 let updated_at = data["updatedAt"]

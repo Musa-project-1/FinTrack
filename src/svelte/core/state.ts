@@ -21,7 +21,9 @@ import {
   ACTIVE_GROUP_KEY,
   ACTIVE_GROUP_NAME_KEY,
   GROUP_OPEN_KEY,
-  DEFAULT_GROUP_ID
+  DEFAULT_GROUP_ID,
+  DEFAULT_MONTHLY_FEE,
+  resolveMonthlyFee
 } from './config';
 
 const GROUP_ID_PATTERN = /^[A-Za-z0-9-]{3,40}$/;
@@ -70,6 +72,7 @@ const emptyLedger = (): AppState => ({
   transaksi: [],
   skippedMonths: [],
   kasStart: '',
+  monthlyFee: DEFAULT_MONTHLY_FEE,
   paymentAccount: null
 });
 
@@ -159,6 +162,7 @@ export const setState = (newState: Partial<AppState>) => {
   // kasStart is a settable override: '' is a valid value (revert to fallback),
   // so guard on presence, not truthiness.
   if (newState.kasStart !== undefined) state.kasStart = newState.kasStart;
+  if (newState.monthlyFee !== undefined) state.monthlyFee = resolveMonthlyFee(newState.monthlyFee);
   if (newState.paymentAccount !== undefined) state.paymentAccount = newState.paymentAccount;
   notifyStateChange();
 };
@@ -256,6 +260,7 @@ export const loadCache = (targetGroupId: string = getActiveGroupId()) => {
       ? data.skippedMonths.filter((m): m is string => typeof m === 'string')
       : [];
     const kasStart = typeof data.kasStart === 'string' ? data.kasStart : '';
+    const monthlyFee = resolveMonthlyFee(data.monthlyFee);
     const paymentAccount = isPlainRecord(data.paymentAccount)
       ? normalizePaymentAccount(data.paymentAccount)
       : null;
@@ -266,6 +271,7 @@ export const loadCache = (targetGroupId: string = getActiveGroupId()) => {
       transaksi: data.transaksi as AppState['transaksi'],
       skippedMonths,
       kasStart,
+      monthlyFee,
       paymentAccount
     });
     publishStorageStatus('saved', 'load', null, targetGroupId);

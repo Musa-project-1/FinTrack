@@ -53,7 +53,8 @@ const SHELL_SVELTE_FILES = [
  */
 const STANDALONE_PAGES = [
   'src/svelte/pages/OnboardingShell.svelte',
-  'src/svelte/pages/PrivacyShell.svelte'
+  'src/svelte/pages/PrivacyShell.svelte',
+  'src/pages/native-auth.html'
 ];
 
 /** Every authored markup file and Svelte component a literal lookup may resolve in. */

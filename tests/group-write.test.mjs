@@ -538,6 +538,7 @@ test('the write dispatch table exposes exactly the expected actions', () => {
     'addSkippedMonth',
     'removeSkippedMonth',
     'setKasStart',
+    'setMonthlyFee',
     'setPaymentAccount',
     'catatAktivitas',
     'restoreSnapshot'

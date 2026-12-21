@@ -5,6 +5,7 @@
  * to ledger, group, session, view, and storage mutations without `renderAll()`.
  */
 import type { Anggota, Kategori, PaymentAccount, Transaksi } from '../../types/finkas';
+import { DEFAULT_MONTHLY_FEE, resolveMonthlyFee } from '../core/config';
 import {
   currentHistoryFilter,
   currentRekapYear,
@@ -42,6 +43,7 @@ class AppStore {
   transaksi = $state<Transaksi[]>([]);
   skippedMonths = $state<string[]>([]);
   kasStart = $state<string>('');
+  monthlyFee = $state<number>(DEFAULT_MONTHLY_FEE);
   paymentAccount = $state<PaymentAccount | null>(null);
 
   activeGroupId = $state<string>('');
@@ -83,6 +85,7 @@ class AppStore {
     this.transaksi = [...core.transaksi];
     this.skippedMonths = [...core.skippedMonths];
     this.kasStart = core.kasStart;
+    this.monthlyFee = resolveMonthlyFee(core.monthlyFee);
     this.paymentAccount = core.paymentAccount ? { ...core.paymentAccount } : null;
 
     this.activeGroupId = getActiveGroupId();

@@ -1,10 +1,11 @@
-import { ScrollView } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "tokens.slint";
 import { Icon } from "icons.slint";
 import {
     AmbientAurora,
     KineticCard,
     OdoAmount,
+    ThemeWipeOverlay,
     ToastItem,
     ToastOverlay,
     VerifiedMedallionOverlay,
@@ -13,14 +14,19 @@ import { KasiMascot, KasiParticle } from "kasi.slint";
 import {
     AuditLogItem,
     CashReportRowItem,
+    ComposerMemberItem,
+    DuesCellItem,
     DuesRowItem,
     GroupAdminItem,
     GroupItem,
     HistoryRowItem,
     MasterCategoryItem,
     MasterMemberItem,
+    MemberTrxItem,
     OfflineQueueItem,
     PaletteResultItem,
+    PriorityMemberItem,
+    QuickPayMonthItem,
     SimpleOption,
     SkippedMonthItem,
     StatsBarItem,
@@ -36,27 +42,35 @@ import { OfflineQueueView } from "views/offline_queue_view.slint";
 import { AuditLogView } from "views/audit_log_view.slint";
 import { SettingsView } from "views/settings_view.slint";
 import { RightInspector } from "views/inspector.slint";
+import { QuickPayRapelModal, TransactionComposerModal } from "views/transaction_modals.slint";
 import {
     AdminLoginDialog,
+    AttachmentLightboxDialog,
     CommandPaletteDialog,
     ConfirmDialog,
     GroupPinDialog,
     MobileGroupPickerDialog,
     MobileMoreSheetDialog,
+    WorkspaceGateDialog,
 } from "views/dialogs.slint";
 
 export { Theme, ToastItem, KasiParticle }
 export {
     AuditLogItem,
     CashReportRowItem,
+    ComposerMemberItem,
+    DuesCellItem,
     DuesRowItem,
     GroupAdminItem,
     GroupItem,
     HistoryRowItem,
     MasterCategoryItem,
     MasterMemberItem,
+    MemberTrxItem,
     OfflineQueueItem,
     PaletteResultItem,
+    PriorityMemberItem,
+    QuickPayMonthItem,
     SimpleOption,
     SkippedMonthItem,
     StatsBarItem,
@@ -67,13 +81,27 @@ export {
 export component AppWindow inherits Window {
     title: "Finkas — Kas Organisasi";
     icon: @image-url("../assets/finkas-icon.png");
+    default-font-family: "IBM Plex Sans";
     preferred-width: 1280px;
     preferred-height: 820px;
     min-width: 360px;
     min-height: 520px;
     background: Theme.bg;
 
-    property <bool> is-desktop: root.width >= 860px;
+    init => {
+        root.sync-color-scheme(Theme.dark-mode);
+        root.inspector-open = root.width >= 1340px;
+    }
+
+    public function sync-color-scheme(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    out property <bool> is-desktop: root.width >= 860px;
+    property <bool> dock-inspector: root.is-desktop && root.width >= 1340px;
+    property <length> center-w: root.width
+        - (root.is-desktop ? (root.sidebar-collapsed ? 60px : 224px) : 0px)
+        - (root.dock-inspector && root.inspector-open ? 312px : 0px);
     in-out property <bool> sidebar-collapsed: false;
     in-out property <bool> inspector-open: true;
     in-out property <string> inspector-mode: "theme";
@@ -118,6 +146,11 @@ export component AppWindow inherits Window {
     // ── History View ────────────────────────────────────────────────────────
     in-out property <string> history-search: "";
     in-out property <int> history-flow-filter: 0;
+    in-out property <string> history-selected-category-id: "";
+    in-out property <string> history-selected-category-label: "Semua Kategori";
+    in-out property <string> history-month-filter-label: "Semua Bulan";
+    in-out property <bool> history-month-filter-active: false;
+    in-out property <int> history-bulk-count: 0;
     in-out property <[HistoryRowItem]> history-rows: [];
     in-out property <string> selected-trx-id: "";
 
@@ -150,6 +183,8 @@ export component AppWindow inherits Window {
     in-out property <[MasterCategoryItem]> master-categories: [];
     in-out property <string> master-new-cat-name: "";
     in-out property <bool> master-new-cat-is-income: true;
+    in-out property <string> master-monthly-fee-input: "10000";
+    in-out property <string> monthly-fee-text: "Rp 10.000/bln";
     in-out property <string> master-kas-start-input: "";
     in-out property <string> master-skipped-input: "";
     in-out property <[SkippedMonthItem]> master-skipped-months: [];
@@ -183,6 +218,8 @@ export component AppWindow inherits Window {
     in-out property <int> compact-mode: 0; // 0=Lengkap, 1=Ringkas
     in-out property <bool> privacy-persisted: false;
     in-out property <bool> auto-privacy-blur: false;
+    in-out property <bool> low-ram-mode: false;
+    in-out property <bool> low-ram-restart-needed: false;
     in-out property <bool> backup-enabled: false;
     in-out property <string> backup-folder: "";
     in-out property <string> backup-interval-hours: "24";
@@ -209,26 +246,67 @@ export component AppWindow inherits Window {
     in-out property <string> rec-keterangan: "";
     in-out property <bool> rec-has-attachment: false;
     in-out property <string> rec-attachment-name: "";
+    in-out property <image> rec-attachment-image;
+    in-out property <bool> rec-has-preview-image: false;
+    in-out property <bool> attachment-lightbox-open: false;
 
     in-out property <string> mem-id: "";
     in-out property <string> mem-name: "";
+    in-out property <string> mem-initials: "";
     in-out property <string> mem-wa: "";
     in-out property <string> mem-lifetime: "";
     in-out property <string> mem-paid-year: "";
     in-out property <string> mem-arrears: "";
     in-out property <int> mem-unpaid-months: 0;
+    in-out property <[DuesCellItem]> mem-cells: [];
+    in-out property <[MemberTrxItem]> mem-transactions: [];
 
     in-out property <bool> form-is-bulk: false;
     in-out property <bool> form-is-income: true;
     in-out property <string> form-nominal: "10000";
     in-out property <string> form-keterangan: "";
     in-out property <string> form-bulan: "Desember";
+    in-out property <int> form-bulan-index: 11;
     in-out property <string> form-tahun: "2026";
+    in-out property <string> form-tanggal: "";
     in-out property <string> form-selected-cat-id: "";
     in-out property <string> form-selected-member-id: "";
     in-out property <[SimpleOption]> category-options: [];
     in-out property <[SimpleOption]> member-options: [];
     in-out property <string> form-error: "";
+
+    // ── Priorities Cockpit & Frosted Modals (Stage 2) ───────────────────────
+    in-out property <[PriorityMemberItem]> priority-members: [];
+
+    in-out property <bool> composer-modal-open: false;
+    in-out property <bool> composer-is-edit: false;
+    in-out property <int> composer-active-tab: 0;
+    in-out property <int> composer-step: 1;
+    in-out property <[SimpleOption]> composer-category-options: [];
+    in-out property <[ComposerMemberItem]> composer-members: [];
+    in-out property <string> composer-member-search: "";
+    in-out property <int> composer-selected-count: 0;
+    in-out property <string> composer-total-preview: "Rp 0";
+    in-out property <string> composer-selected-cat-name: "-";
+    in-out property <string> composer-selected-member-name: "Bukan transaksi anggota";
+    in-out property <string> composer-selected-names-summary: "-";
+    in-out property <string> composer-nominal-formatted: "Rp 10.000";
+    in-out property <string> composer-edit-origin-id: "";
+
+    in-out property <bool> quickpay-open: false;
+    in-out property <string> quickpay-member-id: "";
+    in-out property <string> quickpay-member-name: "";
+    in-out property <string> quickpay-member-initials: "";
+    in-out property <string> quickpay-arrears-text: "Rp 0";
+    in-out property <int> quickpay-year: 2026;
+    in-out property <[QuickPayMonthItem]> quickpay-months: [];
+    in-out property <int> quickpay-selected-count: 0;
+    in-out property <string> quickpay-period-summary: "";
+    in-out property <string> quickpay-total-text: "Rp 0";
+    in-out property <string> quickpay-nominal: "";
+    in-out property <string> quickpay-tanggal: "";
+    in-out property <string> quickpay-note: "";
+    in-out property <string> quickpay-error: "";
 
     // ── Dialog States ───────────────────────────────────────────────────────
     in-out property <bool> palette-open: false;
@@ -236,7 +314,9 @@ export component AppWindow inherits Window {
     in-out property <[PaletteResultItem]> palette-results: [];
 
     in-out property <bool> login-open: false;
+    in-out property <int> login-tab: 0;
     in-out property <bool> login-busy: false;
+    in-out property <bool> login-google-busy: false;
     in-out property <string> login-error: "";
     in-out property <string> login-email: "";
     in-out property <string> login-password: "";
@@ -248,19 +328,113 @@ export component AppWindow inherits Window {
     in-out property <string> pin-value: "";
 
     in-out property <bool> confirm-open: false;
+    in-out property <int> confirm-tone: 2;
     in-out property <string> confirm-title: "Konfirmasi";
     in-out property <string> confirm-message: "";
+    in-out property <string> confirm-detail: "";
     in-out property <string> confirm-label: "Hapus";
 
     in-out property <bool> group-picker-open: false;
     in-out property <bool> mobile-more-open: false;
+    in-out property <bool> workspace-gate-open: false;
 
     // ── Toast & Medallion ───────────────────────────────────────────────────
+    in property <bool> rust-connected: false;
     in-out property <[ToastItem]> toasts: [];
     in-out property <int> medallion-stage: 0;
     in-out property <int> medallion-tone: 0;
+    in-out property <string> medallion-saving-label: "Mencatat Transaksi…";
     in-out property <string> medallion-label: "Tersimpan";
+    in-out property <string> medallion-amount: "";
+    in-out property <string> medallion-sub: "";
     in-out property <float> medallion-halo-progress: 0.0;
+    property <int> preview-medallion-ms: 0;
+    property <int> hero-sweep-nonce: 0;
+
+    changed medallion-stage => {
+        if (root.medallion-stage == 2 && root.medallion-tone == 0) {
+            root.hero-sweep-nonce += 1;
+        }
+    }
+
+    // ── Theme Circular Wipe ─────────────────────────────────────────────────
+    property <bool> theme-wipe-active: false;
+    property <float> theme-wipe-progress: 0.0;
+    property <color> theme-wipe-color: Theme.accent;
+    property <int> theme-wipe-ms: 0;
+
+    function trigger-theme-wipe() {
+        if (!Theme.reduced-motion) {
+            root.theme-wipe-color = Theme.accent;
+            root.theme-wipe-ms = 0;
+            root.theme-wipe-progress = 0.0;
+            root.theme-wipe-active = true;
+        }
+    }
+
+    function trigger-cascade() {
+        if (!Theme.reduced-motion) {
+            root.cascade-entered = false;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: !root.cascade-entered;
+        triggered() => {
+            root.cascade-entered = true;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.theme-wipe-active;
+        triggered() => {
+            root.theme-wipe-ms += 16;
+            root.theme-wipe-progress = min(1.0, root.theme-wipe-ms / 340.0);
+            if (root.theme-wipe-ms >= 340) {
+                root.theme-wipe-active = false;
+                root.theme-wipe-progress = 0.0;
+                root.theme-wipe-ms = 0;
+            }
+        }
+    }
+
+    function trigger-preview-medallion(tone: int, saving-lbl: string, done-lbl: string, amt: string, sub: string) {
+        if (!root.rust-connected) {
+            root.medallion-tone = tone;
+            root.medallion-saving-label = saving-lbl;
+            root.medallion-label = done-lbl;
+            root.medallion-amount = amt;
+            root.medallion-sub = sub;
+            root.medallion-halo-progress = 0.0;
+            root.preview-medallion-ms = 0;
+            root.medallion-stage = 1;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: !root.rust-connected && root.medallion-stage > 0;
+        triggered() => {
+            Theme.anim-tick += 0.016;
+            root.preview-medallion-ms += 16;
+            if (root.medallion-stage == 1) {
+                if (root.preview-medallion-ms >= 650) {
+                    root.medallion-stage = 2;
+                    root.medallion-halo-progress = 0.0;
+                    root.preview-medallion-ms = 0;
+                }
+            } else if (root.medallion-stage == 2) {
+                root.medallion-halo-progress = min(1.0, root.preview-medallion-ms / 540.0);
+                if (root.preview-medallion-ms >= 1050) {
+                    root.medallion-stage = 0;
+                    root.medallion-halo-progress = 0.0;
+                    root.preview-medallion-ms = 0;
+                }
+            }
+        }
+    }
 
     // ── Kasi Mascot State ───────────────────────────────────────────────────
     in-out property <int> kasi-mood: 0;
@@ -288,6 +462,9 @@ export component AppWindow inherits Window {
     in-out property <float> kasi-paw-right-rot: 0.0;
     in-out property <float> kasi-zzz-phase: 0.0;
     in-out property <float> kasi-roam-x: 0.0;
+    in-out property <bool> kasi-treat-active: false;
+    in-out property <int> kasi-treat-kind: 0;
+    in-out property <float> kasi-treat-progress: 0.0;
     in-out property <[KasiParticle]> kasi-particles: [];
 
     // ── Callbacks ───────────────────────────────────────────────────────────
@@ -324,6 +501,13 @@ export component AppWindow inherits Window {
     // History
     callback history-search-changed(string);
     callback history-flow-changed(int);
+    callback history-category-changed(string);
+    callback history-month-stepped(int);
+    callback history-month-cleared();
+    callback history-toggle-row-check(string);
+    callback history-toggle-select-all();
+    callback history-bulk-clear();
+    callback history-bulk-delete-requested();
     callback history-row-clicked(string);
     callback export-history-csv();
 
@@ -344,6 +528,7 @@ export component AppWindow inherits Window {
     callback master-request-delete-member(string, string);
     callback master-add-category(string, bool);
     callback master-request-delete-category(string, string);
+    callback master-save-monthly-fee(string);
     callback master-save-kas-start(string);
     callback master-add-skipped-month(string);
     callback master-remove-skipped-month(string);
@@ -371,6 +556,8 @@ export component AppWindow inherits Window {
     callback set-theme-mode(int);
     callback set-compact-mode(int);
     callback toggle-auto-privacy-blur();
+    callback toggle-low-ram-mode();
+    callback restart-app-requested();
     callback settings-pick-backup-folder();
     callback settings-save-backup-config(bool, string, string);
     callback settings-run-backup-now();
@@ -389,15 +576,46 @@ export component AppWindow inherits Window {
     callback inspector-copy-member-wa();
     callback inspector-copy-self-pay();
     callback inspector-quick-pay-member();
+    callback inspector-member-cell-clicked(string, int, int, int);
+    callback inspector-member-trx-clicked(string);
     callback inspector-submit-composer();
     callback inspector-submit-edit();
+
+    // Priorities & Stage 2 Modals
+    callback priority-quickpay(string, int, int);
+    callback priority-open-composer-tab(int, bool);
+    callback composer-tab-changed(int);
+    callback composer-step-next();
+    callback composer-step-changed(int);
+    callback composer-nominal-changed(string);
+    callback composer-category-selected(string);
+    callback composer-member-option-selected(string);
+    callback composer-toggle-member(string);
+    callback composer-select-overdue();
+    callback composer-select-all();
+    callback composer-clear-members();
+    callback composer-member-search-changed(string);
+    callback composer-flow-changed(bool);
+    callback composer-submit-iuran();
+    callback composer-submit-ops();
+    callback composer-submit-edit();
+    callback composer-modal-closed();
+    callback quickpay-toggle-month(int);
+    callback quickpay-select-all-overdue();
+    callback quickpay-select-single-next();
+    callback quickpay-nominal-changed(string);
+    callback quickpay-submit();
 
     // Dialogs
     callback palette-query-changed(string);
     callback palette-result-selected(string);
     callback login-submit(string, string);
+    callback login-google-requested();
+    callback login-google-cancelled();
+    callback pin-edited(string);
     callback pin-submit(string);
     callback confirm-accepted();
+    callback confirm-dismissed();
     callback escape-pressed();
 
     // Toasts
@@ -443,6 +661,11 @@ export component AppWindow inherits Window {
             }
             if (ev.modifiers.control && (ev.text == "n" || ev.text == "N")) {
                 if (root.is-admin && root.admin-view-mode == "admin") {
+                    root.composer-is-edit = false;
+                    root.composer-active-tab = 0;
+                    if (!root.rust-connected) {
+                        root.composer-modal-open = true;
+                    }
                     root.open-new-composer();
                 }
                 return accept;
@@ -470,7 +693,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    TouchArea {
+    if root.is-desktop && root.kasi-visible && !root.workspace-gate-open && !root.composer-modal-open && !root.quickpay-open && !root.login-open && !root.pin-open && !root.confirm-open && !root.palette-open && !root.attachment-lightbox-open : TouchArea {
         width: 100%;
         height: 100%;
         moved => {
@@ -490,8 +713,8 @@ export component AppWindow inherits Window {
 
             // ── ZONE 1: Desktop Sidebar ─────────────────────────────────────
             if root.is-desktop : Rectangle {
-                width: root.sidebar-collapsed ? 64px : 232px;
-                background: Theme.surface;
+                width: root.sidebar-collapsed ? 60px : 224px;
+                background: Theme.sidebar-bg;
                 animate width { duration: Theme.t-tab; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                 animate background { duration: Theme.t-color; }
 
@@ -499,39 +722,41 @@ export component AppWindow inherits Window {
                     x: parent.width - 1px;
                     width: 1px;
                     height: parent.height;
-                    background: Theme.border;
+                    background: Theme.sidebar-border;
                 }
 
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
+                    padding-left: root.sidebar-collapsed ? 8px : 12px;
+                    padding-right: root.sidebar-collapsed ? 8px : 12px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 6px;
 
                     // Brand Header
                     HorizontalLayout {
                         spacing: 8px;
-                        height: 40px;
+                        height: 38px;
                         Rectangle {
-                            width: 34px; height: 34px; y: 3px;
-                            border-radius: 10px;
-                            background: Theme.accent-tint;
-                            border-width: 1px;
-                            border-color: Theme.accent-border;
+                            width: 32px; height: 32px; y: 3px;
+                            border-radius: 9px;
+                            background: Theme.sidebar-logo-bg;
                             Image {
-                                x: 4px; y: 4px; width: 26px; height: 26px;
+                                x: 4px; y: 4px; width: 24px; height: 24px;
                                 source: @image-url("../assets/finkas-icon.png");
                             }
                         }
                         if !root.sidebar-collapsed : VerticalLayout {
                             horizontal-stretch: 1;
                             alignment: center;
-                            Text { text: "Finkas"; font-size: 15px; font-weight: 800; color: Theme.text-main; }
-                            Text { text: root.is-admin ? (root.is-super-admin ? "Super Admin" : "Pengurus") : "Anggota"; font-size: 10.5px; font-weight: 600; color: Theme.text-faint; }
+                            Text { text: "Finkas"; font-family: Theme.font-display; font-size: 15px; font-weight: 700; color: Theme.sidebar-text; letter-spacing: -0.2px; }
+                            Text { text: root.is-admin ? (root.is-super-admin ? "Super Admin" : "Pengurus") : "Anggota"; font-size: 11px; font-weight: 500; color: Theme.sidebar-faint; }
                         }
                         Rectangle {
-                            width: 26px; height: 26px; y: 7px;
-                            border-radius: Theme.r-sm;
-                            background: sb-ta.has-hover ? Theme.surface-2 : transparent;
-                            Icon { x: 6px; y: 6px; name: "sidebar"; size: 14px; tint: Theme.text-muted; }
+                            width: 28px; height: 28px; y: 5px;
+                            border-radius: 7px;
+                            background: sb-ta.has-hover ? Theme.sidebar-hover : transparent;
+                            animate background { duration: Theme.t-fast; }
+                            Icon { x: 7px; y: 7px; name: "sidebar"; size: 14px; tint: Theme.sidebar-muted; }
                             sb-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.toggle-sidebar-collapsed(); }
@@ -539,14 +764,16 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    Rectangle { height: 6px; background: transparent; }
+
                     // Primary Navigation
                     if !root.sidebar-collapsed : Text {
                         text: "RUANG KERJA";
                         font-family: Theme.font-mono;
-                        font-size: 9.5px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: Theme.text-faint;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
+                        color: Theme.sidebar-faint;
                     }
 
                     for nav in [
@@ -555,11 +782,10 @@ export component AppWindow inherits Window {
                         { id: 2, label: "Statistik", icon: "chart" },
                         { id: 3, label: "Laporan Kas", icon: "report" },
                     ] : Rectangle {
-                        height: 36px;
-                        border-radius: Theme.r-lg;
-                        background: root.active-nav == nav.id ? Theme.accent-tint : (nv-ta.has-hover ? Theme.surface-2 : transparent);
-                        border-width: root.active-nav == nav.id ? 1px : 0px;
-                        border-color: Theme.accent-border;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: root.active-nav == nav.id ? Theme.sidebar-active-bg : (nv-ta.has-hover ? Theme.sidebar-hover : transparent);
+                        animate background { duration: Theme.t-fast; }
                         HorizontalLayout {
                             padding-left: root.sidebar-collapsed ? 0px : 10px;
                             padding-right: 10px;
@@ -568,35 +794,40 @@ export component AppWindow inherits Window {
                             Icon {
                                 y: 9px;
                                 name: nav.icon;
-                                size: 17px;
-                                tint: root.active-nav == nav.id ? Theme.accent-strong : Theme.text-muted;
+                                size: 16px;
+                                tint: root.active-nav == nav.id ? Theme.sidebar-active-text : Theme.sidebar-muted;
                             }
                             if !root.sidebar-collapsed : Text {
                                 text: nav.label;
-                                font-size: 12.5px;
-                                font-weight: root.active-nav == nav.id ? 800 : 600;
-                                color: root.active-nav == nav.id ? Theme.accent-strong : Theme.text-main;
+                                font-size: 13px;
+                                font-weight: root.active-nav == nav.id ? 600 : 500;
+                                color: root.active-nav == nav.id ? Theme.sidebar-active-text : Theme.sidebar-text;
                                 vertical-alignment: center;
                             }
                         }
                         nv-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                root.active-nav = nav.id;
+                                if (root.active-nav != nav.id) {
+                                    root.active-nav = nav.id;
+                                    root.trigger-cascade();
+                                }
                                 root.nav-selected(nav.id);
                             }
                         }
                     }
 
-                    Rectangle { height: 1px; background: Theme.border; }
+                    Rectangle { height: 6px; background: transparent; }
+                    Rectangle { height: 1px; background: Theme.sidebar-border; }
+                    Rectangle { height: 4px; background: transparent; }
 
                     if !root.sidebar-collapsed : Text {
                         text: "KELOLA & SISTEM";
                         font-family: Theme.font-mono;
-                        font-size: 9.5px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: Theme.text-faint;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
+                        color: Theme.sidebar-faint;
                     }
 
                     for nav2 in [
@@ -605,86 +836,101 @@ export component AppWindow inherits Window {
                         { id: 6, label: "Audit Log", icon: "shield", badge: 0 },
                         { id: 7, label: "Pengaturan", icon: "settings", badge: 0 },
                     ] : Rectangle {
-                        height: 34px;
-                        border-radius: Theme.r-lg;
-                        background: root.active-nav == nav2.id ? Theme.accent-tint : (nv2-ta.has-hover ? Theme.surface-2 : transparent);
+                        height: 32px;
+                        border-radius: 8px;
+                        background: root.active-nav == nav2.id ? Theme.sidebar-active-bg : (nv2-ta.has-hover ? Theme.sidebar-hover : transparent);
+                        animate background { duration: Theme.t-fast; }
                         HorizontalLayout {
                             padding-left: root.sidebar-collapsed ? 0px : 10px;
                             padding-right: 8px;
                             spacing: 9px;
                             alignment: root.sidebar-collapsed ? center : start;
                             Icon {
-                                y: 9px;
+                                y: 8px;
                                 name: nav2.icon;
-                                size: 16px;
-                                tint: root.active-nav == nav2.id ? Theme.accent-strong : Theme.text-muted;
+                                size: 15px;
+                                tint: root.active-nav == nav2.id ? Theme.sidebar-active-text : Theme.sidebar-muted;
                             }
                             if !root.sidebar-collapsed : Text {
                                 horizontal-stretch: 1;
                                 text: nav2.label;
-                                font-size: 12px;
-                                font-weight: root.active-nav == nav2.id ? 700 : 600;
-                                color: root.active-nav == nav2.id ? Theme.accent-strong : Theme.text-muted;
+                                font-size: 13px;
+                                font-weight: root.active-nav == nav2.id ? 600 : 500;
+                                color: root.active-nav == nav2.id ? Theme.sidebar-active-text : Theme.sidebar-muted;
                                 vertical-alignment: center;
                             }
                             if !root.sidebar-collapsed && nav2.badge > 0 : Rectangle {
-                                y: 8px;
+                                y: 7px;
                                 min-width: 20px; height: 18px;
                                 border-radius: 9px;
-                                background: Theme.warning-bg;
-                                border-width: 1px;
-                                border-color: Theme.warning-border;
+                                background: Theme.sidebar-badge-bg;
                                 HorizontalLayout {
-                                    padding-left: 5px; padding-right: 5px;
-                                    Text { text: nav2.badge; font-family: Theme.font-mono; font-size: 10px; font-weight: 800; color: Theme.warning; vertical-alignment: center; }
+                                    padding-left: 6px; padding-right: 6px;
+                                    Text { text: nav2.badge; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 600; color: Theme.sidebar-badge-text; vertical-alignment: center; }
                                 }
                             }
                         }
                         nv2-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                root.active-nav = nav2.id;
+                                if (root.active-nav != nav2.id) {
+                                    root.active-nav = nav2.id;
+                                    root.trigger-cascade();
+                                }
+                                if (nav2.id == 7 && root.is-desktop && root.inspector-mode == "theme") {
+                                    root.inspector-open = false;
+                                }
                                 root.nav-selected(nav2.id);
                             }
                         }
                     }
 
-                    Rectangle { height: 1px; background: Theme.border; }
+                    Rectangle { height: 6px; background: transparent; }
+                    Rectangle { height: 1px; background: Theme.sidebar-border; }
+                    Rectangle { height: 4px; background: transparent; }
 
                     // Group list
                     if !root.sidebar-collapsed : Text {
                         text: "GRUP KAS";
                         font-family: Theme.font-mono;
-                        font-size: 9.5px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: Theme.text-faint;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
+                        color: Theme.sidebar-faint;
                     }
 
                     if !root.sidebar-collapsed : ScrollView {
                         vertical-stretch: 1;
+                        content-width: self.visible-width;
                         VerticalLayout {
-                            spacing: 4px;
+                            alignment: start;
+                            spacing: 2px;
                             for g in root.groups : Rectangle {
-                                height: 34px;
-                                border-radius: Theme.r-md;
-                                background: g.active ? Theme.surface-2 : (g-ta.has-hover ? Theme.surface-2 : transparent);
-                                border-width: g.active ? 1px : 0px;
-                                border-color: Theme.border-strong;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: g.active ? Theme.sidebar-group-active-bg : (g-ta.has-hover ? Theme.sidebar-hover : transparent);
+                                animate background { duration: Theme.t-fast; }
                                 HorizontalLayout {
-                                    padding-left: 8px; padding-right: 8px; spacing: 7px;
-                                    Icon {
+                                    padding-left: 10px; padding-right: 8px; spacing: 8px;
+                                    if g.locked : Icon {
                                         y: 10px;
-                                        name: g.locked ? "lock" : "unlock";
-                                        size: 13px;
-                                        tint: g.active ? Theme.accent-strong : Theme.text-faint;
+                                        name: "lock";
+                                        size: 12px;
+                                        tint: g.active ? Theme.sidebar-group-active-accent : Theme.sidebar-faint;
+                                    }
+                                    if !g.locked : Rectangle {
+                                        y: 13px;
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: g.active ? Theme.sidebar-group-active-accent : Theme.income;
                                     }
                                     Text {
                                         horizontal-stretch: 1;
                                         text: g.nama;
-                                        font-size: 12px;
-                                        font-weight: g.active ? 800 : 600;
-                                        color: g.active ? Theme.text-main : Theme.text-muted;
+                                        font-size: 13px;
+                                        font-weight: g.active ? 600 : 500;
+                                        color: g.active ? Theme.sidebar-text : Theme.sidebar-muted;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
@@ -697,6 +943,9 @@ export component AppWindow inherits Window {
                         }
                     }
 
+                    // Bottom clearance for Kasi mascot docked at bottom-left of sidebar
+                    if !root.sidebar-collapsed : Rectangle { height: 76px; background: transparent; }
+
                     if root.sidebar-collapsed : Rectangle { vertical-stretch: 1; }
                 }
             }
@@ -707,43 +956,63 @@ export component AppWindow inherits Window {
 
                 // Top Header Bar
                 Rectangle {
-                    height: root.is-desktop ? 54px : 80px;
-                    background: Theme.surface-translucent;
-                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; }
+                    vertical-stretch: 0;
+                    height: root.is-desktop ? 52px : 78px;
+                    background: Theme.surface;
+                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border.with-alpha(0.55); }
 
                     HorizontalLayout {
-                        padding-top: root.is-desktop ? 0px : 26px;
-                        padding-left: root.is-desktop ? 16px : 12px;
-                        padding-right: root.is-desktop ? 16px : 12px;
-                        spacing: root.is-desktop ? 8px : 6px;
+                        y: root.is-desktop ? 0px : 26px;
+                        width: 100%;
+                        height: 52px;
+                        padding-left: root.is-desktop ? 20px : 12px;
+                        padding-right: root.is-desktop ? 20px : 12px;
+                        spacing: root.is-desktop ? 6px : 4px;
 
-                        if root.is-desktop : VerticalLayout {
+                        if root.is-desktop : HorizontalLayout {
+                            horizontal-stretch: 0;
                             alignment: center;
+                            spacing: 9px;
                             Text {
-                                text: root.active-group-name;
-                                font-size: 15px;
-                                font-weight: 800;
-                                color: Theme.text-main;
+                                horizontal-stretch: 0;
+                                max-width: root.center-w >= 860px ? 220px : 130px;
                                 overflow: elide;
+                                text: root.active-group-name;
+                                font-family: Theme.font-display;
+                                font-size: 15px;
+                                font-weight: 600;
+                                letter-spacing: -0.2px;
+                                color: Theme.text-main;
+                                vertical-alignment: center;
                             }
-                            Text {
-                                text: root.is-loading ? "Menyinkronkan data..." : root.connection-label;
-                                font-size: 10.5px;
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                y: (parent.height - 6px) / 2;
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: root.is-loading ? Theme.accent : (root.is-online ? Theme.income : Theme.warning);
+                            }
+                            if root.center-w >= 900px : Text {
+                                horizontal-stretch: 0;
+                                text: root.is-loading ? "Menyinkronkan..." : root.connection-label;
+                                font-size: 11.5px;
+                                font-weight: 500;
                                 color: Theme.text-faint;
+                                vertical-alignment: center;
                             }
                         }
 
                         // Mobile Group Picker pill button
                         if !root.is-desktop : Rectangle {
-                            y: 9px;
+                            horizontal-stretch: 0;
+                            y: 8px;
                             height: 36px;
                             max-width: 170px;
-                            border-radius: Theme.r-lg;
+                            border-radius: 10px;
                             background: mgp-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.border;
                             HorizontalLayout {
-                                padding-left: 9px;
+                                padding-left: 10px;
                                 padding-right: 8px;
                                 spacing: 5px;
                                 VerticalLayout {
@@ -752,13 +1021,13 @@ export component AppWindow inherits Window {
                                     Text {
                                         text: root.active-group-name;
                                         font-size: 12.5px;
-                                        font-weight: 800;
+                                        font-weight: 600;
                                         color: Theme.text-main;
                                         overflow: elide;
                                     }
                                     Text {
                                         text: root.is-loading ? "Sinkronisasi..." : root.connection-label;
-                                        font-size: 9.5px;
+                                        font-size: 10.5px;
                                         color: Theme.text-faint;
                                         overflow: elide;
                                     }
@@ -773,129 +1042,233 @@ export component AppWindow inherits Window {
 
                         Rectangle { horizontal-stretch: 1; }
 
-                        // Command Palette trigger
+                        // Command Palette trigger (borderless surface-2 pill)
                         Rectangle {
-                            y: 10px; height: 34px;
-                            border-radius: Theme.r-lg;
+                            horizontal-stretch: 0;
+                            y: 10px; height: 32px;
+                            border-radius: 8px;
                             background: cp-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.border;
+                            animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
-                                padding-left: root.is-desktop ? 10px : 9px; padding-right: root.is-desktop ? 10px : 9px; spacing: 6px;
-                                Icon { y: 9px; name: "search"; size: 14px; tint: Theme.text-muted; }
-                                if root.is-desktop : Text { text: "Cari"; font-size: 12px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
-                                if root.is-desktop : Text { text: "Ctrl+K"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; color: Theme.text-faint; vertical-alignment: center; }
+                                padding-left: root.is-desktop && root.center-w >= 640px ? 10px : 8px;
+                                padding-right: root.is-desktop && root.center-w >= 780px ? 6px : 8px;
+                                spacing: 6px;
+                                Icon { y: 9px; name: "search"; size: 13px; tint: Theme.text-muted; }
+                                if root.is-desktop && root.center-w >= 640px : Text { text: "Cari"; font-size: 12px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
+                                if root.is-desktop && root.center-w >= 780px : Rectangle {
+                                    y: 6px;
+                                    height: 20px;
+                                    border-radius: 5px;
+                                    background: Theme.surface;
+                                    HorizontalLayout {
+                                        padding-left: 5px; padding-right: 5px;
+                                        Text { text: "Ctrl+K"; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 500; color: Theme.text-faint; vertical-alignment: center; }
+                                    }
+                                }
                             }
-                            cp-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-command-palette(); } }
+                            cp-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.palette-open = true;
+                                    root.open-command-palette();
+                                }
+                            }
                         }
 
-                        // Refresh
+                        // Refresh (ghost 32×32)
                         Rectangle {
-                            y: 10px; width: 34px; height: 34px;
-                            border-radius: Theme.r-lg;
-                            background: rf-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            Icon { x: 9px; y: 9px; name: "sync"; size: 16px; tint: Theme.text-main; }
+                            horizontal-stretch: 0;
+                            y: 10px; width: 32px; height: 32px;
+                            border-radius: 8px;
+                            background: rf-ta.has-hover ? Theme.surface-2 : transparent;
+                            animate background { duration: Theme.t-fast; }
+                            Icon { x: 8px; y: 8px; name: "sync"; size: 16px; tint: Theme.text-muted; }
                             rf-ta := TouchArea { mouse-cursor: pointer; clicked => { root.refresh-requested(); } }
                         }
 
-                        // Privacy toggle
+                        // Privacy toggle (ghost 32×32)
                         Rectangle {
-                            y: 10px; width: 34px; height: 34px;
-                            border-radius: Theme.r-lg;
-                            background: Theme.privacy-mode ? Theme.accent-tint : Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.privacy-mode ? Theme.accent-border : Theme.border;
-                            Icon { x: 9px; y: 9px; name: Theme.privacy-mode ? "eye-off" : "eye"; size: 16px; tint: Theme.privacy-mode ? Theme.accent-strong : Theme.text-main; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.toggle-privacy-mode(); } }
+                            horizontal-stretch: 0;
+                            y: 10px; width: 32px; height: 32px;
+                            border-radius: 8px;
+                            background: Theme.privacy-mode ? Theme.accent-tint : (pr-ta.has-hover ? Theme.surface-2 : transparent);
+                            animate background { duration: Theme.t-fast; }
+                            Icon { x: 8px; y: 8px; name: Theme.privacy-mode ? "eye-off" : "eye"; size: 16px; tint: Theme.privacy-mode ? Theme.accent-strong : Theme.text-muted; }
+                            pr-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-privacy-mode(); } }
                         }
 
-                        // Dark mode toggle (desktop toolbar; mobile can also toggle in Settings)
+                        // Dark mode toggle (ghost 32×32)
                         if root.is-desktop : Rectangle {
-                            y: 10px; width: 34px; height: 34px;
-                            border-radius: Theme.r-lg;
-                            background: Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            Icon { x: 9px; y: 9px; name: Theme.dark-mode ? "sun" : "moon"; size: 16px; tint: Theme.text-main; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.toggle-dark-mode(); } }
-                        }
-
-                        // Admin controls
-                        if root.is-desktop && root.is-admin : Rectangle {
-                            y: 10px; height: 34px;
-                            border-radius: Theme.r-lg;
-                            background: Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            HorizontalLayout {
-                                padding-left: 9px; padding-right: 9px; spacing: 5px;
-                                Icon { y: 10px; name: root.admin-view-mode == "admin" ? "shield" : "eye"; size: 13px; tint: Theme.accent-strong; }
-                                Text {
-                                    text: root.admin-view-mode == "admin" ? "Mode Admin" : "Pratinjau Anggota";
-                                    font-size: 11.5px; font-weight: 700; color: Theme.text-main; vertical-alignment: center;
+                            horizontal-stretch: 0;
+                            y: 10px; width: 32px; height: 32px;
+                            border-radius: 8px;
+                            background: dm-ta.has-hover ? Theme.surface-2 : transparent;
+                            animate background { duration: Theme.t-fast; }
+                            Icon { x: 8px; y: 8px; name: Theme.dark-mode ? "sun" : "moon"; size: 16px; tint: Theme.text-muted; }
+                            dm-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    Theme.dark-mode = !Theme.dark-mode;
+                                    root.sync-color-scheme(Theme.dark-mode);
+                                    root.trigger-theme-wipe();
+                                    root.toggle-dark-mode();
                                 }
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.toggle-role-preview(); } }
                         }
 
-                        if root.is-admin && root.admin-view-mode == "admin" : Rectangle {
-                            y: 10px; height: 34px;
-                            min-width: 34px;
-                            border-radius: Theme.r-lg;
-                            background: Theme.accent;
+                        // 1-Click Theme Picker (ghost 32×32 dual-tone swatch)
+                        if root.is-desktop : Rectangle {
+                            horizontal-stretch: 0;
+                            y: 10px; width: 32px; height: 32px;
+                            border-radius: 8px;
+                            background: (root.inspector-open && root.inspector-mode == "theme") ? Theme.accent-tint : (tp-ta.has-hover ? Theme.surface-2 : transparent);
+                            animate background { duration: Theme.t-fast; }
+                            Rectangle {
+                                x: 9px; y: 9px;
+                                width: 14px; height: 14px;
+                                border-radius: 7px;
+                                background: Theme.sidebar-bg;
+                                border-width: 1px;
+                                border-color: Theme.border-strong;
+                                Rectangle {
+                                    x: 3px; y: 3px;
+                                    width: 8px; height: 8px;
+                                    border-radius: 4px;
+                                    background: Theme.hero-grad-end;
+                                }
+                            }
+                            tp-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (root.inspector-open && root.inspector-mode == "theme") {
+                                        root.inspector-open = false;
+                                    } else {
+                                        root.inspector-mode = "theme";
+                                        root.inspector-open = true;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Inspector toggle (ghost 32×32)
+                        if root.is-desktop : Rectangle {
+                            horizontal-stretch: 0;
+                            y: 10px; width: 32px; height: 32px;
+                            border-radius: 8px;
+                            background: root.inspector-open ? Theme.accent-tint : (in-ta.has-hover ? Theme.surface-2 : transparent);
+                            animate background { duration: Theme.t-fast; }
+                            Icon { x: 8px; y: 8px; name: "settings"; size: 15px; tint: root.inspector-open ? Theme.accent-strong : Theme.text-muted; }
+                            in-ta := TouchArea { mouse-cursor: pointer; clicked => { root.inspector-open = !root.inspector-open; } }
+                        }
+
+                        if root.is-desktop : Rectangle { y: 18px; width: 1px; height: 16px; background: Theme.border.with-alpha(0.6); }
+
+                        // Role-preview badge pill
+                        if root.is-desktop && root.is-admin : Rectangle {
+                            horizontal-stretch: 0;
+                            y: 10px; height: 32px;
+                            border-radius: 8px;
+                            background: root.admin-view-mode == "admin"
+                                ? (rp-ta.has-hover ? Theme.accent-tint.darker(0.05) : Theme.accent-tint)
+                                : (rp-ta.has-hover ? Theme.warning-bg.darker(0.05) : Theme.warning-bg);
+                            border-width: 1px;
+                            border-color: root.admin-view-mode == "admin" ? Theme.accent-border : Theme.warning-border;
+                            animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
-                                padding-left: root.is-desktop ? 11px : 9px;
-                                padding-right: root.is-desktop ? 11px : 9px;
+                                padding-left: 9px; padding-right: 9px; spacing: 5px;
+                                Icon {
+                                    y: 9px;
+                                    name: root.admin-view-mode == "admin" ? (root.is-super-admin ? "crown" : "shield") : "eye";
+                                    size: 13px;
+                                    tint: root.admin-view-mode == "admin" ? Theme.accent-strong : Theme.warning;
+                                }
+                                Text {
+                                    text: root.admin-view-mode == "admin"
+                                        ? (root.is-super-admin ? "Super Admin" : (root.center-w >= 800px ? "Mode Admin" : "Admin"))
+                                        : (root.center-w >= 820px ? "Pratinjau Anggota" : "Anggota");
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: root.admin-view-mode == "admin" ? Theme.accent-strong : Theme.warning;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            rp-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-role-preview(); } }
+                        }
+
+                        // Keluar pill with icon
+                        if root.is-admin : Rectangle {
+                            horizontal-stretch: 0;
+                            y: 10px; height: 32px;
+                            min-width: 32px;
+                            border-radius: 8px;
+                            background: lo-ta.has-hover ? Theme.surface-2 : transparent;
+                            border-width: lo-ta.has-hover ? 1px : 0px;
+                            border-color: Theme.border.with-alpha(0.6);
+                            animate background { duration: Theme.t-fast; }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
                                 spacing: 5px;
                                 alignment: center;
-                                Icon { y: 9px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
-                                if root.is-desktop : Text { text: "Catat"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
+                                Icon { y: 8px; name: "sign-out"; size: 14px; tint: Theme.text-muted; }
+                                if root.is-desktop && root.center-w >= 840px : Text {
+                                    text: "Keluar";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.open-new-composer(); } }
+                            lo-ta := TouchArea { mouse-cursor: pointer; clicked => { root.logout-requested(); } }
+                        }
+
+                        // Single primary Theme.accent CTA
+                        if root.is-admin && root.admin-view-mode == "admin" : Rectangle {
+                            horizontal-stretch: 0;
+                            y: cta-ta.pressed ? 11px : 10px; height: 32px;
+                            min-width: 32px;
+                            border-radius: 8px;
+                            background: cta-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            animate background { duration: Theme.t-fast; }
+                            HorizontalLayout {
+                                padding-left: root.is-desktop ? 12px : 8px;
+                                padding-right: root.is-desktop ? 12px : 8px;
+                                spacing: 5px;
+                                alignment: center;
+                                Icon { y: 8px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
+                                if root.is-desktop : Text { text: "Catat"; font-size: 12.5px; font-weight: 600; color: Theme.accent-ink; vertical-alignment: center; }
+                            }
+                            cta-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.composer-is-edit = false;
+                                    root.composer-active-tab = 0;
+                                    root.composer-modal-open = true;
+                                    root.open-new-composer();
+                                }
+                            }
                         }
 
                         if !root.is-admin : Rectangle {
-                            y: 10px; height: 34px;
-                            border-radius: Theme.r-lg;
-                            background: Theme.accent;
+                            horizontal-stretch: 0;
+                            y: 10px; height: 32px;
+                            border-radius: 8px;
+                            background: lgn-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
-                                padding-left: root.is-desktop ? 11px : 9px;
-                                padding-right: root.is-desktop ? 11px : 9px;
+                                padding-left: root.is-desktop ? 12px : 8px;
+                                padding-right: root.is-desktop ? 12px : 8px;
                                 spacing: 5px;
                                 Icon { y: 9px; name: "shield"; size: 14px; tint: Theme.accent-ink; }
-                                if root.is-desktop : Text { text: "Masuk"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
+                                if root.is-desktop : Text { text: "Masuk"; font-size: 12.5px; font-weight: 600; color: Theme.accent-ink; vertical-alignment: center; }
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.open-login-requested(); } }
-                        }
-
-                        if root.is-admin : Rectangle {
-                            y: 10px; height: 34px;
-                            min-width: 34px;
-                            border-radius: Theme.r-lg;
-                            background: Theme.surface-2;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: 9px;
-                                alignment: center;
-                                if !root.is-desktop : Icon { y: 9px; name: "sign-out"; size: 15px; tint: Theme.text-muted; }
-                                if root.is-desktop : Text { text: "Keluar"; font-size: 11.5px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                            lgn-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.login-open = true;
+                                    root.open-login-requested();
+                                }
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.logout-requested(); } }
-                        }
-
-                        // Inspector toggle
-                        if root.is-desktop : Rectangle {
-                            y: 10px; width: 34px; height: 34px;
-                            border-radius: Theme.r-lg;
-                            background: root.inspector-open ? Theme.accent-tint : Theme.surface-2;
-                            border-width: 1px;
-                            border-color: root.inspector-open ? Theme.accent-border : Theme.border;
-                            Icon { x: 9px; y: 9px; name: "settings"; size: 15px; tint: root.inspector-open ? Theme.accent-strong : Theme.text-main; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.inspector-open = !root.inspector-open; } }
                         }
                     }
                 }
@@ -904,13 +1277,12 @@ export component AppWindow inherits Window {
                 if root.update-banner != "" : Rectangle {
                     height: 32px;
                     background: Theme.accent-tint;
-                    border-width: 1px;
-                    border-color: Theme.accent-border;
+                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.accent-border.with-alpha(0.5); }
                     HorizontalLayout {
                         padding-left: 16px; padding-right: 16px; spacing: 8px;
                         Icon { y: 9px; name: "sparkle"; size: 14px; tint: Theme.accent-strong; }
-                        Text { horizontal-stretch: 1; text: root.update-banner; font-size: 11.5px; font-weight: 700; color: Theme.accent-strong; vertical-alignment: center; }
-                        Text { text: "Lihat Rilis"; font-size: 11.5px; font-weight: 800; color: Theme.accent; vertical-alignment: center; }
+                        Text { horizontal-stretch: 1; text: root.update-banner; font-size: 12px; font-weight: 600; color: Theme.accent-strong; vertical-alignment: center; }
+                        Text { text: "Lihat Rilis"; font-size: 12px; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
                     }
                     TouchArea { mouse-cursor: pointer; clicked => { root.update-banner-clicked(); } }
                 }
@@ -918,63 +1290,369 @@ export component AppWindow inherits Window {
                 // Main Scrollable Workspace Content
                 ScrollView {
                     vertical-stretch: 1;
+                    content-width: self.visible-width;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        width: parent.width;
 
                     VerticalLayout {
-                        padding: root.is-desktop ? 20px : 12px;
-                        spacing: 14px;
+                        alignment: start;
+                        width: min(1240px, parent.width - (root.is-desktop ? 48px : 24px));
+                        padding-top: 22px;
+                        padding-bottom: 32px;
+                        spacing: 18px;
 
-                        // Hero KPI Strip (shown on 4 primary ledger views)
-                        if root.active-nav <= 3 : HorizontalLayout {
-                            spacing: 12px;
+                        // Desktop Hero Bento KPI Strip (shown on 4 primary ledger views)
+                        if root.active-nav <= 3 && root.is-desktop : HorizontalLayout {
+                            vertical-stretch: 0;
+                            spacing: 14px;
 
                             KineticCard {
-                                horizontal-stretch: 1.25;
+                                horizontal-stretch: 1.4;
+                                hero-wash: true;
                                 entered: root.cascade-entered;
                                 stagger-index: 0;
+                                sweep-nonce: root.hero-sweep-nonce;
                                 VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 4px;
-                                    Text { text: "SALDO KAS"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: Theme.text-faint; }
+                                    padding: 20px;
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Saldo Kas Aktif";
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.hero-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 22px;
+                                            border-radius: Theme.r-pill;
+                                            background: Theme.hero-chip-bg;
+                                            HorizontalLayout {
+                                                padding-left: 9px; padding-right: 9px;
+                                                Text {
+                                                    text: root.stats-compliance-pct + "% Lunas";
+                                                    font-family: Theme.font-mono;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    color: Theme.hero-chip-text;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
                                     OdoAmount {
                                         value-text: root.kpi-saldo-text;
-                                        font-size: 24px;
-                                        value-color: Theme.text-main;
+                                        font-size: root.width >= 1400px ? 34px : 28px;
+                                        font-weight: 700;
+                                        use-sans: true;
+                                        on-hero: true;
+                                        value-color: Theme.hero-text;
                                         roll-phase: root.kpi-roll-phase;
+                                    }
+                                    VerticalLayout {
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                                text: root.dues-paid-up-count + "/" + root.dues-active-count + " anggota lunas · " + root.stats-year;
+                                                font-size: 12px;
+                                                font-weight: 500;
+                                                color: Theme.hero-muted;
+                                            }
+                                            Text {
+                                                horizontal-stretch: 0;
+                                                text: root.monthly-fee-text;
+                                                font-family: Theme.font-mono;
+                                                font-size: 11px;
+                                                font-weight: 500;
+                                                color: Theme.hero-muted;
+                                            }
+                                        }
+                                        Rectangle {
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            background: Theme.hero-track;
+                                            Rectangle {
+                                                x: 0px;
+                                                width: parent.width * max(0.0, min(1.0, root.stats-compliance-pct / 100.0));
+                                                height: 5px;
+                                                border-radius: 3px;
+                                                background: Theme.hero-fill;
+                                                animate width { duration: Theme.t-base; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                            }
+                                        }
                                     }
                                 }
                             }
 
                             KineticCard {
                                 horizontal-stretch: 1;
+                                clickable: true;
                                 entered: root.cascade-entered;
                                 stagger-index: 1;
+                                clicked => {
+                                    root.active-nav = 1;
+                                    root.history-flow-filter = 1;
+                                    root.history-flow-changed(1);
+                                    root.nav-selected(1);
+                                }
                                 VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 4px;
-                                    Text { text: "TOTAL MASUK"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: Theme.text-faint; }
+                                    padding: 20px;
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            width: 24px; height: 24px;
+                                            border-radius: 7px;
+                                            background: Theme.income-bg;
+                                            Icon { x: 5px; y: 5px; name: "arrow-down-left"; size: 14px; tint: Theme.income-strong; }
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Pemasukan";
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                     OdoAmount {
                                         value-text: root.kpi-masuk-text;
-                                        font-size: 20px;
+                                        font-size: root.width >= 1400px ? 24px : 20px;
+                                        font-weight: 700;
+                                        use-sans: true;
                                         value-color: Theme.income;
                                         roll-phase: root.kpi-roll-phase;
                                     }
+                                    Rectangle {
+                                        height: 3px;
+                                        background: transparent;
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width * 0.36;
+                                            height: 3px;
+                                            border-radius: 2px;
+                                            background: Theme.income;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Iuran & setoran masuk";
+                                            font-size: 11.5px;
+                                            color: Theme.text-faint;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                        Icon { y: 2px; name: "arrow-right"; size: 13px; tint: Theme.income-strong; }
+                                    }
                                 }
                             }
 
                             KineticCard {
                                 horizontal-stretch: 1;
+                                clickable: true;
                                 entered: root.cascade-entered;
                                 stagger-index: 2;
+                                clicked => {
+                                    root.active-nav = 1;
+                                    root.history-flow-filter = 2;
+                                    root.history-flow-changed(2);
+                                    root.nav-selected(1);
+                                }
                                 VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 4px;
-                                    Text { text: "TOTAL KELUAR"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: Theme.text-faint; }
+                                    padding: 20px;
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            width: 24px; height: 24px;
+                                            border-radius: 7px;
+                                            background: Theme.surface-2;
+                                            Icon { x: 5px; y: 5px; name: "arrow-up-right"; size: 14px; tint: Theme.text-main; }
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Pengeluaran";
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                     // Neutral Theme.text-main + true minus (−)
                                     OdoAmount {
                                         value-text: root.kpi-keluar-text;
-                                        font-size: 20px;
+                                        font-size: root.width >= 1400px ? 24px : 20px;
+                                        font-weight: 700;
+                                        use-sans: true;
                                         value-color: Theme.text-main;
                                         roll-phase: root.kpi-roll-phase;
+                                    }
+                                    Rectangle {
+                                        height: 3px;
+                                        background: transparent;
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width * 0.36;
+                                            height: 3px;
+                                            border-radius: 2px;
+                                            background: Theme.outflow-spark;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Akumulasi keluar kas";
+                                            font-size: 11.5px;
+                                            color: Theme.text-faint;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                        Icon { y: 2px; name: "arrow-right"; size: 13px; tint: Theme.text-muted; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Mobile Stacked Bento KPI Strip
+                        if root.active-nav <= 3 && !root.is-desktop : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 10px;
+
+                            KineticCard {
+                                hero-wash: true;
+                                entered: root.cascade-entered;
+                                stagger-index: 0;
+                                sweep-nonce: root.hero-sweep-nonce;
+                                corner-radius: 16px;
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        spacing: 7px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Saldo Kas Aktif";
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            color: Theme.hero-muted;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 20px;
+                                            border-radius: Theme.r-pill;
+                                            background: Theme.hero-chip-bg;
+                                            HorizontalLayout {
+                                                padding-left: 8px; padding-right: 8px;
+                                                Text {
+                                                    text: root.stats-compliance-pct + "%";
+                                                    font-family: Theme.font-mono;
+                                                    font-size: 10.5px;
+                                                    font-weight: 600;
+                                                    color: Theme.hero-chip-text;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    OdoAmount {
+                                        value-text: root.kpi-saldo-text;
+                                        font-size: 26px;
+                                        font-weight: 700;
+                                        use-sans: true;
+                                        on-hero: true;
+                                        value-color: Theme.hero-text;
+                                        roll-phase: root.kpi-roll-phase;
+                                    }
+                                    Rectangle {
+                                        height: 4px;
+                                        border-radius: 2px;
+                                        background: Theme.hero-track;
+                                        Rectangle {
+                                            x: 0px;
+                                            width: parent.width * max(0.0, min(1.0, root.stats-compliance-pct / 100.0));
+                                            height: 4px;
+                                            border-radius: 2px;
+                                            background: Theme.hero-fill;
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                KineticCard {
+                                    horizontal-stretch: 1;
+                                    entered: root.cascade-entered;
+                                    stagger-index: 1;
+                                    corner-radius: 14px;
+                                    VerticalLayout {
+                                        padding: 13px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Rectangle {
+                                                horizontal-stretch: 0;
+                                                width: 20px; height: 20px;
+                                                border-radius: 6px;
+                                                background: Theme.income-bg;
+                                                Icon { x: 4px; y: 4px; name: "arrow-down-left"; size: 12px; tint: Theme.income-strong; }
+                                            }
+                                            Text { text: "Pemasukan"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                                        }
+                                        OdoAmount {
+                                            value-text: root.kpi-masuk-text;
+                                            font-size: 15.5px;
+                                            font-weight: 700;
+                                            use-sans: true;
+                                            value-color: Theme.income;
+                                            roll-phase: root.kpi-roll-phase;
+                                        }
+                                    }
+                                }
+
+                                KineticCard {
+                                    horizontal-stretch: 1;
+                                    entered: root.cascade-entered;
+                                    stagger-index: 2;
+                                    corner-radius: 14px;
+                                    VerticalLayout {
+                                        padding: 13px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Rectangle {
+                                                horizontal-stretch: 0;
+                                                width: 20px; height: 20px;
+                                                border-radius: 6px;
+                                                background: Theme.surface-2;
+                                                Icon { x: 4px; y: 4px; name: "arrow-up-right"; size: 12px; tint: Theme.text-main; }
+                                            }
+                                            Text { text: "Pengeluaran"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                                        }
+                                        OdoAmount {
+                                            value-text: root.kpi-keluar-text;
+                                            font-size: 15.5px;
+                                            font-weight: 700;
+                                            use-sans: true;
+                                            value-color: Theme.text-main;
+                                            roll-phase: root.kpi-roll-phase;
+                                        }
                                     }
                                 }
                             }
@@ -982,18 +1660,20 @@ export component AppWindow inherits Window {
 
                         // ── LIVE VIEW 0: Matriks Iuran ──────────────────────
                         if root.active-nav == 0 : DuesView {
+                            is-desktop: root.is-desktop;
                             cascade-entered: root.cascade-entered;
                             active-year: root.dues-year;
                             is-admin: root.is-admin && root.admin-view-mode == "admin";
                             is-loading: root.is-loading;
                             search-query <=> root.dues-search;
-                            filter-mode: root.dues-filter-mode;
+                            filter-mode <=> root.dues-filter-mode;
                             active-count: root.dues-active-count;
                             paid-up-count: root.dues-paid-up-count;
                             unpaid-member-count: root.dues-unpaid-member-count;
                             total-arrears-text: root.dues-total-arrears-text;
                             skipped-note: root.dues-skipped-note;
                             bulk-selected-count: root.bulk-selected-count;
+                            selected-member-id: (root.inspector-open && root.inspector-mode == "member") ? root.mem-id : "";
                             rows: root.dues-rows;
 
                             year-stepped(d) => { root.dues-year-stepped(d); }
@@ -1003,31 +1683,69 @@ export component AppWindow inherits Window {
                             select-all-visible() => { root.select-all-visible-members(); }
                             clear-bulk-selection() => { root.clear-bulk-selection(); }
                             open-bulk-composer() => { root.open-bulk-composer(); }
-                            cell-clicked(mid, m, y, sc) => { root.dues-cell-clicked(mid, m, y, sc); }
-                            member-clicked(mid) => { root.dues-member-clicked(mid); }
+                            cell-clicked(mid, m, y, sc) => {
+                                if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
+                                    root.quickpay-year = y;
+                                    root.quickpay-open = true;
+                                }
+                                root.dues-cell-clicked(mid, m, y, sc);
+                            }
+                            member-clicked(mid) => {
+                                root.mem-id = mid;
+                                root.inspector-mode = "member";
+                                root.inspector-open = true;
+                                root.dues-member-clicked(mid);
+                            }
                             print-annual-recap() => { root.print-annual-recap(); }
                             copy-wa-reminder() => { root.copy-wa-reminder(); }
+                            open-priorities-sheet() => {
+                                root.inspector-mode = "priorities";
+                                root.inspector-open = true;
+                            }
                         }
 
                         // ── LIVE VIEW 1: Riwayat Transaksi ──────────────────
                         if root.active-nav == 1 : HistoryView {
+                            is-desktop: root.is-desktop;
                             cascade-entered: root.cascade-entered;
                             is-admin: root.is-admin && root.admin-view-mode == "admin";
                             is-loading: root.is-loading;
                             search-query <=> root.history-search;
-                            flow-filter: root.history-flow-filter;
+                            flow-filter <=> root.history-flow-filter;
+                            category-options: root.category-options;
+                            selected-category-id: root.history-selected-category-id;
+                            selected-category-label: root.history-selected-category-label;
+                            month-filter-label: root.history-month-filter-label;
+                            month-filter-active: root.history-month-filter-active;
+                            bulk-count: root.history-bulk-count;
                             rows: root.history-rows;
                             selected-id: root.selected-trx-id;
 
                             search-changed(q) => { root.history-search-changed(q); }
                             flow-filter-changed(f) => { root.history-flow-changed(f); }
-                            row-clicked(id) => { root.history-row-clicked(id); }
+                            category-filter-changed(cid) => { root.history-category-changed(cid); }
+                            month-filter-stepped(d) => { root.history-month-stepped(d); }
+                            month-filter-cleared() => { root.history-month-cleared(); }
+                            toggle-row-check(id) => { root.history-toggle-row-check(id); }
+                            toggle-select-all() => { root.history-toggle-select-all(); }
+                            row-clicked(id) => {
+                                root.selected-trx-id = id;
+                                root.inspector-mode = "receipt";
+                                root.inspector-open = true;
+                                root.history-row-clicked(id);
+                            }
                             export-csv() => { root.export-history-csv(); }
-                            open-new-composer() => { root.open-new-composer(); }
+                            open-new-composer() => {
+                                root.composer-is-edit = false;
+                                root.composer-active-tab = 1;
+                                root.composer-modal-open = true;
+                                root.open-new-composer();
+                            }
                         }
 
                         // ── LIVE VIEW 2: Statistik & Grafik ─────────────────
                         if root.active-nav == 2 : StatsView {
+                            is-desktop: root.is-desktop;
                             cascade-entered: root.cascade-entered;
                             active-year: root.stats-year;
                             compliance-pct: root.stats-compliance-pct;
@@ -1042,6 +1760,7 @@ export component AppWindow inherits Window {
 
                         // ── LIVE VIEW 3: Laporan Kas Bulanan ────────────────
                         if root.active-nav == 3 : CashReportView {
+                            is-desktop: root.is-desktop;
                             cascade-entered: root.cascade-entered;
                             month-label: root.report-month-label;
                             opening-text: root.report-opening;
@@ -1060,6 +1779,7 @@ export component AppWindow inherits Window {
 
                         // ── LIVE VIEW 4: Master Data ────────────────────────
                         if root.active-nav == 4 : MasterView {
+                            is-desktop: root.is-desktop;
                             cascade-entered: root.cascade-entered;
                             is-admin: root.is-admin && root.admin-view-mode == "admin";
                             is-super-admin: root.is-super-admin;
@@ -1076,6 +1796,7 @@ export component AppWindow inherits Window {
                             new-cat-name <=> root.master-new-cat-name;
                             new-cat-is-income <=> root.master-new-cat-is-income;
 
+                            monthly-fee-input <=> root.master-monthly-fee-input;
                             kas-start-input <=> root.master-kas-start-input;
                             skipped-month-input <=> root.master-skipped-input;
                             skipped-months: root.master-skipped-months;
@@ -1095,6 +1816,11 @@ export component AppWindow inherits Window {
                             new-super-admin-email <=> root.master-new-super-admin-email;
 
                             open-login() => { root.open-login-requested(); }
+                            open-super-admin-login() => {
+                                root.login-tab = 1;
+                                root.login-error = "";
+                                root.login-open = true;
+                            }
                             tab-changed(idx) => { root.master-tab-changed(idx); }
                             member-search-changed(q) => { root.master-member-search-changed(q); }
                             add-member(n, w) => { root.master-add-member(n, w); }
@@ -1105,6 +1831,7 @@ export component AppWindow inherits Window {
                             request-delete-member(id, n) => { root.master-request-delete-member(id, n); }
                             add-category(n, inc) => { root.master-add-category(n, inc); }
                             request-delete-category(id, n) => { root.master-request-delete-category(id, n); }
+                            save-monthly-fee(v) => { root.master-save-monthly-fee(v); }
                             save-kas-start(v) => { root.master-save-kas-start(v); }
                             add-skipped-month(v) => { root.master-add-skipped-month(v); }
                             remove-skipped-month(v) => { root.master-remove-skipped-month(v); }
@@ -1121,6 +1848,7 @@ export component AppWindow inherits Window {
 
                         // ── LIVE VIEW 5: Antrean Offline ────────────────────
                         if root.active-nav == 5 : OfflineQueueView {
+                            is-desktop: root.is-desktop;
                             cascade-entered: root.cascade-entered;
                             is-online: root.is-online;
                             is-admin: root.is-admin && root.admin-view-mode == "admin";
@@ -1137,6 +1865,7 @@ export component AppWindow inherits Window {
 
                         // ── LIVE VIEW 6: Audit Log Super Admin ──────────────
                         if root.active-nav == 6 : AuditLogView {
+                            is-desktop: root.is-desktop;
                             cascade-entered: root.cascade-entered;
                             is-super-admin: root.is-super-admin;
                             is-loading: root.audit-loading;
@@ -1162,6 +1891,8 @@ export component AppWindow inherits Window {
                             privacy-persisted: root.privacy-persisted;
                             auto-privacy-blur <=> root.auto-privacy-blur;
                             kasi-visible <=> root.kasi-visible;
+                            low-ram-mode: root.low-ram-mode;
+                            low-ram-restart-needed: root.low-ram-restart-needed;
 
                             backup-enabled <=> root.backup-enabled;
                             backup-folder: root.backup-folder;
@@ -1179,14 +1910,37 @@ export component AppWindow inherits Window {
                             update-available: root.update-available;
                             update-checking: root.update-checking;
 
-                            select-palette(i) => { root.toggle-palette(i); }
-                            set-theme-mode(m) => { root.set-theme-mode(m); }
+                            select-palette(i) => {
+                                Theme.palette-index = i;
+                                root.trigger-theme-wipe();
+                                root.toggle-palette(i);
+                            }
+                            set-theme-mode(m) => {
+                                if (m == 0) {
+                                    Theme.dark-mode = false;
+                                    root.sync-color-scheme(false);
+                                    root.trigger-theme-wipe();
+                                } else if (m == 1) {
+                                    Theme.dark-mode = true;
+                                    root.sync-color-scheme(true);
+                                    root.trigger-theme-wipe();
+                                }
+                                root.set-theme-mode(m);
+                            }
                             set-compact-mode(m) => { root.set-compact-mode(m); }
                             toggle-privacy() => { root.toggle-privacy-mode(); }
                             toggle-auto-privacy-blur() => { root.toggle-auto-privacy-blur(); }
                             toggle-reduced-motion() => { root.toggle-reduced-motion(); }
                             toggle-ambient() => { root.toggle-ambient(); }
                             toggle-kasi() => { root.kasi-action-hide(); }
+                            toggle-low-ram-mode() => {
+                                if (!root.rust-connected) {
+                                    root.low-ram-mode = !root.low-ram-mode;
+                                    root.low-ram-restart-needed = true;
+                                }
+                                root.toggle-low-ram-mode();
+                            }
+                            restart-app-requested() => { root.restart-app-requested(); }
                             pick-backup-folder() => { root.settings-pick-backup-folder(); }
                             save-backup-config(en, iv, mx) => { root.settings-save-backup-config(en, iv, mx); }
                             run-backup-now() => { root.settings-run-backup-now(); }
@@ -1194,20 +1948,163 @@ export component AppWindow inherits Window {
                             restore-snapshot() => { root.settings-restore-snapshot(); }
                             check-updates() => { root.settings-check-updates(); }
                             open-release-url() => { root.update-banner-clicked(); }
+                            open-login-requested() => {
+                                root.login-open = true;
+                                root.open-login-requested();
+                            }
+                        }
+
+                        // ── Mobile Companion Footer Card (< 860px) ──────────
+                        if !root.is-desktop && root.kasi-visible : Rectangle {
+                            border-radius: 16px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            HorizontalLayout {
+                                padding: 12px;
+                                spacing: 12px;
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    width: 54px;
+                                    height: 54px;
+                                    border-radius: 14px;
+                                    background: Theme.surface-2;
+                                    border-width: 1px;
+                                    border-color: Theme.border.with-alpha(0.6);
+                                    clip: true;
+
+                                    KasiMascot {
+                                        x: -4px;
+                                        y: -122px;
+                                        mascot-size: 46px;
+                                        align-left: true;
+                                        roam-offset-x: 0px;
+                                        halo-open: false;
+                                        speech-visible: false;
+                                        visible-kasi: true;
+                                        mood: root.kasi-mood;
+                                        show-glasses: root.kasi-show-glasses;
+                                        mouth-open: root.kasi-mouth-open;
+                                        blinking: root.kasi-blinking;
+                                        affection: root.kasi-affection;
+                                        pupil-x: root.kasi-pupil-x;
+                                        pupil-y: root.kasi-pupil-y;
+                                        body-y: root.kasi-body-y;
+                                        body-rot: root.kasi-body-rot;
+                                        body-scale-x: root.kasi-body-scale-x;
+                                        body-scale-y: root.kasi-body-scale-y;
+                                        head-rot: root.kasi-head-rot;
+                                        tail-rot: root.kasi-tail-rot;
+                                        ear-left-rot: root.kasi-ear-left-rot;
+                                        ear-right-rot: root.kasi-ear-right-rot;
+                                        bell-rot: root.kasi-bell-rot;
+                                        paw-left-y: root.kasi-paw-left-y;
+                                        paw-right-y: root.kasi-paw-right-y;
+                                        paw-right-rot: root.kasi-paw-right-rot;
+                                        zzz-phase: root.kasi-zzz-phase;
+                                        treat-active: root.kasi-treat-active;
+                                        treat-kind: root.kasi-treat-kind;
+                                        treat-progress: root.kasi-treat-progress;
+                                        particles: root.kasi-particles;
+                                        booped => { root.kasi-booped(); }
+                                        hover-changed(h) => { root.kasi-hover-changed(h); }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Kasi · Asisten Kas";
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                        color: Theme.text-main;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.kasi-speech-visible ? root.kasi-speech-text : "Ketuk Elus atau Trik untuk bermain dengan Kasi.";
+                                        font-size: 11.5px;
+                                        color: Theme.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 6px;
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 26px;
+                                            border-radius: Theme.r-pill;
+                                            background: kpet-ta.has-hover ? Theme.accent-tint : Theme.surface-2;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            animate background { duration: Theme.t-fast; }
+                                            HorizontalLayout {
+                                                padding-left: 11px;
+                                                padding-right: 11px;
+                                                Text {
+                                                    text: "Elus";
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    color: Theme.text-main;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            kpet-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.kasi-action-pet(); }
+                                            }
+                                        }
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 26px;
+                                            border-radius: Theme.r-pill;
+                                            background: ktrk-ta.has-hover ? Theme.accent-tint : Theme.surface-2;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            animate background { duration: Theme.t-fast; }
+                                            HorizontalLayout {
+                                                padding-left: 11px;
+                                                padding-right: 11px;
+                                                Text {
+                                                    text: "Trik";
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    color: Theme.text-main;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            ktrk-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.kasi-action-trick(); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // Inline bottom spacer so Kasi doesn't cover content
-                        Rectangle { height: 96px; background: transparent; }
+                        Rectangle { height: (!root.is-desktop || !root.sidebar-collapsed) ? 24px : 96px; background: transparent; }
+                    }
                     }
                 }
             }
 
-            // ── ZONE 3: Docked Right Inspector (Desktop >= 860px) ───────────
-            if root.is-desktop && root.inspector-open : RightInspector {
+            // ── ZONE 3: Docked Right Inspector (Wide Desktop >= 1340px) ─────
+            if root.dock-inspector && root.inspector-open : RightInspector {
+                width: 312px;
+                is-desktop: true;
                 mode: root.inspector-mode;
+                dues-year: root.dues-year;
                 is-admin: root.is-admin && root.admin-view-mode == "admin";
                 kasi-visible: root.kasi-visible;
                 liquid-save-state: root.liquid-save-state;
+
+                priority-members: root.priority-members;
+                unpaid-member-count: root.dues-unpaid-member-count;
+                total-arrears-text: root.dues-total-arrears-text;
+                pending-queue-count: root.pending-queue-count;
 
                 rec-id: root.rec-id;
                 rec-date: root.rec-date;
@@ -1220,14 +2117,19 @@ export component AppWindow inherits Window {
                 rec-keterangan: root.rec-keterangan;
                 rec-has-attachment: root.rec-has-attachment;
                 rec-attachment-name: root.rec-attachment-name;
+                rec-attachment-image: root.rec-attachment-image;
+                rec-has-preview-image: root.rec-has-preview-image;
 
                 mem-id: root.mem-id;
                 mem-name: root.mem-name;
+                mem-initials: root.mem-initials;
                 mem-wa: root.mem-wa;
                 mem-lifetime: root.mem-lifetime;
                 mem-paid-year: root.mem-paid-year;
                 mem-arrears: root.mem-arrears;
                 mem-unpaid-months: root.mem-unpaid-months;
+                mem-cells: root.mem-cells;
+                mem-transactions: root.mem-transactions;
 
                 form-is-bulk <=> root.form-is-bulk;
                 form-is-income <=> root.form-is-income;
@@ -1244,8 +2146,17 @@ export component AppWindow inherits Window {
 
                 close-requested() => { root.inspector-open = false; }
                 switch-mode(m) => { root.inspector-mode = m; }
-                toggle-palette(i) => { root.toggle-palette(i); }
-                toggle-dark-mode() => { root.toggle-dark-mode(); }
+                toggle-palette(i) => {
+                    Theme.palette-index = i;
+                    root.trigger-theme-wipe();
+                    root.toggle-palette(i);
+                }
+                toggle-dark-mode() => {
+                    Theme.dark-mode = !Theme.dark-mode;
+                    root.sync-color-scheme(Theme.dark-mode);
+                    root.trigger-theme-wipe();
+                    root.toggle-dark-mode();
+                }
                 toggle-privacy-mode() => { root.toggle-privacy-mode(); }
                 toggle-ambient() => { root.toggle-ambient(); }
                 toggle-reduced-motion() => { root.toggle-reduced-motion(); }
@@ -1258,103 +2169,199 @@ export component AppWindow inherits Window {
                 upload-attachment() => { root.inspector-upload-attachment(); }
                 download-attachment() => { root.inspector-download-attachment(); }
                 delete-attachment() => { root.inspector-delete-attachment(); }
+                open-attachment-lightbox() => { root.attachment-lightbox-open = true; }
                 begin-edit-receipt() => { root.inspector-begin-edit(); }
                 request-delete-receipt() => { root.inspector-request-delete(); }
                 copy-member-wa() => { root.inspector-copy-member-wa(); }
                 copy-self-pay-draft() => { root.inspector-copy-self-pay(); }
-                quick-pay-member() => { root.inspector-quick-pay-member(); }
-                submit-composer() => { root.inspector-submit-composer(); }
-                submit-edit-trx() => { root.inspector-submit-edit(); }
+                quick-pay-member() => {
+                    if (!root.rust-connected) {
+                        root.quickpay-member-name = root.mem-name;
+                        root.quickpay-member-initials = root.mem-initials;
+                        root.quickpay-arrears-text = root.mem-arrears;
+                        root.quickpay-year = root.dues-year;
+                        root.quickpay-open = true;
+                    }
+                    root.inspector-quick-pay-member();
+                }
+                member-cell-clicked(mid, m, y, sc) => {
+                    if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
+                        root.quickpay-year = y;
+                        root.quickpay-open = true;
+                    }
+                    root.inspector-member-cell-clicked(mid, m, y, sc);
+                }
+                member-trx-clicked(tid) => {
+                    root.selected-trx-id = tid;
+                    root.inspector-mode = "receipt";
+                    root.inspector-open = true;
+                    root.inspector-member-trx-clicked(tid);
+                }
+                quickpay-priority(mid, m, y) => {
+                    if (!root.rust-connected) {
+                        root.quickpay-year = y;
+                        root.quickpay-open = true;
+                    }
+                    root.priority-quickpay(mid, m, y);
+                }
+                open-priority-member(mid) => {
+                    root.mem-id = mid;
+                    root.inspector-mode = "member";
+                    root.inspector-open = true;
+                    root.dues-member-clicked(mid);
+                }
+                open-composer-tab(tab, inc) => {
+                    root.composer-is-edit = false;
+                    root.composer-active-tab = tab;
+                    root.form-is-income = inc;
+                    root.composer-modal-open = true;
+                    root.priority-open-composer-tab(tab, inc);
+                }
+                open-dues-reminder() => { root.copy-wa-reminder(); }
+                open-cash-report() => {
+                    root.active-nav = 3;
+                    root.nav-selected(3);
+                }
+                sync-offline-now() => { root.queue-sync-requested(); }
+                submit-composer() => {
+                    root.trigger-preview-medallion(
+                        (root.form-is-bulk || root.form-is-income) ? 0 : 1,
+                        root.form-is-bulk ? "Mencatat Iuran…" : (root.form-is-income ? "Mencatat Pemasukan…" : "Mencatat Pengeluaran…"),
+                        root.form-is-bulk ? "Iuran Tercatat" : (root.form-is-income ? "Pemasukan Tercatat" : "Pengeluaran Tercatat"),
+                        (root.form-is-bulk || root.form-is-income ? "+ Rp " : "− Rp ") + (root.form-nominal != "" ? root.form-nominal : "10.000"),
+                        root.form-is-bulk
+                            ? (max(1, root.bulk-selected-count) + " anggota · " + root.form-bulan + " " + root.form-tahun)
+                            : (root.form-is-income ? (root.form-bulan + " " + root.form-tahun) : (root.form-keterangan != "" ? root.form-keterangan : "Pengeluaran kas"))
+                    );
+                    root.inspector-submit-composer();
+                }
+                submit-edit-trx() => {
+                    root.trigger-preview-medallion(
+                        root.form-is-income ? 0 : 1,
+                        "Memperbarui Transaksi…",
+                        "Transaksi Diperbarui",
+                        (root.form-is-income ? "+ Rp " : "− Rp ") + (root.form-nominal != "" ? root.form-nominal : "10.000"),
+                        root.rec-id != "" ? root.rec-id : (root.form-keterangan != "" ? root.form-keterangan : "Perubahan buku kas")
+                    );
+                    root.inspector-submit-edit();
+                }
             }
         }
 
-        // ── ZONE 4A: 28px Desktop Status Bar ────────────────────────────────
+        // ── ZONE 4A: 30px Desktop Status Bar ────────────────────────────────
         if root.is-desktop : Rectangle {
-            height: 28px;
+            vertical-stretch: 0;
+            height: 30px;
             background: Theme.surface;
-            Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
+            Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border.with-alpha(0.55); }
             HorizontalLayout {
                 padding-left: 12px; padding-right: 12px; spacing: 14px;
                 HorizontalLayout {
-                    spacing: 5px;
+                    horizontal-stretch: 0;
+                    spacing: 6px;
                     Rectangle {
-                        y: 10px; width: 7px; height: 7px; border-radius: 4px;
+                        y: (parent.height - 7px) / 2;
+                        width: 7px; height: 7px; border-radius: 4px;
                         background: root.is-online ? Theme.income : Theme.warning;
                     }
                     Text {
                         text: root.connection-label;
-                        font-size: 11px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center;
+                        font-size: 11.5px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center;
                     }
                 }
                 Text {
+                    horizontal-stretch: 0;
                     text: "Antrean: " + root.pending-queue-count;
-                    font-family: Theme.font-mono; font-size: 11px; font-weight: 700;
+                    font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600;
                     color: root.pending-queue-count > 0 ? Theme.warning : Theme.text-faint;
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                Text { text: root.wib-clock; font-family: Theme.font-mono; font-size: 11px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
-                Text { text: "SQLite WAL · Slint 1.19"; font-family: Theme.font-mono; font-size: 11px; font-weight: 600; color: Theme.text-faint; vertical-alignment: center; }
-                Text { text: "v2.0.0"; font-family: Theme.font-mono; font-size: 11px; font-weight: 700; color: Theme.accent-strong; vertical-alignment: center; }
+                Text { horizontal-stretch: 0; text: root.wib-clock; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                Text { horizontal-stretch: 0; text: "SQLite WAL · Slint 1.19"; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 500; color: Theme.text-faint; vertical-alignment: center; }
+                Text { horizontal-stretch: 0; text: "v2.0.0"; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.accent-strong; vertical-alignment: center; }
             }
         }
 
         // ── ZONE 4B: Mobile Bottom Nav (with safe-area bottom inset) ────────
         if !root.is-desktop : Rectangle {
-            height: 76px;
+            vertical-stretch: 0;
+            height: 68px;
             background: Theme.surface;
-            Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; }
-            HorizontalLayout {
-                padding-left: 4px; padding-right: 4px; padding-bottom: 16px;
-                for m in [
-                    { id: 0, label: "Iuran", icon: "table" },
-                    { id: 1, label: "Riwayat", icon: "history" },
-                    { id: 2, label: "Statistik", icon: "chart" },
-                    { id: 3, label: "Laporan", icon: "report" },
-                ] : Rectangle {
-                    horizontal-stretch: 1;
-                    VerticalLayout {
-                        alignment: center; spacing: 3px;
-                        Icon { x: (parent.width - 20px) / 2; name: m.icon; size: 20px; tint: root.active-nav == m.id ? Theme.accent : Theme.text-muted; }
-                        Text { text: m.label; font-size: 10px; font-weight: root.active-nav == m.id ? 700 : 600; color: root.active-nav == m.id ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
+            Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border.with-alpha(0.55); }
+            for m[idx] in [
+                { id: 0, label: "Iuran", icon: "table" },
+                { id: 1, label: "Riwayat", icon: "history" },
+                { id: 2, label: "Statistik", icon: "chart" },
+                { id: 3, label: "Laporan", icon: "report" },
+            ] : Rectangle {
+                x: 4px + idx * ((parent.width - 8px) / 5);
+                y: 0px;
+                width: (parent.width - 8px) / 5;
+                height: parent.height - 10px;
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Icon { name: m.icon; size: 20px; tint: root.active-nav == m.id ? Theme.accent : Theme.text-muted; }
                     }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
+                    Text { text: m.label; font-size: 10.5px; font-weight: root.active-nav == m.id ? 600 : 500; color: root.active-nav == m.id ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if (root.active-nav != m.id) {
                             root.active-nav = m.id;
-                            root.nav-selected(m.id);
+                            root.trigger-cascade();
                         }
+                        root.nav-selected(m.id);
                     }
                 }
+            }
 
-                // More / Admin sheet trigger
-                Rectangle {
-                    horizontal-stretch: 1;
-                    VerticalLayout {
-                        alignment: center; spacing: 3px;
-                        Icon { x: (parent.width - 20px) / 2; name: "menu"; size: 20px; tint: root.active-nav >= 4 || root.mobile-more-open ? Theme.accent : Theme.text-muted; }
-                        Text { text: "Lainnya"; font-size: 10px; font-weight: root.active-nav >= 4 || root.mobile-more-open ? 700 : 600; color: root.active-nav >= 4 || root.mobile-more-open ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
+            // More / Admin sheet trigger
+            Rectangle {
+                x: 4px + 4 * ((parent.width - 8px) / 5);
+                y: 0px;
+                width: (parent.width - 8px) / 5;
+                height: parent.height - 10px;
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Icon { name: "menu"; size: 20px; tint: root.active-nav >= 4 || root.mobile-more-open ? Theme.accent : Theme.text-muted; }
                     }
-                    if root.pending-queue-count > 0 : Rectangle {
-                        x: parent.width / 2 + 8px;
-                        y: 12px;
-                        width: 8px; height: 8px;
-                        border-radius: 4px;
-                        background: Theme.warning;
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.mobile-more-open = true; }
-                    }
+                    Text { text: "Lainnya"; font-size: 10.5px; font-weight: root.active-nav >= 4 || root.mobile-more-open ? 600 : 500; color: root.active-nav >= 4 || root.mobile-more-open ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
+                }
+                if root.pending-queue-count > 0 : Rectangle {
+                    x: parent.width / 2 + 8px;
+                    y: 10px;
+                    width: 8px; height: 8px;
+                    border-radius: 4px;
+                    background: Theme.warning;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.mobile-more-open = true; }
                 }
             }
         }
     }
 
-    // ── Floating Vector Animated Kasi Mascot ────────────────────────────────
-    KasiMascot {
-        x: max(8px, parent.width - self.width - (root.is-desktop && root.inspector-open ? 320px : 16px));
-        y: max(8px, parent.height - self.height - (root.is-desktop ? 36px : 82px));
+    // ── Floating Vector Animated Kasi Mascot (Desktop >= 860px) ────────────
+    if root.is-desktop : KasiMascot {
+        property <bool> in-sidebar: root.is-desktop && !root.sidebar-collapsed;
+        align-left: self.in-sidebar;
+        x: self.in-sidebar
+            ? 14px
+            : max(8px, parent.width - self.width - (root.dock-inspector && root.inspector-open ? 328px : 16px));
+        y: max(8px, parent.height - self.height - (root.is-desktop ? 38px : 76px));
         mood: root.kasi-mood;
         show-glasses: root.kasi-show-glasses;
         mouth-open: root.kasi-mouth-open;
@@ -1380,6 +2387,9 @@ export component AppWindow inherits Window {
         paw-right-rot: root.kasi-paw-right-rot;
         zzz-phase: root.kasi-zzz-phase;
         roam-offset-x: root.kasi-roam-x * 1px;
+        treat-active: root.kasi-treat-active;
+        treat-kind: root.kasi-treat-kind;
+        treat-progress: root.kasi-treat-progress;
         particles: root.kasi-particles;
         mascot-size: root.is-desktop ? 68px : 56px;
 
@@ -1394,9 +2404,180 @@ export component AppWindow inherits Window {
         hover-changed(h) => { root.kasi-hover-changed(h); }
     }
 
-    // ── Dialog Overlays ─────────────────────────────────────────────────────
-    CommandPaletteDialog {
-        open: root.palette-open;
+    // ── Inspector Overlay (Medium Desktop 860-1339px Slide-Over + Mobile Bottom Sheet) ──
+    if root.inspector-open && ((root.is-desktop && !root.dock-inspector) || (!root.is-desktop && root.inspector-mode != "theme")) : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: root.is-desktop ? rgba(8, 13, 22, 0.34) : rgba(8, 13, 22, 0.56);
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { root.inspector-open = false; }
+        }
+
+        RightInspector {
+            x: root.is-desktop ? (parent.width - 312px) : 0px;
+            y: root.is-desktop ? 0px : (parent.height - self.height);
+            width: root.is-desktop ? 312px : parent.width;
+            height: root.is-desktop ? parent.height : min(parent.height * 0.86, 680px);
+            is-desktop: root.is-desktop;
+            mode: root.inspector-mode;
+            dues-year: root.dues-year;
+            is-admin: root.is-admin && root.admin-view-mode == "admin";
+            kasi-visible: root.kasi-visible;
+            liquid-save-state: root.liquid-save-state;
+
+            priority-members: root.priority-members;
+            unpaid-member-count: root.dues-unpaid-member-count;
+            total-arrears-text: root.dues-total-arrears-text;
+            pending-queue-count: root.pending-queue-count;
+
+            rec-id: root.rec-id;
+            rec-date: root.rec-date;
+            rec-amount: root.rec-amount;
+            rec-is-income: root.rec-is-income;
+            rec-is-pending: root.rec-is-pending;
+            rec-kategori: root.rec-kategori;
+            rec-anggota: root.rec-anggota;
+            rec-period: root.rec-period;
+            rec-keterangan: root.rec-keterangan;
+            rec-has-attachment: root.rec-has-attachment;
+            rec-attachment-name: root.rec-attachment-name;
+            rec-attachment-image: root.rec-attachment-image;
+            rec-has-preview-image: root.rec-has-preview-image;
+
+            mem-id: root.mem-id;
+            mem-name: root.mem-name;
+            mem-initials: root.mem-initials;
+            mem-wa: root.mem-wa;
+            mem-lifetime: root.mem-lifetime;
+            mem-paid-year: root.mem-paid-year;
+            mem-arrears: root.mem-arrears;
+            mem-unpaid-months: root.mem-unpaid-months;
+            mem-cells: root.mem-cells;
+            mem-transactions: root.mem-transactions;
+
+            form-is-bulk <=> root.form-is-bulk;
+            form-is-income <=> root.form-is-income;
+            form-nominal <=> root.form-nominal;
+            form-keterangan <=> root.form-keterangan;
+            form-bulan <=> root.form-bulan;
+            form-tahun <=> root.form-tahun;
+            form-selected-cat-id <=> root.form-selected-cat-id;
+            form-selected-member-id <=> root.form-selected-member-id;
+            bulk-selected-count: root.bulk-selected-count;
+            category-options: root.category-options;
+            member-options: root.member-options;
+            form-error: root.form-error;
+
+            close-requested() => { root.inspector-open = false; }
+            switch-mode(m) => { root.inspector-mode = m; }
+            toggle-palette(i) => {
+                Theme.palette-index = i;
+                root.trigger-theme-wipe();
+                root.toggle-palette(i);
+            }
+            toggle-dark-mode() => {
+                Theme.dark-mode = !Theme.dark-mode;
+                root.sync-color-scheme(Theme.dark-mode);
+                root.trigger-theme-wipe();
+                root.toggle-dark-mode();
+            }
+            toggle-privacy-mode() => { root.toggle-privacy-mode(); }
+            toggle-ambient() => { root.toggle-ambient(); }
+            toggle-reduced-motion() => { root.toggle-reduced-motion(); }
+            kasi-action-pet() => { root.kasi-action-pet(); }
+            kasi-action-coin() => { root.kasi-action-coin(); }
+            kasi-action-flip() => { root.kasi-action-flip(); }
+            kasi-action-hide() => { root.kasi-action-hide(); }
+            copy-receipt() => { root.inspector-copy-receipt(); }
+            print-receipt() => { root.inspector-print-receipt(); }
+            upload-attachment() => { root.inspector-upload-attachment(); }
+            download-attachment() => { root.inspector-download-attachment(); }
+            delete-attachment() => { root.inspector-delete-attachment(); }
+            open-attachment-lightbox() => { root.attachment-lightbox-open = true; }
+            begin-edit-receipt() => { root.inspector-begin-edit(); }
+            request-delete-receipt() => { root.inspector-request-delete(); }
+            copy-member-wa() => { root.inspector-copy-member-wa(); }
+            copy-self-pay-draft() => { root.inspector-copy-self-pay(); }
+            quick-pay-member() => {
+                if (!root.rust-connected) {
+                    root.quickpay-member-name = root.mem-name;
+                    root.quickpay-member-initials = root.mem-initials;
+                    root.quickpay-arrears-text = root.mem-arrears;
+                    root.quickpay-year = root.dues-year;
+                    root.quickpay-open = true;
+                }
+                root.inspector-quick-pay-member();
+            }
+            member-cell-clicked(mid, m, y, sc) => {
+                if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
+                    root.quickpay-year = y;
+                    root.quickpay-open = true;
+                }
+                root.inspector-member-cell-clicked(mid, m, y, sc);
+            }
+            member-trx-clicked(tid) => {
+                root.selected-trx-id = tid;
+                root.inspector-mode = "receipt";
+                root.inspector-open = true;
+                root.inspector-member-trx-clicked(tid);
+            }
+            quickpay-priority(mid, m, y) => {
+                if (!root.rust-connected) {
+                    root.quickpay-year = y;
+                    root.quickpay-open = true;
+                }
+                root.priority-quickpay(mid, m, y);
+            }
+            open-priority-member(mid) => {
+                root.mem-id = mid;
+                root.inspector-mode = "member";
+                root.inspector-open = true;
+                root.dues-member-clicked(mid);
+            }
+            open-composer-tab(tab, inc) => {
+                root.composer-is-edit = false;
+                root.composer-active-tab = tab;
+                root.form-is-income = inc;
+                root.composer-modal-open = true;
+                root.priority-open-composer-tab(tab, inc);
+            }
+            open-dues-reminder() => { root.copy-wa-reminder(); }
+            open-cash-report() => {
+                root.active-nav = 3;
+                root.nav-selected(3);
+            }
+            sync-offline-now() => { root.queue-sync-requested(); }
+            submit-composer() => {
+                root.trigger-preview-medallion(
+                    (root.form-is-bulk || root.form-is-income) ? 0 : 1,
+                    root.form-is-bulk ? "Mencatat Iuran…" : (root.form-is-income ? "Mencatat Pemasukan…" : "Mencatat Pengeluaran…"),
+                    root.form-is-bulk ? "Iuran Tercatat" : (root.form-is-income ? "Pemasukan Tercatat" : "Pengeluaran Tercatat"),
+                    (root.form-is-bulk || root.form-is-income ? "+ Rp " : "− Rp ") + (root.form-nominal != "" ? root.form-nominal : "10.000"),
+                    root.form-is-bulk
+                        ? (max(1, root.bulk-selected-count) + " anggota · " + root.form-bulan + " " + root.form-tahun)
+                        : (root.form-is-income ? (root.form-bulan + " " + root.form-tahun) : (root.form-keterangan != "" ? root.form-keterangan : "Pengeluaran kas"))
+                );
+                root.inspector-submit-composer();
+            }
+            submit-edit-trx() => {
+                root.trigger-preview-medallion(
+                    root.form-is-income ? 0 : 1,
+                    "Memperbarui Transaksi…",
+                    "Transaksi Diperbarui",
+                    (root.form-is-income ? "+ Rp " : "− Rp ") + (root.form-nominal != "" ? root.form-nominal : "10.000"),
+                    root.rec-id != "" ? root.rec-id : (root.form-keterangan != "" ? root.form-keterangan : "Perubahan buku kas")
+                );
+                root.inspector-submit-edit();
+            }
+        }
+    }
+
+    // ── Dialog Overlays (lazy-mounted when open for zero idle overhead) ─────
+    if root.palette-open : CommandPaletteDialog {
+        open: true;
         query <=> root.palette-query;
         results: root.palette-results;
         query-changed(q) => { root.palette-query-changed(q); }
@@ -1404,45 +2585,47 @@ export component AppWindow inherits Window {
         dismissed() => { root.palette-open = false; }
     }
 
-    AdminLoginDialog {
-        open: root.login-open;
+    if root.login-open : AdminLoginDialog {
+        open: true;
         busy: root.login-busy;
+        google-busy: root.login-google-busy;
         error-text: root.login-error;
         group-label: root.active-group-name;
+        login-tab <=> root.login-tab;
         email <=> root.login-email;
         password <=> root.login-password;
-        submit(e, p) => { root.login-submit(e, p); }
-        dismissed() => { root.login-open = false; }
+        submit(e, p) => {
+            root.trigger-preview-medallion(
+                0,
+                "Memverifikasi Akses…",
+                "Akses Pengurus Aktif",
+                "",
+                "Grup " + root.active-group-name
+            );
+            if (!root.rust-connected) { root.login-open = false; }
+            root.login-submit(e, p);
+        }
+        google-login-requested() => {
+            root.login-google-requested();
+        }
+        google-login-cancelled() => {
+            root.login-google-cancelled();
+        }
+        dismissed() => {
+            root.login-open = false;
+            root.login-google-cancelled();
+        }
     }
 
-    GroupPinDialog {
-        open: root.pin-open;
-        busy: root.pin-busy;
-        group-name: root.pin-group-name;
-        error-text: root.pin-error;
-        pin <=> root.pin-value;
-        submit(p) => { root.pin-submit(p); }
-        dismissed() => { root.pin-open = false; }
-    }
-
-    ConfirmDialog {
-        open: root.confirm-open;
-        title: root.confirm-title;
-        message: root.confirm-message;
-        confirm-label: root.confirm-label;
-        confirmed() => { root.confirm-accepted(); }
-        dismissed() => { root.confirm-open = false; }
-    }
-
-    MobileGroupPickerDialog {
-        open: root.group-picker-open;
+    if root.group-picker-open : MobileGroupPickerDialog {
+        open: true;
         groups: root.groups;
         group-selected(gid) => { root.group-selected(gid); }
         dismissed() => { root.group-picker-open = false; }
     }
 
-    MobileMoreSheetDialog {
-        open: root.mobile-more-open;
+    if root.mobile-more-open : MobileMoreSheetDialog {
+        open: true;
         active-group-name: root.active-group-name;
         is-admin: root.is-admin;
         is-super-admin: root.is-super-admin;
@@ -1453,9 +2636,436 @@ export component AppWindow inherits Window {
             root.active-nav = id;
             root.nav-selected(id);
         }
-        open-new-composer() => { root.open-new-composer(); }
+        open-new-composer() => {
+            root.composer-is-edit = false;
+            root.composer-active-tab = 0;
+            root.composer-modal-open = true;
+            root.open-new-composer();
+        }
+        toggle-dark-mode() => {
+            Theme.dark-mode = !Theme.dark-mode;
+            root.sync-color-scheme(Theme.dark-mode);
+            root.trigger-theme-wipe();
+            root.toggle-dark-mode();
+        }
         open-group-picker() => { root.group-picker-open = true; }
         dismissed() => { root.mobile-more-open = false; }
+    }
+
+    if root.workspace-gate-open : WorkspaceGateDialog {
+        open: true;
+        groups: root.groups;
+        is-loading: root.is-loading;
+        is-admin: root.is-admin;
+        active-group-id: root.active-group-id;
+        group-selected(gid) => {
+            root.workspace-gate-open = false;
+            root.group-selected(gid);
+        }
+        open-admin-login() => {
+            root.workspace-gate-open = false;
+            root.login-open = true;
+            root.open-login-requested();
+        }
+        toggle-dark-mode() => {
+            Theme.dark-mode = !Theme.dark-mode;
+            root.sync-color-scheme(Theme.dark-mode);
+            root.trigger-theme-wipe();
+            root.toggle-dark-mode();
+        }
+        refresh-groups() => { root.refresh-requested(); }
+        dismissed() => { root.workspace-gate-open = false; }
+    }
+
+    if root.pin-open : GroupPinDialog {
+        open: true;
+        busy: root.pin-busy;
+        group-name: root.pin-group-name;
+        error-text: root.pin-error;
+        pin <=> root.pin-value;
+        pin-edited(v) => {
+            root.pin-error = "";
+            root.pin-edited(v);
+        }
+        submit(p) => {
+            root.trigger-preview-medallion(
+                0,
+                "Membuka Grup…",
+                "Grup Terbuka",
+                "",
+                root.pin-group-name
+            );
+            if (!root.rust-connected) { root.pin-open = false; }
+            root.pin-submit(p);
+        }
+        dismissed() => { root.pin-open = false; }
+    }
+
+    // ── Bottom-Center Floating Frosted Bulk Dock (Spring Slide-Up) ──────────
+    if root.is-admin && root.admin-view-mode == "admin" && root.bulk-selected-count > 0 && root.active-nav == 0 : Rectangle {
+        property <bool> dock-entered: Theme.reduced-motion;
+        Timer {
+            interval: 16ms;
+            running: !parent.dock-entered;
+            triggered() => { parent.dock-entered = true; }
+        }
+        height: 48px;
+        width: min(bulk-dock-hl.preferred-width, parent.width - 24px);
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - (root.is-desktop ? 44px : 80px) + (self.dock-entered ? 0px : 24px);
+        border-radius: 14px;
+        background: Theme.surface.with-alpha(Theme.dark-mode ? 0.92 : 0.96);
+        backdrop-blur: Theme.reduced-motion ? 0px : 6px;
+        border-width: 1px;
+        border-color: Theme.accent-border;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.pop-shadow;
+        animate y {
+            duration: Theme.reduced-motion ? 0ms : 220ms;
+            easing: cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        bulk-dock-hl := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            spacing: 10px;
+            alignment: center;
+
+            Icon {
+                y: (parent.height - self.height) / 2;
+                name: "users";
+                size: 16px;
+                tint: Theme.accent-strong;
+            }
+            Text {
+                text: root.bulk-selected-count + " anggota terpilih";
+                font-size: 12.5px;
+                font-weight: 700;
+                color: Theme.text-main;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 1px;
+                height: 20px;
+                background: Theme.border.with-alpha(0.6);
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 32px;
+                border-radius: 9px;
+                background: bd-cancel-ta.has-hover ? Theme.surface-2 : transparent;
+                animate background { duration: Theme.t-fast; }
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px;
+                    Text {
+                        text: "Batal";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+                bd-cancel-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.clear-bulk-selection(); }
+                }
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 32px;
+                border-radius: 9px;
+                background: bd-go-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                animate background { duration: Theme.t-fast; }
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px;
+                    Text {
+                        text: "Catat Iuran Massal";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Theme.accent-ink;
+                        vertical-alignment: center;
+                    }
+                }
+                bd-go-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.composer-is-edit = false;
+                        root.composer-active-tab = 0;
+                        root.composer-modal-open = true;
+                        root.open-bulk-composer();
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Stage 2 Frosted Transaction & QuickPay Modals (Lazy-Mounted) ────────
+    if root.composer-modal-open : TransactionComposerModal {
+        width: 100%;
+        height: 100%;
+        open: true;
+        is-edit: root.composer-is-edit;
+        active-group-name: root.active-group-name;
+        active-tab <=> root.composer-active-tab;
+        current-step <=> root.composer-step;
+        form-is-income <=> root.form-is-income;
+        form-nominal <=> root.form-nominal;
+        form-keterangan <=> root.form-keterangan;
+        form-bulan-index <=> root.form-bulan-index;
+        form-tahun <=> root.form-tahun;
+        form-tanggal <=> root.form-tanggal;
+        form-selected-cat-id <=> root.form-selected-cat-id;
+        form-selected-member-id <=> root.form-selected-member-id;
+        form-error: root.form-error;
+        liquid-save-state: root.liquid-save-state;
+        category-options: root.composer-category-options.length > 0 ? root.composer-category-options : root.category-options;
+        member-options: root.member-options;
+        composer-members: root.composer-members;
+        member-search <=> root.composer-member-search;
+        selected-count: root.composer-selected-count;
+        total-preview-text: root.composer-total-preview;
+        selected-cat-name: root.composer-selected-cat-name;
+        selected-member-name: root.composer-selected-member-name;
+        selected-names-summary: root.composer-selected-names-summary;
+        nominal-formatted: root.composer-nominal-formatted;
+        edit-origin-id: root.composer-edit-origin-id;
+
+        dismissed() => {
+            root.composer-modal-open = false;
+            root.composer-modal-closed();
+        }
+        tab-changed(t) => {
+            if (!root.rust-connected) {
+                root.composer-step = 1;
+                root.form-error = "";
+            }
+            root.composer-tab-changed(t);
+        }
+        step-next() => {
+            if (!root.rust-connected) {
+                root.composer-step = min(3, root.composer-step + 1);
+            }
+            root.composer-step-next();
+        }
+        step-changed(s) => {
+            if (!root.rust-connected) {
+                root.form-error = "";
+            }
+            root.composer-step-changed(s);
+        }
+        nominal-changed(v) => { root.composer-nominal-changed(v); }
+        category-selected(id) => { root.composer-category-selected(id); }
+        member-option-selected(id) => { root.composer-member-option-selected(id); }
+        toggle-member(id) => { root.composer-toggle-member(id); }
+        select-overdue-members() => { root.composer-select-overdue(); }
+        select-all-members() => { root.composer-select-all(); }
+        clear-selected-members() => { root.composer-clear-members(); }
+        member-search-changed(q) => { root.composer-member-search-changed(q); }
+        flow-changed(inc) => { root.composer-flow-changed(inc); }
+        submit-iuran() => {
+            root.trigger-preview-medallion(
+                0,
+                "Mencatat Iuran…",
+                "Iuran Massal Tercatat",
+                "+ " + (root.composer-total-preview != "" ? root.composer-total-preview : "Rp 10.000"),
+                max(1, root.composer-selected-count) + " anggota · " + root.form-tahun
+            );
+            if (!root.rust-connected) { root.composer-modal-open = false; }
+            root.composer-submit-iuran();
+        }
+        submit-ops() => {
+            root.trigger-preview-medallion(
+                root.form-is-income ? 0 : 1,
+                root.form-is-income ? "Mencatat Pemasukan…" : "Mencatat Pengeluaran…",
+                root.form-is-income ? "Pemasukan Tercatat" : "Pengeluaran Tercatat",
+                (root.form-is-income ? "+ " : "− ") + (root.composer-nominal-formatted != "" ? root.composer-nominal-formatted : "Rp 10.000"),
+                root.form-keterangan != "" ? root.form-keterangan : (root.form-is-income ? "Pemasukan kas" : "Pengeluaran kas")
+            );
+            if (!root.rust-connected) { root.composer-modal-open = false; }
+            root.composer-submit-ops();
+        }
+        submit-edit() => {
+            root.trigger-preview-medallion(
+                root.form-is-income ? 0 : 1,
+                "Memperbarui Transaksi…",
+                "Transaksi Diperbarui",
+                (root.form-is-income ? "+ " : "− ") + (root.composer-nominal-formatted != "" ? root.composer-nominal-formatted : "Rp 10.000"),
+                root.rec-id != "" ? root.rec-id : "Perubahan buku kas"
+            );
+            if (!root.rust-connected) { root.composer-modal-open = false; }
+            root.composer-submit-edit();
+        }
+    }
+
+    if root.quickpay-open : QuickPayRapelModal {
+        width: 100%;
+        height: 100%;
+        open: true;
+        member-name: root.quickpay-member-name;
+        member-initials: root.quickpay-member-initials;
+        arrears-text: root.quickpay-arrears-text;
+        year: root.quickpay-year;
+        months: root.quickpay-months;
+        selected-count: root.quickpay-selected-count;
+        period-summary: root.quickpay-period-summary;
+        total-text: root.quickpay-total-text;
+        nominal <=> root.quickpay-nominal;
+        tanggal <=> root.quickpay-tanggal;
+        note <=> root.quickpay-note;
+        error-text: root.quickpay-error;
+        liquid-save-state: root.liquid-save-state;
+
+        dismissed() => { root.quickpay-open = false; }
+        toggle-month(m) => { root.quickpay-toggle-month(m); }
+        select-all-overdue() => { root.quickpay-select-all-overdue(); }
+        select-single-next() => { root.quickpay-select-single-next(); }
+        nominal-changed(v) => { root.quickpay-nominal-changed(v); }
+        submit() => {
+            root.trigger-preview-medallion(
+                0,
+                "Mencatat Pembayaran…",
+                "Pembayaran Terverifikasi",
+                "+ " + (root.quickpay-total-text != "" ? root.quickpay-total-text : "Rp 10.000"),
+                root.quickpay-member-name + " · " + root.quickpay-period-summary
+            );
+            if (!root.rust-connected) { root.quickpay-open = false; }
+            root.quickpay-submit();
+        }
+    }
+
+    // ── Bottom-Center Floating Frosted Bulk Dock (Riwayat Bulk Delete Spring)
+    if root.is-admin && root.admin-view-mode == "admin" && root.history-bulk-count > 0 && root.active-nav == 1 : Rectangle {
+        property <bool> hdock-entered: Theme.reduced-motion;
+        Timer {
+            interval: 16ms;
+            running: !parent.hdock-entered;
+            triggered() => { parent.hdock-entered = true; }
+        }
+        height: 48px;
+        width: min(hbd-hl.preferred-width, parent.width - 24px);
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - (root.is-desktop ? 44px : 80px) + (self.hdock-entered ? 0px : 24px);
+        border-radius: 14px;
+        background: Theme.surface.with-alpha(Theme.dark-mode ? 0.92 : 0.96);
+        backdrop-blur: Theme.reduced-motion ? 0px : 6px;
+        border-width: 1px;
+        border-color: Theme.danger-border;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.pop-shadow;
+        animate y {
+            duration: Theme.reduced-motion ? 0ms : 220ms;
+            easing: cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        hbd-hl := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            spacing: 10px;
+            alignment: center;
+
+            Icon {
+                y: (parent.height - self.height) / 2;
+                name: "trash";
+                size: 16px;
+                tint: Theme.danger;
+            }
+            Text {
+                text: root.history-bulk-count + " transaksi terpilih";
+                font-size: 12.5px;
+                font-weight: 700;
+                color: Theme.text-main;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 1px;
+                height: 20px;
+                background: Theme.border.with-alpha(0.6);
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 32px;
+                border-radius: 9px;
+                background: hbd-cancel-ta.has-hover ? Theme.surface-2 : transparent;
+                animate background { duration: Theme.t-fast; }
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px;
+                    Text {
+                        text: "Batal";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+                hbd-cancel-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.history-bulk-clear(); }
+                }
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 32px;
+                border-radius: 9px;
+                background: hbd-del-ta.has-hover ? Theme.danger-strong : Theme.danger;
+                animate background { duration: Theme.t-fast; }
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px;
+                    Text {
+                        text: "Hapus Massal";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Theme.danger-ink;
+                        vertical-alignment: center;
+                    }
+                }
+                hbd-del-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.history-bulk-delete-requested(); }
+                }
+            }
+        }
+    }
+
+    // ── Frosted Attachment Image Lightbox ───────────────────────────────────
+    if root.attachment-lightbox-open : AttachmentLightboxDialog {
+        width: 100%;
+        height: 100%;
+        open: true;
+        filename: root.rec-attachment-name;
+        preview-image: root.rec-attachment-image;
+        download-requested() => { root.inspector-download-attachment(); }
+        dismissed() => { root.attachment-lightbox-open = false; }
+    }
+
+    // ── Tone-Aware Confirmation Dialog (Topmost Modal Layer) ────────────────
+    if root.confirm-open : ConfirmDialog {
+        open: true;
+        tone: root.confirm-tone;
+        title: root.confirm-title;
+        message: root.confirm-message;
+        detail-text: root.confirm-detail;
+        confirm-label: root.confirm-label;
+        confirmed() => {
+            if (!root.rust-connected) {
+                root.confirm-open = false;
+                root.trigger-preview-medallion(
+                    root.confirm-tone == 2 ? 2 : 0,
+                    root.confirm-tone == 2 ? "Menghapus…" : "Memproses…",
+                    root.confirm-tone == 2 ? "Berhasil Dihapus" : "Terkonfirmasi",
+                    root.confirm-tone == 2 && root.rec-id != "" ? root.rec-amount : "",
+                    root.confirm-title
+                );
+            }
+            root.confirm-accepted();
+        }
+        dismissed() => {
+            root.confirm-open = false;
+            root.confirm-dismissed();
+        }
     }
 
     // ── Floating Toast Stack Overlay ────────────────────────────────────────
@@ -1469,13 +3079,25 @@ export component AppWindow inherits Window {
         hover-changed(id, h) => { root.toast-hover-changed(id, h); }
     }
 
+    // ── Theme Circular Wipe Ripple Overlay ──────────────────────────────────
+    ThemeWipeOverlay {
+        width: 100%;
+        height: 100%;
+        active: root.theme-wipe-active;
+        progress: root.theme-wipe-progress;
+        wipe-color: root.theme-wipe-color;
+    }
+
     // ── Verified Medallion Stage Overlay ────────────────────────────────────
     VerifiedMedallionOverlay {
         width: 100%;
         height: 100%;
         stage: root.medallion-stage;
         tone: root.medallion-tone;
+        saving-label: root.medallion-saving-label;
         label: root.medallion-label;
+        amount-text: root.medallion-amount;
+        subtitle-text: root.medallion-sub;
         halo-progress: root.medallion-halo-progress;
     }
 }

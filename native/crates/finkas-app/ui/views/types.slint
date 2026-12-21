@@ -41,6 +41,15 @@ export struct HistoryRowItem {
     is-pending: bool,
     has-attachment: bool,
     attachment-name: string,
+    checked: bool,
+}
+
+export struct MemberTrxItem {
+    id-transaksi: string,
+    date-text: string,
+    label: string,
+    amount-text: string,
+    is-income: bool,
 }
 
 export struct StatsBarItem {
@@ -139,4 +148,33 @@ export struct AuditLogItem {
     detail: string,
     category: int,
     badge-label: string,
+}
+
+export struct PriorityMemberItem {
+    member-id: string,
+    member-name: string,
+    unpaid-months: int,
+    arrears-text: string,
+    next-month-index: int,
+    next-month-short: string,
+    year: int,
+}
+
+export struct QuickPayMonthItem {
+    month-index: int,
+    year: int,
+    short-name: string,
+    full-name: string,
+    remaining: int,
+    remaining-text: string,
+    is-partial: bool,
+    selected: bool,
+}
+
+export struct ComposerMemberItem {
+    id: string,
+    nama: string,
+    arrears-raw: int,
+    arrears-text: string,
+    selected: bool,
 }

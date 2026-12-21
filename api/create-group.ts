@@ -22,6 +22,7 @@ import {
   settingsDoc,
   writeAuditLog
 } from './_store.ts';
+import { DEFAULT_MONTHLY_FEE } from '../src/svelte/core/config.ts';
 import { ROLES, hashSecret, isSessionRevoked, readSession } from './_session.ts';
 
 const MAX_GROUP_NAME = 60;
@@ -71,7 +72,12 @@ async function createGroup(body: JsonBody, headers: FirestoreHeaders) {
   // group bills from when it was created, not the legacy hardcoded start.
   const created = new Date();
   const kasStart = `${String(created.getMonth() + 1).padStart(2, '0')}-${created.getFullYear()}`;
-  await fsPatch(settingsDoc(id), { skippedMonths: [], kasStart }, headers, ['skippedMonths', 'kasStart']);
+  await fsPatch(
+    settingsDoc(id),
+    { skippedMonths: [], kasStart, monthlyFee: DEFAULT_MONTHLY_FEE },
+    headers,
+    ['skippedMonths', 'kasStart', 'monthlyFee']
+  );
 
   const issuedPassword = skipAdmin ? '' : adminPassword;
   if (!skipAdmin) {

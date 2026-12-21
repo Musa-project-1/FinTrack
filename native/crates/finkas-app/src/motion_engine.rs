@@ -59,7 +59,7 @@ impl KpiRollState {
             target: initial,
             current: initial,
             elapsed_ms: 0.0,
-            duration_ms: 680.0,
+            duration_ms: 520.0,
             active: false,
         }
     }
@@ -101,7 +101,7 @@ impl KpiRollState {
         }
         self.elapsed_ms += dt_ms;
         let t = (self.elapsed_ms / self.duration_ms).clamp(0.0, 1.0);
-        let e = ease_out_expo_like(t);
+        let e = ease_out_cubic(t);
         let delta = (self.target - self.start) as f32;
         self.current = self.start + (delta * e).round() as i64;
         if t >= 1.0 {
@@ -412,6 +412,11 @@ pub struct KasiEngine {
     pub roam_target_x: f32,
     pub roam_wait_ms: f32,
     pub walking: bool,
+    // Parabolic treat throw (0 = coin, 1 = fish)
+    pub treat_active: bool,
+    pub treat_kind: i32,
+    pub treat_progress: f32,
+    pub treat_ms: f32,
     pub particles: Vec<ParticleState>,
     quip_counter: usize,
 }
@@ -438,11 +443,15 @@ impl Default for KasiEngine {
             flip_ms: 0.0,
             hop_ms: 0.0,
             celebrate_reset_ms: 0.0,
-            roam_enabled: true,
+            roam_enabled: false,
             roam_x: 0.0,
             roam_target_x: 0.0,
             roam_wait_ms: 3600.0,
             walking: false,
+            treat_active: false,
+            treat_kind: 0,
+            treat_progress: 0.0,
+            treat_ms: 0.0,
             particles: vec![ParticleState::default(); 6],
             quip_counter: 0,
         }
@@ -457,6 +466,60 @@ impl KasiEngine {
     pub const BOOP_DURATION_MS: f32 = 480.0;
     pub const DIZZY_DURATION_MS: f32 = 620.0;
     pub const HOP_DURATION_MS: f32 = 640.0;
+    pub const TREAT_DURATION_MS: f32 = 620.0;
+
+    pub fn has_high_freq_motion(&self) -> bool {
+        self.boop_ms > 0.0
+            || self.dizzy_ms > 0.0
+            || self.flip_ms > 0.0
+            || self.hop_ms > 0.0
+            || self.treat_active
+            || self.walking
+            || self.particles.iter().any(|p| p.active)
+    }
+
+    pub fn has_active_animation(&self) -> bool {
+        self.has_high_freq_motion()
+            || self.speech_timer_ms > 0.0
+            || self.mood_timer_ms > 0.0
+            || self.celebrate_reset_ms > 0.0
+            || self.hovered
+    }
+
+    /// Clean settled neutral pose used once when transitioning from active motion into 0% CPU rest.
+    pub fn resting_pose(&self) -> KasiPose {
+        KasiPose {
+            body_y: 0.0,
+            body_rot: 0.0,
+            body_scale_x: 1.0,
+            body_scale_y: 1.0,
+            head_rot: 0.0,
+            tail_rot: if self.mood == KasiMood::Sleepy { 18.0 } else { 2.5 },
+            ear_left_rot: 0.0,
+            ear_right_rot: 0.0,
+            bell_rot: 0.0,
+            paw_left_y: 0.0,
+            paw_right_y: 0.0,
+            paw_right_rot: 0.0,
+            zzz_phase: 0.0,
+            blinking: false,
+            mouth_open: false,
+        }
+    }
+
+    pub fn is_sleeping_idle(&self) -> bool {
+        self.mood == KasiMood::Sleepy
+            && !self.has_high_freq_motion()
+            && self.speech_timer_ms <= 0.0
+            && !self.hovered
+    }
+
+    pub fn launch_treat(&mut self, kind: i32) {
+        self.treat_active = true;
+        self.treat_kind = kind;
+        self.treat_ms = 0.0;
+        self.treat_progress = 0.0;
+    }
 
     fn pick_quip(&mut self, list: &[&str]) -> String {
         let idx = self.quip_counter % list.len();
@@ -556,6 +619,7 @@ impl KasiEngine {
         self.mood = KasiMood::Celebrate;
         self.mood_timer_ms = 2000.0;
         self.hop_ms = Self::HOP_DURATION_MS;
+        self.launch_treat(0);
         self.spawn_burst(ParticleKind::Coin, 4);
         let q = self.pick_quip(QUIPS_COIN);
         self.say(q, 2300.0);
@@ -567,6 +631,7 @@ impl KasiEngine {
         self.mood = KasiMood::Happy;
         self.mood_timer_ms = 1900.0;
         self.hop_ms = 540.0;
+        self.launch_treat(1);
         self.spawn_burst(ParticleKind::Fish, 3);
         let q = self.pick_quip(QUIPS_FISH);
         self.say(q, 2200.0);
@@ -602,6 +667,7 @@ impl KasiEngine {
         self.mood = KasiMood::Celebrate;
         self.mood_timer_ms = 2200.0;
         self.flip_ms = Self::FLIP_DURATION_MS;
+        self.launch_treat(0);
         self.spawn_burst(ParticleKind::Star, 5);
         self.say("Lunas! Stempel tercatat rapi!", 2500.0);
     }
@@ -656,6 +722,30 @@ impl KasiEngine {
         self.dizzy_ms = (self.dizzy_ms - dt_ms).max(0.0);
         self.flip_ms = (self.flip_ms - dt_ms).max(0.0);
         self.hop_ms = (self.hop_ms - dt_ms).max(0.0);
+
+        // Parabolic treat throw lifecycle
+        if self.treat_active {
+            if reduced_motion {
+                self.treat_active = false;
+                self.treat_ms = 0.0;
+                self.treat_progress = 0.0;
+            } else {
+                self.treat_ms += dt_ms;
+                if self.treat_ms >= Self::TREAT_DURATION_MS {
+                    let impact_kind = if self.treat_kind == 1 {
+                        ParticleKind::Heart
+                    } else {
+                        ParticleKind::Star
+                    };
+                    self.treat_active = false;
+                    self.treat_ms = 0.0;
+                    self.treat_progress = 0.0;
+                    self.spawn_burst(impact_kind, 4);
+                } else {
+                    self.treat_progress = (self.treat_ms / Self::TREAT_DURATION_MS).clamp(0.0, 1.0);
+                }
+            }
+        }
 
         // Particle physics
         for p in &mut self.particles {
@@ -863,15 +953,25 @@ mod tests {
     #[test]
     fn kpi_roll_interpolates_and_settles() {
         let mut r = KpiRollState::new(0);
+        assert_eq!(r.duration_ms, 520.0);
         r.roll_from_zero(1_000_000);
         assert!(r.active);
-        let imp = r.tick(340.0, false);
+        let imp = r.tick(260.0, false);
         assert!(imp > 0.0 && imp < 1.0);
-        assert!(r.current > r.start && r.current < 1_000_000);
-        let end_imp = r.tick(400.0, false);
+        // At t=0.5, ease_out_cubic(0.5) = 0.875
+        let expected_mid = r.start + (((1_000_000 - r.start) as f32) * ease_out_cubic(0.5)).round() as i64;
+        assert_eq!(r.current, expected_mid);
+        let end_imp = r.tick(260.0, false);
         assert_eq!(end_imp, 0.0);
         assert!(!r.active);
         assert_eq!(r.current, 1_000_000);
+
+        // Reduced motion settles immediately
+        r.roll_to(2_500_000);
+        assert!(r.active);
+        assert_eq!(r.tick(16.0, true), 0.0);
+        assert!(!r.active);
+        assert_eq!(r.current, 2_500_000);
     }
 
     #[test]
@@ -944,5 +1044,88 @@ mod tests {
         k.set_pupil_toward(9999.0, -9999.0, 100.0, 100.0);
         assert!(k.pupil_x <= 1.5 && k.pupil_x >= -1.5);
         assert!(k.pupil_y <= 1.5 && k.pupil_y >= -1.5);
+    }
+
+    #[test]
+    fn kasi_treat_throw_arcs_and_spawns_impact_particles() {
+        let mut k = KasiEngine::default();
+        k.action_coin();
+        assert!(k.treat_active);
+        assert_eq!(k.treat_kind, 0);
+        assert_eq!(k.treat_progress, 0.0);
+
+        k.tick(KasiEngine::TREAT_DURATION_MS * 0.5, false);
+        assert!(k.treat_active);
+        assert!((k.treat_progress - 0.5).abs() < 0.02);
+
+        k.tick(KasiEngine::TREAT_DURATION_MS * 0.5 + 10.0, false);
+        assert!(!k.treat_active);
+        assert_eq!(k.treat_progress, 0.0);
+        assert!(k.particles.iter().any(|p| p.active && p.kind == ParticleKind::Star));
+
+        k.action_fish();
+        assert!(k.treat_active);
+        assert_eq!(k.treat_kind, 1);
+        k.tick(KasiEngine::TREAT_DURATION_MS + 10.0, false);
+        assert!(!k.treat_active);
+        assert!(k.particles.iter().any(|p| p.active && p.kind == ParticleKind::Heart));
+
+        // Reduced motion cancels treat immediately
+        k.trigger_dues_settled();
+        assert!(k.treat_active);
+        k.tick(16.0, true);
+        assert!(!k.treat_active);
+        assert_eq!(k.treat_progress, 0.0);
+    }
+
+    #[test]
+    fn kasi_motion_frequency_helpers_reflect_activity_state() {
+        let mut k = KasiEngine::default();
+        assert!(!k.has_high_freq_motion());
+        assert!(!k.is_sleeping_idle());
+
+        // Each high-frequency trigger sets has_high_freq_motion
+        k.boop_ms = 100.0;
+        assert!(k.has_high_freq_motion());
+        k.boop_ms = 0.0;
+
+        k.dizzy_ms = 100.0;
+        assert!(k.has_high_freq_motion());
+        k.dizzy_ms = 0.0;
+
+        k.flip_ms = 100.0;
+        assert!(k.has_high_freq_motion());
+        k.flip_ms = 0.0;
+
+        k.hop_ms = 100.0;
+        assert!(k.has_high_freq_motion());
+        k.hop_ms = 0.0;
+
+        k.treat_active = true;
+        assert!(k.has_high_freq_motion());
+        k.treat_active = false;
+
+        k.walking = true;
+        assert!(k.has_high_freq_motion());
+        k.walking = false;
+
+        k.particles[0].active = true;
+        assert!(k.has_high_freq_motion());
+        k.particles[0].active = false;
+
+        // Sleepy idle detection
+        k.mood = KasiMood::Sleepy;
+        assert!(k.is_sleeping_idle());
+
+        k.speech_timer_ms = 500.0;
+        assert!(!k.is_sleeping_idle());
+        k.speech_timer_ms = 0.0;
+
+        k.hovered = true;
+        assert!(!k.is_sleeping_idle());
+        k.hovered = false;
+
+        k.particles[1].active = true;
+        assert!(!k.is_sleeping_idle());
     }
 }

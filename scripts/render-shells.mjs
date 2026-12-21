@@ -157,4 +157,5 @@ fs.writeFileSync(path.join(ROOT, 'onboarding.html'), onboardingHtml, 'utf8');
 fs.writeFileSync(path.join(ROOT, 'privacy.html'), privacyHtml, 'utf8');
 fs.copyFileSync(path.join(ROOT, 'src/pages/404.html'), path.join(ROOT, '404.html'));
 fs.copyFileSync(path.join(ROOT, 'src/pages/offline.html'), path.join(ROOT, 'offline.html'));
+fs.copyFileSync(path.join(ROOT, 'src/pages/native-auth.html'), path.join(ROOT, 'native-auth.html'));
 console.log(`[render-shells] Rendered MPA Svelte root shells (index, onboarding, privacy) + CSS at v${v}.`);

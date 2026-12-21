@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::accounting::parse_jakarta_timestamp;
 use crate::dues::DuesLedger;
-use crate::models::{LedgerState, DEFAULT_MONTHLY_FEE, NAMA_BULAN, NAMA_BULAN_SINGKAT};
+use crate::models::{LedgerState, NAMA_BULAN, NAMA_BULAN_SINGKAT};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,8 +132,8 @@ impl StatsSummary {
             })
             .collect();
 
-        let ledger = DuesLedger::compute(state, now_utc, Some(active_year), DEFAULT_MONTHLY_FEE)
-            .expect("default fee valid");
+        let ledger = DuesLedger::compute(state, now_utc, Some(active_year), state.effective_monthly_fee())
+            .expect("effective fee valid");
         let expected: i64 = ledger.members.iter().map(|m| m.expected_total).sum();
         let paid: i64 = ledger.members.iter().map(|m| m.paid_total).sum();
         let compliance_pct = if expected > 0 {

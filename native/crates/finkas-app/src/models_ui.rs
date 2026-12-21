@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc};
 use finkas_core::accounting::{build_monthly_cash_report, parse_jakarta_timestamp};
-use finkas_core::dues::{member_total_contribution, DuesLedger, DuesStatus};
+use finkas_core::dues::{
+    member_total_contribution, wib_billing_period, DuesLedger, DuesMonth, DuesStatus,
+};
 use finkas_core::models::{
     format_rp_compact, is_unsynced_temp_id, Anggota, AuditEntry, Kategori, LedgerState, Transaksi,
-    DEFAULT_MONTHLY_FEE, NAMA_BULAN, NAMA_BULAN_SINGKAT,
+    NAMA_BULAN, NAMA_BULAN_SINGKAT,
 };
 use finkas_core::stats::StatsSummary;
 use serde_json::{json, Value};
@@ -153,6 +155,88 @@ pub struct DuesViewPayload {
     pub skipped_note: String,
 }
 
+/// Build a single month cell matching `src/svelte/ui/dues-status.ts` semantics:
+/// exempt/skipped -> `−` (code 0), pre-start/not owed -> `·` (code 0),
+/// paid -> `✓` (code 1), partial -> `~` (code 2), unpaid due -> `×` (code 3),
+/// unpaid future (`!due`) -> `·` (code 0, `is_future_or_skipped = true`).
+fn build_dues_cell_data(member_id: &str, dm: &DuesMonth, year: i32) -> DuesCellData {
+    let (status_code, label, is_future_or_skipped) = if !dm.owed {
+        let lbl = if dm.skipped { "\u{2212}" } else { "\u{00b7}" };
+        (0, lbl, true)
+    } else {
+        match dm.status {
+            DuesStatus::Paid => (1, "\u{2713}", false),
+            DuesStatus::Partial => (2, "~", false),
+            DuesStatus::Unpaid if dm.due => (3, "\u{00d7}", false),
+            DuesStatus::Unpaid => (0, "\u{00b7}", true),
+            DuesStatus::Exempt => (0, "\u{00b7}", true),
+        }
+    };
+    let tooltip = if dm.skipped {
+        format!("{} {year}: Libur kas", NAMA_BULAN[dm.month_index])
+    } else if !dm.owed {
+        format!("{} {year}: Belum ditagih", NAMA_BULAN[dm.month_index])
+    } else if dm.status == DuesStatus::Unpaid && !dm.due {
+        format!("{} {year}: Mendatang", NAMA_BULAN[dm.month_index])
+    } else {
+        format!(
+            "{} {year}: {} ({})",
+            NAMA_BULAN[dm.month_index],
+            dm.status.label(),
+            format_rupiah(dm.paid)
+        )
+    };
+    DuesCellData {
+        member_id: member_id.to_owned(),
+        month_index: dm.month_index as i32,
+        year: dm.year,
+        status_code,
+        label: label.to_owned(),
+        tooltip,
+        is_future_or_skipped,
+    }
+}
+
+pub fn member_initials(name: &str) -> String {
+    let mut parts = name
+        .split_whitespace()
+        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()));
+    match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) => format!(
+            "{}{}",
+            a.to_ascii_uppercase(),
+            b.to_ascii_uppercase()
+        ),
+        (Some(_), None) => name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .take(2)
+            .map(|c| c.to_ascii_uppercase())
+            .collect(),
+        _ => "?".to_owned(),
+    }
+}
+
+pub fn build_member_dues_cells(
+    state: &LedgerState,
+    member_id: &str,
+    year: i32,
+    now_utc: DateTime<Utc>,
+) -> Vec<DuesCellData> {
+    let Some(anggota) = state.anggota.iter().find(|a| a.id_anggota == member_id) else {
+        return Vec::new();
+    };
+    let Ok(ledger) = DuesLedger::compute(state, now_utc, Some(year), state.effective_monthly_fee()) else {
+        return Vec::new();
+    };
+    (0..12)
+        .map(|m_idx| {
+            let dm = ledger.get_month(anggota, m_idx, year);
+            build_dues_cell_data(member_id, &dm, year)
+        })
+        .collect()
+}
+
 pub fn build_dues_view(
     state: &LedgerState,
     year: i32,
@@ -161,9 +245,14 @@ pub fn build_dues_view(
     selection: &BulkSelection,
     now_utc: DateTime<Utc>,
 ) -> DuesViewPayload {
-    let ledger = DuesLedger::compute(state, now_utc, Some(year), DEFAULT_MONTHLY_FEE)
-        .expect("default monthly fee valid");
+    let ledger = DuesLedger::compute(state, now_utc, Some(year), state.effective_monthly_fee())
+        .expect("effective monthly fee valid");
     let query = search.trim().to_lowercase();
+    let anggota_map: HashMap<&str, &Anggota> = state
+        .anggota
+        .iter()
+        .map(|a| (a.id_anggota.as_str(), a))
+        .collect();
 
     let mut rows = Vec::new();
     let mut paid_up_count = 0i32;
@@ -182,47 +271,18 @@ pub fn build_dues_view(
             continue;
         }
 
+        // Always emit exactly 12 cells (Jan..Des) so columns stay strictly aligned
+        // even when kas starts mid-year, a member joins mid-year, or months are skipped.
         let mut cells = Vec::with_capacity(12);
-        for dm in &m.months {
-            let status_code = match dm.status {
-                DuesStatus::Exempt => 0,
-                DuesStatus::Paid => 1,
-                DuesStatus::Partial => 2,
-                DuesStatus::Unpaid => 3,
-            };
-            let label = match dm.status {
-                DuesStatus::Exempt => {
-                    if dm.skipped {
-                        "−"
-                    } else {
-                        "·"
-                    }
-                }
-                DuesStatus::Paid => "✓",
-                DuesStatus::Partial => "~",
-                DuesStatus::Unpaid => "×",
-            };
-            let tooltip = if dm.skipped {
-                format!("{} {year}: Libur kas", NAMA_BULAN[dm.month_index])
-            } else if !dm.owed {
-                format!("{} {year}: Belum ditagih", NAMA_BULAN[dm.month_index])
-            } else {
-                format!(
-                    "{} {year}: {} ({})",
-                    NAMA_BULAN[dm.month_index],
-                    dm.status.label(),
-                    format_rupiah(dm.paid)
-                )
-            };
-            cells.push(DuesCellData {
-                member_id: m.member_id.clone(),
-                month_index: dm.month_index as i32,
-                year: dm.year,
-                status_code,
-                label: label.to_owned(),
-                tooltip,
-                is_future_or_skipped: !dm.owed,
-            });
+        if let Some(anggota) = anggota_map.get(m.member_id.as_str()) {
+            for m_idx in 0..12 {
+                let dm = ledger.get_month(anggota, m_idx, year);
+                cells.push(build_dues_cell_data(&m.member_id, &dm, year));
+            }
+        } else {
+            for dm in &m.months {
+                cells.push(build_dues_cell_data(&m.member_id, dm, year));
+            }
         }
 
         rows.push(DuesRowData {
@@ -271,6 +331,211 @@ pub fn build_dues_view(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorityMemberData {
+    pub member_id: String,
+    pub member_name: String,
+    pub unpaid_months: i32,
+    pub arrears_raw: i64,
+    pub arrears_text: String,
+    pub next_month_index: i32,
+    pub next_month_short: String,
+    pub year: i32,
+}
+
+/// Top overdue members for the Admin Priorities right-panel cockpit (`Gaya B`),
+/// sorted by highest arrears then most unpaid/partial months, capped at 8 entries.
+pub fn build_priority_members(
+    state: &LedgerState,
+    year: i32,
+    now_utc: DateTime<Utc>,
+) -> Vec<PriorityMemberData> {
+    let Ok(ledger) = DuesLedger::compute(state, now_utc, Some(year), state.effective_monthly_fee()) else {
+        return Vec::new();
+    };
+    let (_, cur_month_idx) = wib_billing_period(now_utc);
+    let mut items: Vec<PriorityMemberData> = ledger
+        .members
+        .iter()
+        .filter(|m| m.arrears > 0)
+        .map(|m| {
+            let next_month_idx = m
+                .months
+                .iter()
+                .find(|dm| {
+                    dm.owed
+                        && dm.due
+                        && dm.remaining > 0
+                        && matches!(dm.status, DuesStatus::Unpaid | DuesStatus::Partial)
+                })
+                .map(|dm| dm.month_index)
+                .unwrap_or(cur_month_idx.min(11));
+            let due_count = m.unpaid_months.max(1) as i32;
+            PriorityMemberData {
+                member_id: m.member_id.clone(),
+                member_name: m.member_name.clone(),
+                unpaid_months: due_count,
+                arrears_raw: m.arrears,
+                arrears_text: format_rupiah(m.arrears),
+                next_month_index: next_month_idx as i32,
+                next_month_short: NAMA_BULAN_SINGKAT[next_month_idx.min(11)].to_owned(),
+                year,
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.arrears_raw
+            .cmp(&a.arrears_raw)
+            .then_with(|| b.unpaid_months.cmp(&a.unpaid_months))
+            .then_with(|| {
+                a.member_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.member_name.to_ascii_lowercase())
+            })
+    });
+    items.truncate(8);
+    items
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickPayMonthData {
+    pub month_index: i32,
+    pub year: i32,
+    pub short_name: String,
+    pub full_name: String,
+    pub remaining: i64,
+    pub remaining_text: String,
+    pub is_partial: bool,
+    pub is_due: bool,
+    pub selected: bool,
+}
+
+/// Payable (owed & remaining > 0) months for a member in `year` for `QuickPayRapelModal`.
+/// Selects `initial_month` when provided and payable; otherwise selects the earliest
+/// overdue (`due`) month, or the first payable month if none are overdue yet.
+pub fn build_quickpay_months(
+    state: &LedgerState,
+    member_id: &str,
+    year: i32,
+    initial_month: Option<usize>,
+    now_utc: DateTime<Utc>,
+) -> Vec<QuickPayMonthData> {
+    let Some(anggota) = state.anggota.iter().find(|a| a.id_anggota == member_id) else {
+        return Vec::new();
+    };
+    let Ok(ledger) = DuesLedger::compute(state, now_utc, Some(year), state.effective_monthly_fee()) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for m_idx in 0..12 {
+        let dm = ledger.get_month(anggota, m_idx, year);
+        if !dm.owed
+            || dm.remaining <= 0
+            || matches!(dm.status, DuesStatus::Paid | DuesStatus::Exempt)
+        {
+            continue;
+        }
+        items.push(QuickPayMonthData {
+            month_index: m_idx as i32,
+            year: dm.year,
+            short_name: NAMA_BULAN_SINGKAT[m_idx].to_owned(),
+            full_name: NAMA_BULAN[m_idx].to_owned(),
+            remaining: dm.remaining,
+            remaining_text: format_rupiah(dm.remaining),
+            is_partial: dm.status == DuesStatus::Partial,
+            is_due: dm.due,
+            selected: false,
+        });
+    }
+    if items.is_empty() {
+        return items;
+    }
+    let default_idx = initial_month
+        .and_then(|im| items.iter().position(|it| it.month_index == im as i32))
+        .or_else(|| items.iter().position(|it| it.is_due))
+        .unwrap_or(0);
+    items[default_idx].selected = true;
+    items
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerMemberData {
+    pub id: String,
+    pub nama: String,
+    pub arrears_raw: i64,
+    pub arrears_text: String,
+    pub selected: bool,
+}
+
+/// Active members annotated with current arrears for `TransactionComposerModal`.
+pub fn build_composer_members(
+    state: &LedgerState,
+    year: i32,
+    search: &str,
+    selected: &HashSet<String>,
+    now_utc: DateTime<Utc>,
+) -> Vec<ComposerMemberData> {
+    let query = search.trim().to_ascii_lowercase();
+    let arrears_map: HashMap<String, i64> =
+        DuesLedger::compute(state, now_utc, Some(year), state.effective_monthly_fee())
+            .map(|l| l.members.into_iter().map(|m| (m.member_id, m.arrears)).collect())
+            .unwrap_or_default();
+
+    let mut items: Vec<ComposerMemberData> = state
+        .anggota
+        .iter()
+        .filter(|a| a.status_aktif.eq_ignore_ascii_case("Aktif"))
+        .filter(|a| {
+            query.is_empty() || a.nama_anggota.to_ascii_lowercase().contains(&query)
+        })
+        .map(|a| {
+            let arrears = *arrears_map.get(&a.id_anggota).unwrap_or(&0);
+            ComposerMemberData {
+                id: a.id_anggota.clone(),
+                nama: a.nama_anggota.clone(),
+                arrears_raw: arrears,
+                arrears_text: if arrears > 0 {
+                    format_rupiah(arrears)
+                } else {
+                    "Lunas".to_owned()
+                },
+                selected: selected.contains(&a.id_anggota),
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.selected
+            .cmp(&a.selected)
+            .then_with(|| b.arrears_raw.cmp(&a.arrears_raw))
+            .then_with(|| a.nama.to_ascii_lowercase().cmp(&b.nama.to_ascii_lowercase()))
+    });
+    items
+}
+
+/// Parse a `YYYY-MM-DD` WIB calendar date into a canonical WIB noon RFC3339 string
+/// (`+07:00`) so explicit dates remain stable across time zones. Returns `None` if empty or invalid.
+pub fn parse_wib_date_to_iso(date_ymd: &str, _now_utc: DateTime<Utc>) -> Option<String> {
+    let trimmed = date_ymd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok()?;
+    let year = parsed.year();
+    if !(2000..=2100).contains(&year) {
+        return None;
+    }
+    // Reject non-canonical strings like "2026-3-5" that lack zero-padded YYYY-MM-DD.
+    if trimmed.len() != 10 {
+        return None;
+    }
+    Some(format!(
+        "{:04}-{:02}-{:02}T12:00:00+07:00",
+        year,
+        parsed.month(),
+        parsed.day()
+    ))
+}
+
 #[derive(Debug, Clone)]
 pub struct HistoryRowData {
     pub id_transaksi: String,
@@ -286,11 +551,89 @@ pub struct HistoryRowData {
     pub attachment_name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberTrxData {
+    pub id_transaksi: String,
+    pub date_text: String,
+    pub label: String,
+    pub amount_text: String,
+    pub is_income: bool,
+}
+
+/// Extract WIB calendar month key `YYYY-MM` from a transaction timestamp, if valid.
+pub fn tx_wib_month_key(timestamp: &str) -> Option<String> {
+    let parsed = parse_jakarta_timestamp(&json!(timestamp))?;
+    let dt = DateTime::from_timestamp_millis(parsed.epoch_ms)?;
+    let wib = FixedOffset::east_opt(7 * 3600)?;
+    let local = dt.with_timezone(&wib);
+    Some(format!("{:04}-{:02}", local.year(), local.month()))
+}
+
+/// Latest `limit` transactions belonging to `member_id`, sorted newest first.
+pub fn build_member_transactions(
+    state: &LedgerState,
+    member_id: &str,
+    limit: usize,
+) -> Vec<MemberTrxData> {
+    let kat_map: HashMap<&str, &str> = state
+        .kategori
+        .iter()
+        .map(|k| (k.id_kategori.as_str(), k.nama_kategori.as_str()))
+        .collect();
+    let mut rows: Vec<(i64, &Transaksi, String)> = state
+        .transaksi
+        .iter()
+        .filter(|t| t.id_anggota == member_id)
+        .map(|t| {
+            let parsed = parse_jakarta_timestamp(&json!(t.timestamp));
+            let epoch = parsed.as_ref().map(|p| p.epoch_ms).unwrap_or(0);
+            let date_text = parsed
+                .map(|p| p.date_str)
+                .unwrap_or_else(|| t.timestamp.clone());
+            (epoch, t, date_text)
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.id_transaksi.cmp(&a.1.id_transaksi))
+    });
+    rows.truncate(limit);
+    rows.into_iter()
+        .map(|(_, t, date_text)| {
+            let is_income = t.tipe_arus == "Masuk";
+            let label = if !t.bulan_iuran.is_empty() && t.bulan_iuran != "-" {
+                format!("Iuran {} {}", t.bulan_iuran, t.tahun_iuran)
+            } else if !t.keterangan.trim().is_empty() {
+                t.keterangan.trim().to_owned()
+            } else {
+                kat_map
+                    .get(t.id_kategori.as_str())
+                    .copied()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Transaksi")
+                    .to_owned()
+            };
+            MemberTrxData {
+                id_transaksi: t.id_transaksi.clone(),
+                date_text,
+                label,
+                amount_text: if is_income {
+                    format!("+{}", format_rupiah(t.nominal))
+                } else {
+                    format_rp_signed(t.nominal, true)
+                },
+                is_income,
+            }
+        })
+        .collect()
+}
+
 pub fn filter_history(
     state: &LedgerState,
     search: &str,
     flow_filter: i32, // 0 = Semua, 1 = Masuk, 2 = Keluar
     category_id: &str,
+    month_filter: &str, // "" = Semua Bulan, "YYYY-MM" = specific WIB month
 ) -> (Vec<Transaksi>, Vec<HistoryRowData>) {
     let kat_map: HashMap<&str, &str> = state
         .kategori
@@ -304,6 +647,7 @@ pub fn filter_history(
         .collect();
     let q = search.trim().to_lowercase();
     let cat_filter = category_id.trim();
+    let m_filter = month_filter.trim();
 
     let mut matched: Vec<(i64, &Transaksi, String)> = Vec::new();
     for t in &state.transaksi {
@@ -315,6 +659,12 @@ pub fn filter_history(
         }
         if !cat_filter.is_empty() && t.id_kategori != cat_filter {
             continue;
+        }
+        if !m_filter.is_empty() {
+            match tx_wib_month_key(&t.timestamp) {
+                Some(ref mk) if mk == m_filter => {}
+                _ => continue,
+            }
         }
         let kat_name = kat_map
             .get(t.id_kategori.as_str())
@@ -638,7 +988,7 @@ pub fn member_summary_payload(
     now_utc: DateTime<Utc>,
 ) -> Option<(String, String, String, String, String, i32)> {
     let member: &Anggota = state.anggota.iter().find(|a| a.id_anggota == member_id)?;
-    let ledger = DuesLedger::compute(state, now_utc, Some(year), DEFAULT_MONTHLY_FEE).ok()?;
+    let ledger = DuesLedger::compute(state, now_utc, Some(year), state.effective_monthly_fee()).ok()?;
     let summary = ledger.members.iter().find(|m| m.member_id == member_id);
     let lifetime = member_total_contribution(&state.transaksi, member_id);
     let arrears = summary.map(|s| s.arrears).unwrap_or(0);
@@ -1231,6 +1581,7 @@ pub fn format_queue_row(val: &Value) -> QueueRowData {
         "addSkippedMonth" => "Tambah Bulan Libur",
         "removeSkippedMonth" => "Hapus Bulan Libur",
         "setKasStart" => "Atur Mulai Kas",
+        "setMonthlyFee" => "Atur Nominal Kas",
         "setPaymentAccount" => "Atur Rekening",
         _ => "Mutasi",
     }
@@ -1327,6 +1678,7 @@ pub fn format_queue_row(val: &Value) -> QueueRowData {
             format!("Bulan: {}", payload["month"].as_str().unwrap_or("-"))
         }
         "setKasStart" => format!("Mulai: {}", payload["kasStart"].as_str().unwrap_or("-")),
+        "setMonthlyFee" => format_rupiah(payload["monthlyFee"].as_i64().unwrap_or(0)),
         "setPaymentAccount" => payload["paymentAccount"]["bank"]
             .as_str()
             .unwrap_or("Rekening pembayaran")
@@ -1351,7 +1703,7 @@ pub fn format_queue_row(val: &Value) -> QueueRowData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use finkas_core::models::{Anggota, LedgerState, Transaksi};
+    use finkas_core::models::{Anggota, LedgerState, Transaksi, DEFAULT_MONTHLY_FEE};
 
     #[test]
     fn fuzzy_score_ranks_prefix_higher_and_rejects_missing_chars() {
@@ -1579,5 +1931,328 @@ mod tests {
         let out = format_rp_signed(50_000, true);
         assert!(out.starts_with('\u{2212}'), "expected U+2212 minus, got {out}");
         assert!(!out.starts_with('-'));
+    }
+
+    #[test]
+    fn build_dues_view_always_emits_12_cells_with_skipped_months() {
+        let state = LedgerState {
+            anggota: vec![Anggota {
+                id_anggota: "A1".into(),
+                nama_anggota: "Budi Santoso".into(),
+                status_aktif: "Aktif".into(),
+                tanggal_gabung: "2026-03-01".into(),
+                ..Default::default()
+            }],
+            kas_start: "01-2026".into(),
+            skipped_months: vec!["05-2026".into(), "08-2026".into()],
+            transaksi: vec![Transaksi {
+                id_transaksi: "T1".into(),
+                tipe_arus: "Masuk".into(),
+                id_anggota: "A1".into(),
+                nominal: DEFAULT_MONTHLY_FEE,
+                bulan_iuran: "April".into(),
+                tahun_iuran: "2026".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let now = DateTime::parse_from_rfc3339("2026-09-15T05:00:00Z")
+            .unwrap()
+            .to_utc();
+        let view = build_dues_view(&state, 2026, "", 0, &BulkSelection::default(), now);
+        assert_eq!(view.rows.len(), 1);
+        let cells = &view.rows[0].cells;
+        assert_eq!(cells.len(), 12);
+        for (idx, c) in cells.iter().enumerate() {
+            assert_eq!(c.month_index, idx as i32);
+            assert_eq!(c.year, 2026);
+        }
+        // Pre-join Jan (0) & Feb (1) -> exempt dot
+        assert_eq!(cells[0].status_code, 0);
+        assert_eq!(cells[0].label, "\u{00b7}");
+        assert!(cells[0].is_future_or_skipped);
+        assert_eq!(cells[1].status_code, 0);
+        // Mar (2) -> unpaid due
+        assert_eq!(cells[2].status_code, 3);
+        assert_eq!(cells[2].label, "\u{00d7}");
+        // Apr (3) -> paid
+        assert_eq!(cells[3].status_code, 1);
+        assert_eq!(cells[3].label, "\u{2713}");
+        // May (4) & Aug (7) -> skipped
+        assert_eq!(cells[4].status_code, 0);
+        assert_eq!(cells[4].label, "\u{2212}");
+        assert!(cells[4].is_future_or_skipped);
+        assert_eq!(cells[7].status_code, 0);
+        assert_eq!(cells[7].label, "\u{2212}");
+        // Future Oct (9), Nov (10), Dec (11) -> not due yet
+        assert_eq!(cells[9].status_code, 0);
+        assert_eq!(cells[9].label, "\u{00b7}");
+        assert!(cells[9].is_future_or_skipped);
+        assert_eq!(cells[11].status_code, 0);
+        // Arrears match owed due months only (Mar, Jun, Jul, Sep = 4 × 10_000)
+        assert_eq!(view.rows[0].arrears_raw, 40_000);
+        assert_eq!(view.paid_up_count, 0);
+        assert_eq!(view.unpaid_member_count, 1);
+        assert_eq!(member_initials("Budi Santoso"), "BS");
+        assert_eq!(member_initials("Rina"), "RI");
+        assert_eq!(
+            build_member_dues_cells(&state, "A1", 2026, now).len(),
+            12
+        );
+    }
+
+    #[test]
+    fn build_priority_members_sorts_by_arrears_and_caps_at_8() {
+        let mut anggota = Vec::new();
+        let mut transaksi = Vec::new();
+        for i in 1..=10 {
+            let id = format!("A{i:02}");
+            anggota.push(Anggota {
+                id_anggota: id.clone(),
+                nama_anggota: format!("Warga {i:02}"),
+                status_aktif: "Aktif".into(),
+                tanggal_gabung: "2026-01-01".into(),
+                ..Default::default()
+            });
+            // A10 pays least (most arrears), A01 pays most (1 month arrears in Oct 2026).
+            let paid_months = 10 - i;
+            for m in 0..paid_months {
+                transaksi.push(Transaksi {
+                    id_transaksi: format!("T{i:02}-{m}"),
+                    tipe_arus: "Masuk".into(),
+                    id_anggota: id.clone(),
+                    nominal: DEFAULT_MONTHLY_FEE,
+                    bulan_iuran: NAMA_BULAN[m].into(),
+                    tahun_iuran: "2026".into(),
+                    ..Default::default()
+                });
+            }
+        }
+        // Make A10 partially pay Jan so arrears are 95_000 (9 unpaid + 1 partial = 10 bln).
+        transaksi.push(Transaksi {
+            id_transaksi: "TPART".into(),
+            tipe_arus: "Masuk".into(),
+            id_anggota: "A10".into(),
+            nominal: 5_000,
+            bulan_iuran: "Januari".into(),
+            tahun_iuran: "2026".into(),
+            ..Default::default()
+        });
+        let state = LedgerState {
+            anggota,
+            transaksi,
+            kas_start: "01-2026".into(),
+            ..Default::default()
+        };
+        let now = DateTime::parse_from_rfc3339("2026-10-15T05:00:00Z")
+            .unwrap()
+            .to_utc();
+        let list = build_priority_members(&state, 2026, now);
+        assert_eq!(list.len(), 8);
+        assert_eq!(list[0].member_id, "A10");
+        assert_eq!(list[0].arrears_raw, 95_000);
+        assert_eq!(list[0].unpaid_months, 10);
+        assert_eq!(list[0].next_month_index, 0);
+        assert_eq!(list[0].next_month_short, "Jan");
+        assert_eq!(list[7].member_id, "A03");
+        // Verify strictly non-increasing arrears ordering.
+        for pair in list.windows(2) {
+            assert!(pair[0].arrears_raw >= pair[1].arrears_raw);
+        }
+    }
+
+    #[test]
+    fn build_quickpay_months_skips_paid_and_skipped_and_handles_partial() {
+        let state = LedgerState {
+            anggota: vec![Anggota {
+                id_anggota: "A1".into(),
+                nama_anggota: "Siti".into(),
+                status_aktif: "Aktif".into(),
+                tanggal_gabung: "2026-02-01".into(),
+                ..Default::default()
+            }],
+            kas_start: "01-2026".into(),
+            skipped_months: vec!["04-2026".into()],
+            transaksi: vec![
+                Transaksi {
+                    id_transaksi: "T1".into(),
+                    tipe_arus: "Masuk".into(),
+                    id_anggota: "A1".into(),
+                    nominal: DEFAULT_MONTHLY_FEE,
+                    bulan_iuran: "Februari".into(),
+                    tahun_iuran: "2026".into(),
+                    ..Default::default()
+                },
+                Transaksi {
+                    id_transaksi: "T2".into(),
+                    tipe_arus: "Masuk".into(),
+                    id_anggota: "A1".into(),
+                    nominal: 4_000,
+                    bulan_iuran: "Maret".into(),
+                    tahun_iuran: "2026".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let now = DateTime::parse_from_rfc3339("2026-05-10T05:00:00Z")
+            .unwrap()
+            .to_utc();
+
+        // Default selects earliest due payable month (Maret, partial).
+        let months = build_quickpay_months(&state, "A1", 2026, None, now);
+        assert!(months.iter().all(|m| m.month_index != 0)); // pre-join Jan excluded
+        assert!(months.iter().all(|m| m.month_index != 1)); // paid Feb excluded
+        assert!(months.iter().all(|m| m.month_index != 3)); // skipped Apr excluded
+        assert_eq!(months[0].month_index, 2); // Maret
+        assert!(months[0].is_partial);
+        assert_eq!(months[0].remaining, 6_000);
+        assert!(months[0].is_due);
+        assert!(months[0].selected);
+        assert_eq!(months[1].month_index, 4); // Mei
+        assert!(months[1].is_due);
+        assert!(!months[1].selected);
+        assert_eq!(months[2].month_index, 5); // Juni (future owed)
+        assert!(!months[2].is_due);
+
+        // Explicit initial_month selects Juni instead.
+        let with_init = build_quickpay_months(&state, "A1", 2026, Some(5), now);
+        let selected: Vec<i32> = with_init
+            .iter()
+            .filter(|m| m.selected)
+            .map(|m| m.month_index)
+            .collect();
+        assert_eq!(selected, vec![5]);
+    }
+
+    #[test]
+    fn parse_wib_date_to_iso_converts_valid_wib_date_and_rejects_invalid() {
+        // Explicit YYYY-MM-DD dates are pinned to WIB noon (+07:00) regardless of current time.
+        let now = DateTime::parse_from_rfc3339("2026-12-21T02:30:15Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(
+            parse_wib_date_to_iso("2026-12-10", now).as_deref(),
+            Some("2026-12-10T12:00:00+07:00")
+        );
+        let late_utc = DateTime::parse_from_rfc3339("2026-12-20T18:15:00Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(
+            parse_wib_date_to_iso("2026-12-10", late_utc).as_deref(),
+            Some("2026-12-10T12:00:00+07:00")
+        );
+        assert_eq!(parse_wib_date_to_iso("", now), None);
+        assert_eq!(parse_wib_date_to_iso("   ", now), None);
+        assert_eq!(parse_wib_date_to_iso("2026-02-30", now), None);
+        assert_eq!(parse_wib_date_to_iso("2026-3-5", now), None);
+        assert_eq!(parse_wib_date_to_iso("10/12/2026", now), None);
+        assert_eq!(parse_wib_date_to_iso("1999-01-01", now), None);
+    }
+
+    #[test]
+    fn filter_history_applies_category_and_wib_month_filters() {
+        let state = LedgerState {
+            kategori: vec![
+                Kategori {
+                    group_id: String::new(),
+                    id_kategori: "K-IUR".into(),
+                    nama_kategori: "Iuran Rutin".into(),
+                    tipe: "Masuk".into(),
+                },
+                Kategori {
+                    group_id: String::new(),
+                    id_kategori: "K-OPS".into(),
+                    nama_kategori: "Operasional".into(),
+                    tipe: "Keluar".into(),
+                },
+            ],
+            transaksi: vec![
+                Transaksi {
+                    id_transaksi: "T1".into(),
+                    timestamp: "2026-10-15T03:00:00Z".into(), // Oct 2026 WIB
+                    tipe_arus: "Masuk".into(),
+                    id_kategori: "K-IUR".into(),
+                    nominal: 20_000,
+                    keterangan: "Oktober".into(),
+                    ..Default::default()
+                },
+                Transaksi {
+                    id_transaksi: "T2".into(),
+                    // 2026-10-31T18:30:00Z == 2026-11-01 01:30:00 WIB -> Nov 2026!
+                    timestamp: "2026-10-31T18:30:00Z".into(),
+                    tipe_arus: "Masuk".into(),
+                    id_kategori: "K-IUR".into(),
+                    nominal: 25_000,
+                    keterangan: "Awal Nov WIB".into(),
+                    ..Default::default()
+                },
+                Transaksi {
+                    id_transaksi: "T3".into(),
+                    timestamp: "2026-11-10T03:00:00Z".into(), // Nov 2026 WIB
+                    tipe_arus: "Keluar".into(),
+                    id_kategori: "K-OPS".into(),
+                    nominal: 15_000,
+                    keterangan: "Spidol".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let (all, _) = filter_history(&state, "", 0, "", "");
+        assert_eq!(all.len(), 3);
+
+        let (cat_only, _) = filter_history(&state, "", 0, "K-OPS", "");
+        assert_eq!(cat_only.len(), 1);
+        assert_eq!(cat_only[0].id_transaksi, "T3");
+
+        let (nov_only, _) = filter_history(&state, "", 0, "", "2026-11");
+        assert_eq!(nov_only.len(), 2);
+        assert_eq!(nov_only[0].id_transaksi, "T3");
+        assert_eq!(nov_only[1].id_transaksi, "T2");
+
+        let (both, _) = filter_history(&state, "", 0, "K-IUR", "2026-11");
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].id_transaksi, "T2");
+    }
+
+    #[test]
+    fn build_member_transactions_returns_latest_8_newest_first() {
+        let mut transaksi = Vec::new();
+        for i in 1..=10 {
+            transaksi.push(Transaksi {
+                id_transaksi: format!("TM-{i:02}"),
+                timestamp: format!("2026-{i:02}-10T05:00:00Z"),
+                tipe_arus: "Masuk".into(),
+                id_anggota: "A1".into(),
+                nominal: 10_000 * i,
+                bulan_iuran: NAMA_BULAN[(i - 1) as usize].into(),
+                tahun_iuran: "2026".into(),
+                ..Default::default()
+            });
+        }
+        // Unrelated member transaction should be excluded
+        transaksi.push(Transaksi {
+            id_transaksi: "TM-OTHER".into(),
+            timestamp: "2026-12-20T05:00:00Z".into(),
+            tipe_arus: "Masuk".into(),
+            id_anggota: "A2".into(),
+            nominal: 99_000,
+            keterangan: "Lain".into(),
+            ..Default::default()
+        });
+
+        let state = LedgerState {
+            transaksi,
+            ..Default::default()
+        };
+        let list = build_member_transactions(&state, "A1", 8);
+        assert_eq!(list.len(), 8);
+        assert_eq!(list[0].id_transaksi, "TM-10");
+        assert_eq!(list[0].label, "Iuran Oktober 2026");
+        assert_eq!(list[0].amount_text, "+Rp 100.000");
+        assert!(list[0].is_income);
+        assert_eq!(list[7].id_transaksi, "TM-03");
     }
 }

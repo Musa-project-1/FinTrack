@@ -35,6 +35,7 @@ export const OFFLINE_QUEUEABLE_ACTIONS = new Set([
   'addSkippedMonth',
   'removeSkippedMonth',
   'setKasStart',
+  'setMonthlyFee',
   'catatAktivitas'
 ]);
 

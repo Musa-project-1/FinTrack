@@ -1,0 +1,3179 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../tokens.slint";
+import { Icon } from "../icons.slint";
+import { FinkasInput, LiquidSaveButton, PillTabItem, SlidingPillBar } from "../motion.slint";
+import { ComposerMemberItem, QuickPayMonthItem, SimpleOption } from "types.slint";
+
+// ── Shared Wizard Helper Components ──────────────────────────────────────────
+
+component WizardStepPill inherits Rectangle {
+    in property <int> step-num: 1;
+    in property <int> current-step: 1;
+    in property <string> label: "Detail";
+    callback clicked();
+
+    property <bool> is-done: root.step-num < root.current-step;
+    property <bool> is-active: root.step-num == root.current-step;
+    property <bool> can-click: root.is-done || root.step-num == root.current-step + 1;
+
+    horizontal-stretch: 0;
+    height: 32px;
+    border-radius: Theme.r-pill;
+    background: root.is-active
+        ? Theme.accent-tint
+        : (st-ta.has-hover && root.can-click ? Theme.surface-2 : transparent);
+    border-width: root.is-active ? 1px : 0px;
+    border-color: Theme.accent-border.with-alpha(0.65);
+    animate background { duration: Theme.t-fast; }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 10px;
+        spacing: 7px;
+        alignment: center;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.is-done
+                ? Theme.income
+                : (root.is-active ? Theme.accent : Theme.surface-2);
+            border-width: (!root.is-done && !root.is-active) ? 1px : 0px;
+            border-color: Theme.border;
+            animate background { duration: Theme.t-fast; }
+
+            if root.is-done : Icon {
+                x: 4px;
+                y: 4px;
+                name: "check";
+                size: 12px;
+                tint: #FFFFFF;
+            }
+
+            if !root.is-done : Text {
+                text: root.step-num + "";
+                font-family: Theme.font-mono;
+                font-size: 11px;
+                font-weight: 700;
+                color: root.is-active ? Theme.accent-ink : Theme.text-faint;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: 12px;
+            font-weight: root.is-active || root.is-done ? 700 : 500;
+            color: root.is-active
+                ? Theme.accent-strong
+                : (root.is-done ? Theme.text-main : Theme.text-faint);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    st-ta := TouchArea {
+        enabled: root.can-click;
+        mouse-cursor: root.can-click ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ReviewRow inherits Rectangle {
+    in property <string> label: "";
+    in property <string> value: "-";
+    in property <bool> mono: false;
+    in property <bool> show-divider: true;
+    in property <color> value-color: Theme.text-main;
+
+    min-height: 36px;
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 12px;
+
+            Text {
+                horizontal-stretch: 0;
+                text: root.label;
+                font-size: 12px;
+                font-weight: 500;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.value != "" ? root.value : "—";
+                font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+                font-size: 12.5px;
+                font-weight: 600;
+                color: root.value-color;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.show-divider : Rectangle {
+            height: 1px;
+            background: Theme.border.with-alpha(0.38);
+        }
+    }
+}
+
+component FlowChoiceCard inherits Rectangle {
+    in property <bool> selected: false;
+    in property <bool> is-income: false;
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    callback clicked();
+
+    horizontal-stretch: 1;
+    height: 66px;
+    border-radius: 13px;
+    background: root.selected
+        ? (root.is-income ? Theme.income-bg : Theme.surface)
+        : (fc-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : Theme.surface-2);
+    border-width: root.selected ? 1.5px : 1px;
+    border-color: root.selected
+        ? (root.is-income ? Theme.income : Theme.border-strong)
+        : Theme.border.with-alpha(0.45);
+    animate background, border-color { duration: Theme.t-fast; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            background: root.is-income
+                ? Theme.income-bg
+                : Theme.surface-2;
+            border-width: 1px;
+            border-color: root.is-income
+                ? Theme.income-border.with-alpha(0.8)
+                : Theme.border.with-alpha(0.6);
+
+            Icon {
+                x: 9px;
+                y: 9px;
+                name: root.is-income ? "arrow-down-left" : "arrow-up-right";
+                size: 16px;
+                tint: root.is-income ? Theme.income-strong : Theme.text-main;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                font-size: 13px;
+                font-weight: 700;
+                color: root.selected && root.is-income ? Theme.income-strong : Theme.text-main;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.subtitle;
+                font-size: 11px;
+                font-weight: 500;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+
+        // Tactile radio ring
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: transparent;
+            border-width: root.selected ? 5px : 1.5px;
+            border-color: root.selected
+                ? (root.is-income ? Theme.income : Theme.accent)
+                : Theme.border-strong.with-alpha(0.6);
+            animate border-color { duration: Theme.t-fast; }
+        }
+    }
+
+    fc-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ── Frosted 3-Step Transaction Composer / Koreksi Wizard Modal ───────────────
+export component TransactionComposerModal inherits Rectangle {
+    in property <bool> open: false;
+    in property <bool> is-edit: false;
+    in property <string> active-group-name: "Finkas";
+    in-out property <int> active-tab: 0; // 0 = Iuran Anggota, 1 = Kas Operasional
+    in-out property <int> current-step: 1; // 1, 2, 3
+    in-out property <bool> form-is-income: true;
+    in-out property <string> form-nominal: "10000";
+    in-out property <string> form-keterangan: "";
+    in-out property <int> form-bulan-index: 0; // 0..11
+    in-out property <string> form-tahun: "2026";
+    in-out property <string> form-tanggal: "";
+    in-out property <string> form-selected-cat-id: "";
+    in-out property <string> form-selected-member-id: "";
+    in property <string> form-error: "";
+    in property <int> liquid-save-state: 0;
+    in property <[SimpleOption]> category-options: [];
+    in property <[SimpleOption]> member-options: [];
+    in property <[ComposerMemberItem]> composer-members: [];
+    in-out property <string> member-search: "";
+    in property <int> selected-count: 0;
+    in property <string> total-preview-text: "Rp 0";
+    in property <string> selected-cat-name: "-";
+    in property <string> selected-member-name: "Bukan transaksi anggota";
+    in property <string> selected-names-summary: "-";
+    in property <string> nominal-formatted: "Rp 0";
+    in property <string> edit-origin-id: "";
+
+    callback dismissed();
+    callback tab-changed(int);
+    callback step-next();
+    callback step-changed(int);
+    callback nominal-changed(string);
+    callback category-selected(string);
+    callback member-option-selected(string);
+    callback toggle-member(string);
+    callback select-overdue-members();
+    callback select-all-members();
+    callback clear-selected-members();
+    callback member-search-changed(string);
+    callback flow-changed(bool);
+    callback submit-iuran();
+    callback submit-ops();
+    callback submit-edit();
+
+    property <[string]> month-short: ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+    property <[string]> month-full: ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+    property <[PillTabItem]> composer-tabs: [
+        { label: "Iuran Anggota", icon: "users" },
+        { label: "Kas Operasional", icon: "wallet" },
+    ];
+    property <bool> is-iuran: !root.is-edit && root.active-tab == 0;
+    property <bool> is-ops: !root.is-edit && root.active-tab == 1;
+    property <bool> is-iuran-step2: root.is-iuran && root.current-step == 2;
+    property <bool> show-tab-bar: !root.is-edit && root.current-step == 1;
+    property <bool> cat-picker-open: false;
+    property <bool> member-picker-open: false;
+    property <bool> entered: Theme.reduced-motion;
+    property <int> prev-step: 1;
+    property <length> step-offset-x: 0px;
+    property <int> shake-step: 0;
+    property <length> shake-x: root.shake-step == 1 ? -6px
+        : root.shake-step == 2 ? 6px
+        : root.shake-step == 3 ? -4px
+        : root.shake-step == 4 ? 3px : 0px;
+
+    property <string> step1-label: root.is-edit ? "Nominal" : (root.active-tab == 0 ? "Detail" : "Arus & Kategori");
+    property <string> step2-label: root.is-edit ? "Rincian" : (root.active-tab == 0 ? "Anggota" : "Nominal");
+    property <string> active-month-name: root.month-full[max(0, min(11, root.form-bulan-index))];
+
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+            root.cat-picker-open = false;
+            root.member-picker-open = false;
+            root.shake-step = 0;
+            root.step-offset-x = 0px;
+        }
+    }
+
+    changed current-step => {
+        root.cat-picker-open = false;
+        root.member-picker-open = false;
+        if (!Theme.reduced-motion && root.current-step != root.prev-step) {
+            root.step-offset-x = root.current-step > root.prev-step ? 18px : -18px;
+        }
+        root.prev-step = root.current-step;
+    }
+
+    changed form-error => {
+        if (root.form-error != "" && !Theme.reduced-motion) {
+            root.shake-step = 1;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.open && !root.entered;
+        triggered() => {
+            root.entered = true;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.step-offset-x != 0px;
+        triggered() => {
+            root.step-offset-x = 0px;
+        }
+    }
+
+    Timer {
+        interval: 48ms;
+        running: root.shake-step > 0;
+        triggered() => {
+            if (root.shake-step >= 5) {
+                root.shake-step = 0;
+            } else {
+                root.shake-step += 1;
+            }
+        }
+    }
+
+    visible: root.open;
+    background: (root.open && root.entered) ? Theme.backdrop : transparent;
+
+    animate background {
+        duration: Theme.reduced-motion ? 0ms : 170ms;
+        easing: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    // Backdrop dismiss area
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.open;
+        clicked => { root.dismissed(); }
+    }
+
+    // Centered frosted glass wizard sheet
+    Rectangle {
+        width: min(580px, parent.width - 24px);
+        height: root.is-iuran-step2
+            ? min(620px, parent.height - 32px)
+            : (root.current-step == 3
+                ? min(520px, parent.height - 32px)
+                : (root.is-iuran && root.current-step == 1
+                    ? min(root.cat-picker-open ? 672px : 602px, parent.height - 32px)
+                    : (root.is-ops && root.current-step == 1
+                        ? min(530px, parent.height - 32px)
+                        : (root.is-edit && root.current-step == 1
+                            ? min(510px, parent.height - 32px)
+                            : min(585px, parent.height - 32px)))));
+        x: (parent.width - self.width) / 2 + root.shake-x;
+        y: max(16px, (parent.height - self.height) / 2) + ((root.open && root.entered) ? 0px : 16px);
+        border-radius: 20px;
+        background: Theme.surface.with-alpha(Theme.dark-mode ? 0.94 : 0.97);
+        backdrop-blur: (root.open && !Theme.reduced-motion) ? 6px : 0px;
+        border-width: 1px;
+        border-color: root.shake-step > 0 ? Theme.danger-border : Theme.border;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 14px;
+        drop-shadow-color: (root.open && root.entered) ? Theme.pop-shadow : transparent;
+        clip: true;
+
+        animate x {
+            duration: Theme.reduced-motion ? 0ms : 46ms;
+            easing: ease-in-out;
+        }
+        animate y, height {
+            duration: Theme.reduced-motion ? 0ms : 220ms;
+            easing: cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        animate border-color, drop-shadow-color {
+            duration: Theme.reduced-motion ? 0ms : 170ms;
+            easing: cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        // Swallow inner clicks so backdrop does not dismiss
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        tc-vl := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            // ── Header ──────────────────────────────────────────────────────
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: 12px;
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 12px;
+                    background: Theme.accent-tint;
+                    border-width: 1px;
+                    border-color: Theme.accent-border.with-alpha(0.6);
+
+                    Icon {
+                        x: 11px;
+                        y: 11px;
+                        name: root.is-edit ? "edit" : "plus";
+                        size: 18px;
+                        tint: Theme.accent-strong;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: root.is-edit ? "Koreksi Transaksi" : "Catat Transaksi Baru";
+                        font-family: Theme.font-display;
+                        font-size: 18px;
+                        font-weight: 700;
+                        letter-spacing: -0.3px;
+                        color: Theme.text-main;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: (root.is-edit
+                            ? "Sesuaikan arus kas, nominal, atau rincian"
+                            : "Catat iuran anggota atau arus kas operasional") + " · " + root.active-group-name;
+                        font-family: Theme.font-sans;
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 9px;
+                    background: tc-cls-ta.has-hover ? Theme.surface-2 : transparent;
+                    animate background { duration: Theme.t-fast; }
+
+                    Icon {
+                        x: 8px;
+                        y: 8px;
+                        name: "close";
+                        size: 16px;
+                        tint: Theme.text-muted;
+                    }
+
+                    tc-cls-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(); }
+                    }
+                }
+            }
+
+            // ── 3-Step Interactive Progress Stepper (1 — 2 — 3) ─────────────
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: 6px;
+                alignment: stretch;
+
+                WizardStepPill {
+                    step-num: 1;
+                    current-step: root.current-step;
+                    label: root.step1-label;
+                    clicked => {
+                        if (root.current-step > 1) {
+                            root.current-step = 1;
+                            root.step-changed(1);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    y: (parent.height - self.height) / 2;
+                    height: 2px;
+                    border-radius: 1px;
+                    background: root.current-step > 1 ? Theme.income : Theme.border.with-alpha(0.55);
+                    animate background { duration: Theme.t-fast; }
+                }
+
+                WizardStepPill {
+                    step-num: 2;
+                    current-step: root.current-step;
+                    label: root.step2-label;
+                    clicked => {
+                        if (root.current-step == 1) {
+                            root.step-next();
+                        } else if (root.current-step > 2) {
+                            root.current-step = 2;
+                            root.step-changed(2);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    y: (parent.height - self.height) / 2;
+                    height: 2px;
+                    border-radius: 1px;
+                    background: root.current-step > 2 ? Theme.income : Theme.border.with-alpha(0.55);
+                    animate background { duration: Theme.t-fast; }
+                }
+
+                WizardStepPill {
+                    step-num: 3;
+                    current-step: root.current-step;
+                    label: "Tinjau";
+                    clicked => {
+                        if (root.current-step == 2) {
+                            root.step-next();
+                        }
+                    }
+                }
+            }
+
+            // ── Tab Bar (ONLY on New Transaction Step 1, matching Finkas Web)
+            if root.show-tab-bar : SlidingPillBar {
+                vertical-stretch: 0;
+                items: root.composer-tabs;
+                active-index <=> root.active-tab;
+                bar-height: 38px;
+                selected(idx) => { root.tab-changed(idx); }
+            }
+
+            // ── IURAN STEP 2: Dedicated Single-Scroll Member Checklist ──────
+            if root.is-iuran-step2 : Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+
+                VerticalLayout {
+                    x: root.step-offset-x;
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 10px;
+                    animate x {
+                        duration: Theme.reduced-motion ? 0ms : 210ms;
+                        easing: cubic-bezier(0.22, 1, 0.36, 1);
+                    }
+
+                // Step head
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Siapa yang bayar?";
+                            font-family: Theme.font-display;
+                            font-size: 15.5px;
+                            font-weight: 700;
+                            color: Theme.text-main;
+                        }
+                        Text {
+                            text: root.active-month-name + " " + root.form-tahun + " · " + root.nominal-formatted + " / anggota";
+                            font-size: 11.5px;
+                            font-weight: 500;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        y: (parent.height - self.height) / 2;
+                        height: 24px;
+                        border-radius: Theme.r-pill;
+                        background: root.selected-count > 0 ? Theme.income-bg : Theme.surface-2;
+                        border-width: 1px;
+                        border-color: root.selected-count > 0 ? Theme.income-border : Theme.border.with-alpha(0.5);
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: root.selected-count + " dipilih";
+                                font-family: Theme.font-mono;
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: root.selected-count > 0 ? Theme.income-strong : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                // Search + Quick Actions toolbar
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 7px;
+
+                    FinkasInput {
+                        horizontal-stretch: 1;
+                        input-height: 36px;
+                        leading-icon: "search";
+                        clearable: true;
+                        text <=> root.member-search;
+                        placeholder-text: "Cari nama anggota…";
+                        edited(q) => { root.member-search-changed(q); }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 32px;
+                            border-radius: 9px;
+                            background: ov-ta.has-hover ? Theme.warning-bg.darker(0.05) : Theme.warning-bg;
+                            border-width: 1px;
+                            border-color: Theme.warning-border;
+                            HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                Text {
+                                    text: "Pilih Penunggak";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.warning;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            ov-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select-overdue-members(); }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 32px;
+                            border-radius: 9px;
+                            background: al-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.45);
+                            HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                Text {
+                                    text: "Pilih Semua";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-main;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            al-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select-all-members(); }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 32px;
+                            border-radius: 9px;
+                            background: rs-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "Reset";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            rs-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.clear-selected-members(); }
+                            }
+                        }
+                    }
+                }
+
+                // ONE spacious ScrollView — zero nested scrollbars!
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 13px;
+                    background: Theme.surface-2;
+                    border-width: 1px;
+                    border-color: Theme.border.with-alpha(0.5);
+                    clip: true;
+
+                    if root.composer-members.length == 0 : Text {
+                        text: "Tidak ada anggota yang cocok.";
+                        font-size: 12.5px;
+                        color: Theme.text-faint;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.composer-members.length > 0 : ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+
+                        VerticalLayout {
+                            padding-left: 7px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            padding-right: 14px;
+                            spacing: 5px;
+                            alignment: start;
+
+                            for cm in root.composer-members : Rectangle {
+                                height: 42px;
+                                border-radius: 10px;
+                                background: cm.selected
+                                    ? Theme.income-bg
+                                    : (cm-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : Theme.surface);
+                                border-width: 1px;
+                                border-color: cm.selected
+                                    ? Theme.income-border
+                                    : Theme.border.with-alpha(0.35);
+                                animate background, border-color { duration: Theme.t-fast; }
+
+                                HorizontalLayout {
+                                    padding-left: 11px;
+                                    padding-right: 11px;
+                                    spacing: 10px;
+
+                                    Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 18px;
+                                        height: 18px;
+                                        border-radius: 5px;
+                                        background: cm.selected ? Theme.income : transparent;
+                                        border-width: cm.selected ? 0px : 1.5px;
+                                        border-color: Theme.border-strong;
+                                        if cm.selected : Icon {
+                                            x: 3px;
+                                            y: 3px;
+                                            name: "check";
+                                            size: 12px;
+                                            tint: #FFFFFF;
+                                        }
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: cm.nama;
+                                        font-size: 13px;
+                                        font-weight: cm.selected ? 700 : 500;
+                                        color: Theme.text-main;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Rectangle {
+                                        horizontal-stretch: 0;
+                                        y: (parent.height - self.height) / 2;
+                                        height: 22px;
+                                        border-radius: Theme.r-pill;
+                                        background: cm.arrears-raw > 0 ? Theme.warning-bg : Theme.income-bg;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            Text {
+                                                text: cm.arrears-raw > 0 ? cm.arrears-text : "Lunas";
+                                                font-family: Theme.font-mono;
+                                                font-size: 10.5px;
+                                                font-weight: 600;
+                                                color: cm.arrears-raw > 0 ? Theme.warning : Theme.income-strong;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                cm-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-member(cm.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.form-error != "" : Text {
+                    vertical-stretch: 0;
+                    text: root.form-error;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+                }
+            }
+
+            // ── ALL OTHER STEPS: Single Scrollable Body (padding-right: 14px)
+            if !root.is-iuran-step2 : ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+
+                tc-body := VerticalLayout {
+                    x: root.step-offset-x;
+                    spacing: 14px;
+                    padding-right: 14px;
+                    padding-bottom: 6px;
+                    alignment: start;
+                    animate x {
+                        duration: Theme.reduced-motion ? 0ms : 210ms;
+                        easing: cubic-bezier(0.22, 1, 0.36, 1);
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // TAB 0 — IURAN ANGGOTA — STEP 1: DETAIL
+                    // ════════════════════════════════════════════════════════
+                    if root.is-iuran && root.current-step == 1 : VerticalLayout {
+                        spacing: 13px;
+
+                        // Kategori Iuran (collapsible inline dropdown — zero nested scroll)
+                        if root.category-options.length > 0 : VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Kategori Iuran";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            Rectangle {
+                                height: 38px;
+                                border-radius: 10px;
+                                background: icat-ta.has-hover ? Theme.surface-3.with-alpha(0.7) : Theme.surface-2;
+                                border-width: 1px;
+                                border-color: root.cat-picker-open ? Theme.accent : Theme.border.with-alpha(0.5);
+                                animate border-color { duration: Theme.t-fast; }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.selected-cat-name != "" ? root.selected-cat-name : "Pilih kategori iuran…";
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Theme.text-main;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        name: "chevron-down";
+                                        size: 14px;
+                                        tint: Theme.text-muted;
+                                    }
+                                }
+
+                                icat-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.cat-picker-open = !root.cat-picker-open; }
+                                }
+                            }
+
+                            if root.cat-picker-open : Rectangle {
+                                border-radius: 11px;
+                                background: Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.55);
+
+                                VerticalLayout {
+                                    padding: 5px;
+                                    spacing: 4px;
+                                    for c in root.category-options : Rectangle {
+                                        height: 32px;
+                                        border-radius: 8px;
+                                        background: root.form-selected-cat-id == c.id
+                                            ? Theme.accent-tint
+                                            : (ic-opt-ta.has-hover ? Theme.surface-3.with-alpha(0.6) : Theme.surface);
+                                        border-width: 1px;
+                                        border-color: root.form-selected-cat-id == c.id ? Theme.accent-border : transparent;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 8px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: c.label;
+                                                font-size: 12.5px;
+                                                font-weight: root.form-selected-cat-id == c.id ? 700 : 500;
+                                                color: root.form-selected-cat-id == c.id ? Theme.accent-strong : Theme.text-main;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            if root.form-selected-cat-id == c.id : Icon {
+                                                y: (parent.height - self.height) / 2;
+                                                name: "check";
+                                                size: 13px;
+                                                tint: Theme.accent-strong;
+                                            }
+                                        }
+                                        ic-opt-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-selected-cat-id = c.id;
+                                                root.category-selected(c.id);
+                                                root.cat-picker-open = false;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Nominal per orang + 4 preset chips
+                        VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Nominal (per orang)";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    for qn in [
+                                        { label: "10rb", val: "10000" },
+                                        { label: "20rb", val: "20000" },
+                                        { label: "50rb", val: "50000" },
+                                        { label: "100rb", val: "100000" },
+                                    ] : Rectangle {
+                                        height: 24px;
+                                        border-radius: Theme.r-pill;
+                                        background: root.form-nominal == qn.val
+                                            ? Theme.accent-tint
+                                            : (i-qn-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                        border-width: 1px;
+                                        border-color: root.form-nominal == qn.val
+                                            ? Theme.accent-border
+                                            : Theme.border.with-alpha(0.4);
+                                        animate background { duration: Theme.t-fast; }
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: qn.label;
+                                                font-family: Theme.font-mono;
+                                                font-size: 10.5px;
+                                                font-weight: root.form-nominal == qn.val ? 700 : 500;
+                                                color: root.form-nominal == qn.val ? Theme.accent-strong : Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        i-qn-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-nominal = qn.val;
+                                                root.nominal-changed(qn.val);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            FinkasInput {
+                                input-height: 40px;
+                                leading-text: "Rp";
+                                font-family: Theme.font-mono;
+                                font-size: 14.5px;
+                                text <=> root.form-nominal;
+                                placeholder-text: "10000";
+                                edited(v) => { root.nominal-changed(v); }
+                            }
+                        }
+
+                        // 6×2 Month grid (Jan..Des)
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "BULAN TAGIHAN";
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                color: Theme.text-faint;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for mi in [0, 1, 2, 3, 4, 5] : Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    border-radius: 9px;
+                                    background: root.form-bulan-index == mi
+                                        ? Theme.income-bg
+                                        : (m1-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                    border-width: root.form-bulan-index == mi ? 1.5px : 1px;
+                                    border-color: root.form-bulan-index == mi
+                                        ? Theme.income
+                                        : Theme.border.with-alpha(0.45);
+                                    animate background, border-color { duration: Theme.t-fast; }
+
+                                    Text {
+                                        text: root.month-short[mi];
+                                        font-family: Theme.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: root.form-bulan-index == mi ? 700 : 500;
+                                        color: root.form-bulan-index == mi ? Theme.income-strong : Theme.text-main;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    m1-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.form-bulan-index = mi; }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for mi in [6, 7, 8, 9, 10, 11] : Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    border-radius: 9px;
+                                    background: root.form-bulan-index == mi
+                                        ? Theme.income-bg
+                                        : (m2-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                    border-width: root.form-bulan-index == mi ? 1.5px : 1px;
+                                    border-color: root.form-bulan-index == mi
+                                        ? Theme.income
+                                        : Theme.border.with-alpha(0.45);
+                                    animate background, border-color { duration: Theme.t-fast; }
+
+                                    Text {
+                                        text: root.month-short[mi];
+                                        font-family: Theme.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: root.form-bulan-index == mi ? 700 : 500;
+                                        color: root.form-bulan-index == mi ? Theme.income-strong : Theme.text-main;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    m2-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.form-bulan-index = mi; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Tahun + Tanggal Bayar (Opsional)
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                width: 126px;
+                                spacing: 5px;
+                                Text {
+                                    text: "Tahun";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 38px;
+                                        border-radius: 9px;
+                                        background: yr-m-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                        border-width: 1px;
+                                        border-color: Theme.border.with-alpha(0.45);
+                                        Icon { x: 7px; y: 12px; name: "chevron-left"; size: 14px; tint: Theme.text-muted; }
+                                        yr-m-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-tahun = Math.round(max(2020.0, root.form-tahun.to-float() - 1.0)) + "";
+                                            }
+                                        }
+                                    }
+                                    FinkasInput {
+                                        horizontal-stretch: 1;
+                                        min-width: 60px;
+                                        input-height: 38px;
+                                        font-family: Theme.font-mono;
+                                        horizontal-alignment: center;
+                                        text <=> root.form-tahun;
+                                        placeholder-text: "2026";
+                                    }
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 38px;
+                                        border-radius: 9px;
+                                        background: yr-p-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                        border-width: 1px;
+                                        border-color: Theme.border.with-alpha(0.45);
+                                        Icon { x: 7px; y: 12px; name: "chevron-right"; size: 14px; tint: Theme.text-muted; }
+                                        yr-p-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-tahun = Math.round(min(2100.0, root.form-tahun.to-float() + 1.0)) + "";
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 5px;
+                                Text {
+                                    text: "Tanggal Bayar (Opsional)";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                }
+                                FinkasInput {
+                                    input-height: 38px;
+                                    leading-icon: "calendar";
+                                    font-family: Theme.font-mono;
+                                    text <=> root.form-tanggal;
+                                    placeholder-text: "YYYY-MM-DD";
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // TAB 0 — IURAN ANGGOTA — STEP 3: TINJAU
+                    // ════════════════════════════════════════════════════════
+                    if root.is-iuran && root.current-step == 3 : VerticalLayout {
+                        spacing: 12px;
+
+                        // Structured review rows
+                        Rectangle {
+                            border-radius: 13px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+
+                                ReviewRow {
+                                    label: "Kategori";
+                                    value: root.selected-cat-name;
+                                }
+                                ReviewRow {
+                                    label: "Periode tagihan";
+                                    value: root.active-month-name + " " + root.form-tahun;
+                                }
+                                ReviewRow {
+                                    label: "Nominal per anggota";
+                                    value: root.nominal-formatted;
+                                    mono: true;
+                                }
+                                ReviewRow {
+                                    label: "Tanggal bayar";
+                                    value: root.form-tanggal != "" ? root.form-tanggal : "Hari ini (WIB)";
+                                    mono: root.form-tanggal != "";
+                                    show-divider: false;
+                                }
+                            }
+                        }
+
+                        // Selected member names summary
+                        Rectangle {
+                            border-radius: 13px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding: 13px;
+                                spacing: 5px;
+                                Text {
+                                    text: "ANGGOTA MEMBAYAR (" + root.selected-count + ")";
+                                    font-family: Theme.font-mono;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    color: Theme.text-faint;
+                                }
+                                Text {
+                                    text: root.selected-names-summary != "" ? root.selected-names-summary : "-";
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-main;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // Emerald impact callout
+                        Rectangle {
+                            border-radius: 14px;
+                            background: Theme.income-bg;
+                            border-width: 1px;
+                            border-color: Theme.income-border;
+
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: root.selected-count + " anggota × " + root.nominal-formatted;
+                                        font-family: Theme.font-mono;
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                        color: Theme.income-strong;
+                                    }
+                                    Text {
+                                        text: "Ditambahkan ke saldo kas";
+                                        font-size: 11.5px;
+                                        font-weight: 500;
+                                        color: Theme.income-strong.with-alpha(0.82);
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "Total kas masuk";
+                                        font-size: 10.5px;
+                                        font-weight: 600;
+                                        color: Theme.income-strong.with-alpha(0.8);
+                                        horizontal-alignment: right;
+                                    }
+                                    Text {
+                                        text: "+ " + root.total-preview-text;
+                                        font-family: Theme.font-mono;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                        color: Theme.income-strong;
+                                        horizontal-alignment: right;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // TAB 1 — KAS OPERASIONAL — STEP 1: ARUS & KATEGORI
+                    // ════════════════════════════════════════════════════════
+                    if root.is-ops && root.current-step == 1 : VerticalLayout {
+                        spacing: 14px;
+
+                        VerticalLayout {
+                            spacing: 7px;
+                            Text {
+                                text: "ARUS TRANSAKSI";
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                color: Theme.text-faint;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                FlowChoiceCard {
+                                    selected: !root.form-is-income;
+                                    is-income: false;
+                                    title: "Pengeluaran (−)";
+                                    subtitle: "Uang keluar dari kas";
+                                    clicked => {
+                                        root.form-is-income = false;
+                                        root.flow-changed(false);
+                                    }
+                                }
+
+                                FlowChoiceCard {
+                                    selected: root.form-is-income;
+                                    is-income: true;
+                                    title: "Pemasukan (+)";
+                                    subtitle: "Uang masuk ke kas";
+                                    clicked => {
+                                        root.form-is-income = true;
+                                        root.flow-changed(true);
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 7px;
+                            Text {
+                                text: "KATEGORI";
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                color: Theme.text-faint;
+                            }
+
+                            if root.category-options.length == 0 : Rectangle {
+                                height: 48px;
+                                border-radius: 11px;
+                                background: Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.45);
+                                Text {
+                                    text: "Belum ada kategori untuk arus ini.";
+                                    font-size: 12px;
+                                    color: Theme.text-faint;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.category-options.length > 0 : Rectangle {
+                                border-radius: 12px;
+                                background: Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.5);
+
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 4px;
+                                    for c in root.category-options : Rectangle {
+                                        height: 36px;
+                                        border-radius: 9px;
+                                        background: root.form-selected-cat-id == c.id
+                                            ? Theme.accent-tint
+                                            : (oc1-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : Theme.surface);
+                                        border-width: 1px;
+                                        border-color: root.form-selected-cat-id == c.id
+                                            ? Theme.accent-border
+                                            : Theme.border.with-alpha(0.3);
+                                        animate background, border-color { duration: Theme.t-fast; }
+
+                                        HorizontalLayout {
+                                            padding-left: 11px;
+                                            padding-right: 11px;
+                                            spacing: 10px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: c.label;
+                                                font-size: 12.5px;
+                                                font-weight: root.form-selected-cat-id == c.id ? 700 : 500;
+                                                color: root.form-selected-cat-id == c.id ? Theme.accent-strong : Theme.text-main;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            if root.form-selected-cat-id == c.id : Icon {
+                                                y: (parent.height - self.height) / 2;
+                                                name: "check";
+                                                size: 14px;
+                                                tint: Theme.accent-strong;
+                                            }
+                                        }
+
+                                        oc1-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-selected-cat-id = c.id;
+                                                root.category-selected(c.id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // TAB 1 — KAS OPERASIONAL — STEP 2: NOMINAL & KEPERLUAN
+                    // ════════════════════════════════════════════════════════
+                    if root.is-ops && root.current-step == 2 : VerticalLayout {
+                        spacing: 13px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: "Berapa nominal dan keperluannya?";
+                                font-family: Theme.font-display;
+                                font-size: 15.5px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                            }
+                            Text {
+                                text: (root.form-is-income ? "Pemasukan (+)" : "Pengeluaran (−)") + " · " + root.selected-cat-name;
+                                font-size: 11.5px;
+                                font-weight: 500;
+                                color: Theme.text-muted;
+                            }
+                        }
+
+                        // Nominal + 4 quick presets
+                        VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Nominal (Rp)";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    for qn in [
+                                        { label: "25rb", val: "25000" },
+                                        { label: "50rb", val: "50000" },
+                                        { label: "100rb", val: "100000" },
+                                        { label: "250rb", val: "250000" },
+                                    ] : Rectangle {
+                                        height: 24px;
+                                        border-radius: Theme.r-pill;
+                                        background: root.form-nominal == qn.val
+                                            ? Theme.accent-tint
+                                            : (o-qn-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                        border-width: 1px;
+                                        border-color: root.form-nominal == qn.val
+                                            ? Theme.accent-border
+                                            : Theme.border.with-alpha(0.4);
+                                        animate background { duration: Theme.t-fast; }
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: qn.label;
+                                                font-family: Theme.font-mono;
+                                                font-size: 10.5px;
+                                                font-weight: root.form-nominal == qn.val ? 700 : 500;
+                                                color: root.form-nominal == qn.val ? Theme.accent-strong : Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        o-qn-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-nominal = qn.val;
+                                                root.nominal-changed(qn.val);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            FinkasInput {
+                                input-height: 40px;
+                                leading-text: "Rp";
+                                font-family: Theme.font-mono;
+                                font-size: 14.5px;
+                                text <=> root.form-nominal;
+                                placeholder-text: "0";
+                                edited(v) => { root.nominal-changed(v); }
+                            }
+                        }
+
+                        // Tanggal Transaksi (Opsional)
+                        VerticalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: "Tanggal Transaksi (Opsional)";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            FinkasInput {
+                                input-height: 38px;
+                                leading-icon: "calendar";
+                                font-family: Theme.font-mono;
+                                text <=> root.form-tanggal;
+                                placeholder-text: "YYYY-MM-DD";
+                            }
+                        }
+
+                        // Keterangan / Keperluan
+                        VerticalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: "Keterangan / Keperluan";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            FinkasInput {
+                                input-height: 38px;
+                                text <=> root.form-keterangan;
+                                placeholder-text: root.form-is-income ? "Contoh: Donasi kegiatan warga…" : "Contoh: Konsumsi rapat warga…";
+                            }
+                        }
+
+                        // Terkait Anggota (Opsional, collapsible — zero nested scroll)
+                        if root.form-is-income && root.member-options.length > 0 : VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Terkait Anggota (Opsional)";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            Rectangle {
+                                height: 38px;
+                                border-radius: 10px;
+                                background: om-btn-ta.has-hover ? Theme.surface-3.with-alpha(0.7) : Theme.surface-2;
+                                border-width: 1px;
+                                border-color: root.member-picker-open ? Theme.accent : Theme.border.with-alpha(0.5);
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.selected-member-name;
+                                        font-size: 12.5px;
+                                        font-weight: root.form-selected-member-id != "" ? 600 : 500;
+                                        color: root.form-selected-member-id != "" ? Theme.text-main : Theme.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        name: "chevron-down";
+                                        size: 14px;
+                                        tint: Theme.text-muted;
+                                    }
+                                }
+
+                                om-btn-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.member-picker-open = !root.member-picker-open; }
+                                }
+                            }
+
+                            if root.member-picker-open : Rectangle {
+                                border-radius: 11px;
+                                background: Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.55);
+
+                                VerticalLayout {
+                                    padding: 5px;
+                                    spacing: 4px;
+
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 8px;
+                                        background: root.form-selected-member-id == "" ? Theme.accent-tint : Theme.surface;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text {
+                                                text: "— Bukan transaksi anggota —";
+                                                font-size: 12px;
+                                                font-weight: root.form-selected-member-id == "" ? 700 : 500;
+                                                color: root.form-selected-member-id == "" ? Theme.accent-strong : Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-selected-member-id = "";
+                                                root.member-option-selected("");
+                                                root.member-picker-open = false;
+                                            }
+                                        }
+                                    }
+
+                                    for m in root.member-options : Rectangle {
+                                        height: 30px;
+                                        border-radius: 8px;
+                                        background: root.form-selected-member-id == m.id
+                                            ? Theme.accent-tint
+                                            : (om-ta.has-hover ? Theme.surface-3.with-alpha(0.6) : Theme.surface);
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text {
+                                                text: m.label;
+                                                font-size: 12px;
+                                                font-weight: root.form-selected-member-id == m.id ? 700 : 500;
+                                                color: root.form-selected-member-id == m.id ? Theme.accent-strong : Theme.text-main;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        om-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-selected-member-id = m.id;
+                                                root.member-option-selected(m.id);
+                                                root.member-picker-open = false;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // TAB 1 — KAS OPERASIONAL — STEP 3: TINJAU
+                    // ════════════════════════════════════════════════════════
+                    if root.is-ops && root.current-step == 3 : VerticalLayout {
+                        spacing: 12px;
+
+                        Rectangle {
+                            border-radius: 13px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+
+                                ReviewRow {
+                                    label: "Arus transaksi";
+                                    value: root.form-is-income ? "Pemasukan (+)" : "Pengeluaran (−)";
+                                    value-color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                }
+                                ReviewRow {
+                                    label: "Kategori";
+                                    value: root.selected-cat-name;
+                                }
+                                ReviewRow {
+                                    label: "Tanggal transaksi";
+                                    value: root.form-tanggal != "" ? root.form-tanggal : "Hari ini (WIB)";
+                                    mono: root.form-tanggal != "";
+                                }
+                                if root.form-is-income : ReviewRow {
+                                    label: "Terkait anggota";
+                                    value: root.selected-member-name;
+                                }
+                                ReviewRow {
+                                    label: "Keterangan";
+                                    value: root.form-keterangan != "" ? root.form-keterangan : "—";
+                                    show-divider: false;
+                                }
+                            }
+                        }
+
+                        // Impact callout (emerald inflow, neutral outflow — NEVER red!)
+                        Rectangle {
+                            border-radius: 14px;
+                            background: root.form-is-income ? Theme.income-bg : Theme.surface-2;
+                            border-width: 1px;
+                            border-color: root.form-is-income ? Theme.income-border : Theme.border;
+
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "Nominal: " + root.nominal-formatted;
+                                        font-family: Theme.font-mono;
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                        color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                    }
+                                    Text {
+                                        text: root.form-is-income ? "Menambah saldo kas" : "Mengurangi saldo kas";
+                                        font-size: 11.5px;
+                                        font-weight: 500;
+                                        color: root.form-is-income ? Theme.income-strong.with-alpha(0.82) : Theme.text-muted;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "Dampak saldo";
+                                        font-size: 10.5px;
+                                        font-weight: 600;
+                                        color: root.form-is-income ? Theme.income-strong.with-alpha(0.8) : Theme.text-muted;
+                                        horizontal-alignment: right;
+                                    }
+                                    Text {
+                                        text: (root.form-is-income ? "+ " : "− ") + root.nominal-formatted;
+                                        font-family: Theme.font-mono;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                        color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                        horizontal-alignment: right;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // EDIT MODE — KOREKSI TRANSAKSI — STEP 1: NOMINAL
+                    // ════════════════════════════════════════════════════════
+                    if root.is-edit && root.current-step == 1 : VerticalLayout {
+                        spacing: 13px;
+
+                        // Origin Data Asal banner
+                        if root.edit-origin-id != "" : Rectangle {
+                            border-radius: 12px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            HorizontalLayout {
+                                padding: 11px;
+                                spacing: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "DATA ASAL TRANSAKSI";
+                                    font-family: Theme.font-mono;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    color: Theme.text-faint;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    height: 22px;
+                                    border-radius: Theme.r-pill;
+                                    background: Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border.with-alpha(0.6);
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        Text {
+                                            text: root.edit-origin-id;
+                                            font-family: Theme.font-mono;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            color: Theme.text-main;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Arus Transaksi
+                        VerticalLayout {
+                            spacing: 7px;
+                            Text {
+                                text: "ARUS TRANSAKSI";
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                color: Theme.text-faint;
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                FlowChoiceCard {
+                                    selected: !root.form-is-income;
+                                    is-income: false;
+                                    title: "Pengeluaran (−)";
+                                    subtitle: "Uang keluar dari kas";
+                                    clicked => {
+                                        root.form-is-income = false;
+                                        root.flow-changed(false);
+                                    }
+                                }
+                                FlowChoiceCard {
+                                    selected: root.form-is-income;
+                                    is-income: true;
+                                    title: "Pemasukan (+)";
+                                    subtitle: "Uang masuk ke kas";
+                                    clicked => {
+                                        root.form-is-income = true;
+                                        root.flow-changed(true);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Nominal + quick presets
+                        VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Nominal (Rp)";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    for qn in [
+                                        { label: "10rb", val: "10000" },
+                                        { label: "25rb", val: "25000" },
+                                        { label: "50rb", val: "50000" },
+                                        { label: "100rb", val: "100000" },
+                                    ] : Rectangle {
+                                        height: 24px;
+                                        border-radius: Theme.r-pill;
+                                        background: root.form-nominal == qn.val
+                                            ? Theme.accent-tint
+                                            : (e-qn-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                        border-width: 1px;
+                                        border-color: root.form-nominal == qn.val
+                                            ? Theme.accent-border
+                                            : Theme.border.with-alpha(0.4);
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: qn.label;
+                                                font-family: Theme.font-mono;
+                                                font-size: 10.5px;
+                                                font-weight: root.form-nominal == qn.val ? 700 : 500;
+                                                color: root.form-nominal == qn.val ? Theme.accent-strong : Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        e-qn-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-nominal = qn.val;
+                                                root.nominal-changed(qn.val);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            FinkasInput {
+                                input-height: 40px;
+                                leading-text: "Rp";
+                                font-family: Theme.font-mono;
+                                font-size: 14.5px;
+                                text <=> root.form-nominal;
+                                placeholder-text: "0";
+                                edited(v) => { root.nominal-changed(v); }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // EDIT MODE — KOREKSI TRANSAKSI — STEP 2: RINCIAN
+                    // ════════════════════════════════════════════════════════
+                    if root.is-edit && root.current-step == 2 : VerticalLayout {
+                        spacing: 13px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: "Perbarui kategori & rincian";
+                                font-family: Theme.font-display;
+                                font-size: 15.5px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                            }
+                            Text {
+                                text: (root.form-is-income ? "Pemasukan (+)" : "Pengeluaran (−)") + " · " + root.nominal-formatted;
+                                font-size: 11.5px;
+                                font-weight: 500;
+                                color: Theme.text-muted;
+                            }
+                        }
+
+                        // Kategori collapsible selector
+                        if root.category-options.length > 0 : VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Kategori";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            Rectangle {
+                                height: 38px;
+                                border-radius: 10px;
+                                background: ecat-ta.has-hover ? Theme.surface-3.with-alpha(0.7) : Theme.surface-2;
+                                border-width: 1px;
+                                border-color: root.cat-picker-open ? Theme.accent : Theme.border.with-alpha(0.5);
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.selected-cat-name != "" ? root.selected-cat-name : "Pilih kategori…";
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        color: Theme.text-main;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        name: "chevron-down";
+                                        size: 14px;
+                                        tint: Theme.text-muted;
+                                    }
+                                }
+                                ecat-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.cat-picker-open = !root.cat-picker-open; }
+                                }
+                            }
+                            if root.cat-picker-open : Rectangle {
+                                border-radius: 11px;
+                                background: Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.55);
+                                VerticalLayout {
+                                    padding: 5px;
+                                    spacing: 4px;
+                                    for c in root.category-options : Rectangle {
+                                        height: 32px;
+                                        border-radius: 8px;
+                                        background: root.form-selected-cat-id == c.id
+                                            ? Theme.accent-tint
+                                            : (ec-opt-ta.has-hover ? Theme.surface-3.with-alpha(0.6) : Theme.surface);
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text {
+                                                text: c.label;
+                                                font-size: 12px;
+                                                font-weight: root.form-selected-cat-id == c.id ? 700 : 500;
+                                                color: root.form-selected-cat-id == c.id ? Theme.accent-strong : Theme.text-main;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        ec-opt-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-selected-cat-id = c.id;
+                                                root.category-selected(c.id);
+                                                root.cat-picker-open = false;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Tanggal & Keterangan
+                        VerticalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: "Tanggal Transaksi";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            FinkasInput {
+                                input-height: 38px;
+                                leading-icon: "calendar";
+                                font-family: Theme.font-mono;
+                                text <=> root.form-tanggal;
+                                placeholder-text: "YYYY-MM-DD";
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: "Keterangan";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            FinkasInput {
+                                input-height: 38px;
+                                text <=> root.form-keterangan;
+                                placeholder-text: "Catatan transaksi…";
+                            }
+                        }
+
+                        // Optional Anggota & Period when editing an inflow
+                        if root.form-is-income && root.member-options.length > 0 : VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Terkait Anggota (Opsional)";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            Rectangle {
+                                height: 38px;
+                                border-radius: 10px;
+                                background: em-btn-ta.has-hover ? Theme.surface-3.with-alpha(0.7) : Theme.surface-2;
+                                border-width: 1px;
+                                border-color: root.member-picker-open ? Theme.accent : Theme.border.with-alpha(0.5);
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.selected-member-name;
+                                        font-size: 12.5px;
+                                        font-weight: root.form-selected-member-id != "" ? 600 : 500;
+                                        color: root.form-selected-member-id != "" ? Theme.text-main : Theme.text-muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        name: "chevron-down";
+                                        size: 14px;
+                                        tint: Theme.text-muted;
+                                    }
+                                }
+                                em-btn-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.member-picker-open = !root.member-picker-open; }
+                                }
+                            }
+                            if root.member-picker-open : Rectangle {
+                                border-radius: 11px;
+                                background: Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.55);
+                                VerticalLayout {
+                                    padding: 5px;
+                                    spacing: 4px;
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 8px;
+                                        background: root.form-selected-member-id == "" ? Theme.accent-tint : Theme.surface;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text {
+                                                text: "— Bukan transaksi anggota —";
+                                                font-size: 12px;
+                                                font-weight: root.form-selected-member-id == "" ? 700 : 500;
+                                                color: root.form-selected-member-id == "" ? Theme.accent-strong : Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-selected-member-id = "";
+                                                root.member-option-selected("");
+                                                root.member-picker-open = false;
+                                            }
+                                        }
+                                    }
+                                    for m in root.member-options : Rectangle {
+                                        height: 30px;
+                                        border-radius: 8px;
+                                        background: root.form-selected-member-id == m.id
+                                            ? Theme.accent-tint
+                                            : (em-opt-ta.has-hover ? Theme.surface-3.with-alpha(0.6) : Theme.surface);
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text {
+                                                text: m.label;
+                                                font-size: 12px;
+                                                font-weight: root.form-selected-member-id == m.id ? 700 : 500;
+                                                color: root.form-selected-member-id == m.id ? Theme.accent-strong : Theme.text-main;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        em-opt-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.form-selected-member-id = m.id;
+                                                root.member-option-selected(m.id);
+                                                root.member-picker-open = false;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact Bulan & Tahun Iuran when editing member inflow
+                        if root.form-is-income && root.form-selected-member-id != "" : VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "PERIODE IURAN";
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                color: Theme.text-faint;
+                            }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                for mi in [0, 1, 2, 3, 4, 5] : Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 30px;
+                                    border-radius: 8px;
+                                    background: root.form-bulan-index == mi ? Theme.income-bg : Theme.surface-2;
+                                    border-width: 1px;
+                                    border-color: root.form-bulan-index == mi ? Theme.income : Theme.border.with-alpha(0.4);
+                                    Text {
+                                        text: root.month-short[mi];
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        font-weight: root.form-bulan-index == mi ? 700 : 500;
+                                        color: root.form-bulan-index == mi ? Theme.income-strong : Theme.text-main;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.form-bulan-index = mi; }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                for mi in [6, 7, 8, 9, 10, 11] : Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 30px;
+                                    border-radius: 8px;
+                                    background: root.form-bulan-index == mi ? Theme.income-bg : Theme.surface-2;
+                                    border-width: 1px;
+                                    border-color: root.form-bulan-index == mi ? Theme.income : Theme.border.with-alpha(0.4);
+                                    Text {
+                                        text: root.month-short[mi];
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        font-weight: root.form-bulan-index == mi ? 700 : 500;
+                                        color: root.form-bulan-index == mi ? Theme.income-strong : Theme.text-main;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.form-bulan-index = mi; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ════════════════════════════════════════════════════════
+                    // EDIT MODE — KOREKSI TRANSAKSI — STEP 3: TINJAU
+                    // ════════════════════════════════════════════════════════
+                    if root.is-edit && root.current-step == 3 : VerticalLayout {
+                        spacing: 12px;
+
+                        Rectangle {
+                            border-radius: 13px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.5);
+
+                            VerticalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+
+                                if root.edit-origin-id != "" : ReviewRow {
+                                    label: "ID Transaksi";
+                                    value: root.edit-origin-id;
+                                    mono: true;
+                                }
+                                ReviewRow {
+                                    label: "Arus transaksi";
+                                    value: root.form-is-income ? "Pemasukan (+)" : "Pengeluaran (−)";
+                                    value-color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                }
+                                ReviewRow {
+                                    label: "Kategori";
+                                    value: root.selected-cat-name;
+                                }
+                                ReviewRow {
+                                    label: "Tanggal";
+                                    value: root.form-tanggal != "" ? root.form-tanggal : "Hari ini (WIB)";
+                                    mono: root.form-tanggal != "";
+                                }
+                                if root.form-is-income && root.form-selected-member-id != "" : ReviewRow {
+                                    label: "Anggota & periode";
+                                    value: root.selected-member-name + " · " + root.active-month-name + " " + root.form-tahun;
+                                }
+                                ReviewRow {
+                                    label: "Keterangan";
+                                    value: root.form-keterangan != "" ? root.form-keterangan : "—";
+                                    show-divider: false;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            border-radius: 14px;
+                            background: root.form-is-income ? Theme.income-bg : Theme.surface-2;
+                            border-width: 1px;
+                            border-color: root.form-is-income ? Theme.income-border : Theme.border;
+
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "Nominal baru: " + root.nominal-formatted;
+                                        font-family: Theme.font-mono;
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                        color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                    }
+                                    Text {
+                                        text: "Buku kas & ringkasan akan otomatis diperbarui";
+                                        font-size: 11.5px;
+                                        font-weight: 500;
+                                        color: root.form-is-income ? Theme.income-strong.with-alpha(0.82) : Theme.text-muted;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "Nilai tercatat";
+                                        font-size: 10.5px;
+                                        font-weight: 600;
+                                        color: root.form-is-income ? Theme.income-strong.with-alpha(0.8) : Theme.text-muted;
+                                        horizontal-alignment: right;
+                                    }
+                                    Text {
+                                        text: (root.form-is-income ? "+ " : "− ") + root.nominal-formatted;
+                                        font-family: Theme.font-mono;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                        color: root.form-is-income ? Theme.income-strong : Theme.text-main;
+                                        horizontal-alignment: right;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.form-error != "" : Text {
+                        text: root.form-error;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.danger;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ── Hairline Divider + Web-Parity Wizard Footer ─────────────────
+            Rectangle {
+                vertical-stretch: 0;
+                height: 1px;
+                background: Theme.border.with-alpha(0.5);
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: 10px;
+
+                // Left: Batal (Step 1) or Kembali (Step 2/3)
+                Rectangle {
+                    horizontal-stretch: 0;
+                    height: 40px;
+                    y: back-ta.pressed ? 1px : 0px;
+                    border-radius: 11px;
+                    background: back-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                    border-width: 1px;
+                    border-color: Theme.border.with-alpha(0.55);
+                    animate background { duration: Theme.t-fast; }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        Text {
+                            text: root.current-step == 1 ? "Batal" : "Kembali";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-main;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    back-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.current-step <= 1) {
+                                root.dismissed();
+                            } else {
+                                root.current-step = root.current-step - 1;
+                                root.step-changed(root.current-step);
+                            }
+                        }
+                    }
+                }
+
+                // Live compact footer summary on Step 2
+                if root.current-step == 2 : Text {
+                    horizontal-stretch: 1;
+                    text: root.is-iuran
+                        ? (root.selected-count + " dipilih · " + root.total-preview-text)
+                        : ((root.form-is-income ? "+ " : "− ") + root.nominal-formatted);
+                    font-family: Theme.font-mono;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: (root.is-iuran || root.form-is-income) ? Theme.income-strong : Theme.text-main;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if root.current-step != 2 : Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                // Right: Lanjut → (Steps 1 & 2) with hover arrow nudge & Plasma error flash
+                if root.current-step < 3 : Rectangle {
+                    horizontal-stretch: 0;
+                    height: 40px;
+                    y: next-ta.pressed ? 1px : 0px;
+                    border-radius: 11px;
+                    background: root.shake-step > 0
+                        ? Theme.danger
+                        : (next-ta.has-hover ? Theme.accent-strong : Theme.accent);
+                    animate background { duration: Theme.t-fast; }
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 16px;
+                        spacing: 7px;
+
+                        Text {
+                            text: "Lanjut";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: root.shake-step > 0 ? Theme.danger-ink : Theme.accent-ink;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            width: 18px;
+                            height: 15px;
+                            y: (parent.height - self.height) / 2;
+                            Icon {
+                                x: (next-ta.has-hover && !Theme.reduced-motion) ? 3px : 0px;
+                                y: 0px;
+                                name: "arrow-right";
+                                size: 15px;
+                                tint: root.shake-step > 0 ? Theme.danger-ink : Theme.accent-ink;
+                                animate x {
+                                    duration: 150ms;
+                                    easing: cubic-bezier(0.22, 1, 0.36, 1);
+                                }
+                            }
+                        }
+                    }
+
+                    next-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.step-next(); }
+                    }
+                }
+
+                if root.current-step == 3 : LiquidSaveButton {
+                    horizontal-stretch: 0;
+                    min-width: 176px;
+                    label: root.is-edit
+                        ? "Simpan Koreksi"
+                        : (root.is-ops ? "Simpan Transaksi" : "Simpan Iuran");
+                    saving-label: "Menyimpan…";
+                    done-label: "Tersimpan";
+                    state: root.liquid-save-state;
+                    clicked => {
+                        if (root.is-edit) {
+                            root.submit-edit();
+                        } else if (root.is-ops) {
+                            root.submit-ops();
+                        } else {
+                            root.submit-iuran();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Frosted QuickPay Rapel Modal (Bayar Iuran Kilat — Web Parity) ─────────────
+export component QuickPayRapelModal inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> member-name: "";
+    in property <string> member-initials: "";
+    in property <string> arrears-text: "Rp 0";
+    in property <int> year: 2026;
+    in property <[QuickPayMonthItem]> months: [];
+    in property <int> selected-count: 0;
+    in property <string> period-summary: "";
+    in property <string> total-text: "Rp 0";
+    in-out property <string> nominal: "";
+    in-out property <string> tanggal: "";
+    in-out property <string> note: "";
+    in property <string> error-text: "";
+    in property <int> liquid-save-state: 0;
+
+    callback dismissed();
+    callback toggle-month(int);
+    callback select-all-overdue();
+    callback select-single-next();
+    callback nominal-changed(string);
+    callback submit();
+
+    property <bool> is-rapel: root.selected-count > 1;
+    property <bool> entered: Theme.reduced-motion;
+    property <int> shake-step: 0;
+    property <length> shake-x: root.shake-step == 1 ? -6px
+        : root.shake-step == 2 ? 6px
+        : root.shake-step == 3 ? -4px
+        : root.shake-step == 4 ? 3px : 0px;
+
+    changed open => {
+        if (!root.open) {
+            root.entered = Theme.reduced-motion;
+            root.shake-step = 0;
+        }
+    }
+
+    changed error-text => {
+        if (root.error-text != "" && !Theme.reduced-motion) {
+            root.shake-step = 1;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.open && !root.entered;
+        triggered() => {
+            root.entered = true;
+        }
+    }
+
+    Timer {
+        interval: 48ms;
+        running: root.shake-step > 0;
+        triggered() => {
+            if (root.shake-step >= 5) {
+                root.shake-step = 0;
+            } else {
+                root.shake-step += 1;
+            }
+        }
+    }
+
+    visible: root.open;
+    background: (root.open && root.entered) ? Theme.backdrop : transparent;
+
+    animate background {
+        duration: Theme.reduced-motion ? 0ms : 170ms;
+        easing: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.open;
+        clicked => { root.dismissed(); }
+    }
+
+    Rectangle {
+        width: min(490px, parent.width - 24px);
+        height: min(max(380px, qp-body.preferred-height + 158px), parent.height - 32px);
+        x: (parent.width - self.width) / 2 + root.shake-x;
+        y: max(16px, (parent.height - self.height) / 2) + ((root.open && root.entered) ? 0px : 16px);
+        border-radius: 20px;
+        background: Theme.surface.with-alpha(Theme.dark-mode ? 0.94 : 0.97);
+        backdrop-blur: (root.open && !Theme.reduced-motion) ? 6px : 0px;
+        border-width: 1px;
+        border-color: root.shake-step > 0 ? Theme.danger-border : Theme.border;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 14px;
+        drop-shadow-color: (root.open && root.entered) ? Theme.pop-shadow : transparent;
+        clip: true;
+
+        animate x {
+            duration: Theme.reduced-motion ? 0ms : 46ms;
+            easing: ease-in-out;
+        }
+        animate y, height {
+            duration: Theme.reduced-motion ? 0ms : 210ms;
+            easing: cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        animate border-color, drop-shadow-color {
+            duration: Theme.reduced-motion ? 0ms : 170ms;
+            easing: cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        qp-vl := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            // ── Header (Bayar Iuran Kilat) ──────────────────────────────────
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: 12px;
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 12px;
+                    background: Theme.income-bg;
+                    border-width: 1px;
+                    border-color: Theme.income-border;
+
+                    Icon {
+                        x: 11px;
+                        y: 11px;
+                        name: "coin";
+                        size: 18px;
+                        tint: Theme.income-strong;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: "Bayar Iuran Kilat";
+                        font-family: Theme.font-display;
+                        font-size: 17.5px;
+                        font-weight: 700;
+                        letter-spacing: -0.25px;
+                        color: Theme.text-main;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.period-summary != ""
+                            ? root.period-summary
+                            : ("Tagihan Iuran " + root.year);
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 9px;
+                    background: qp-cls-ta.has-hover ? Theme.surface-2 : transparent;
+                    animate background { duration: Theme.t-fast; }
+                    Icon { x: 8px; y: 8px; name: "close"; size: 16px; tint: Theme.text-muted; }
+                    qp-cls-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(); }
+                    }
+                }
+            }
+
+            // ── Scrollable Body (padding-right: 14px so scrollbar never overlaps)
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+
+                qp-body := VerticalLayout {
+                    spacing: 12px;
+                    padding-right: 14px;
+                    padding-bottom: 4px;
+                    alignment: start;
+
+                    // Member summary card with status pill
+                    Rectangle {
+                        border-radius: 13px;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border.with-alpha(0.5);
+
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 11px;
+
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 38px;
+                                height: 38px;
+                                border-radius: 11px;
+                                background: Theme.accent-tint;
+                                border-width: 1px;
+                                border-color: Theme.accent-border.with-alpha(0.6);
+
+                                Text {
+                                    text: root.member-initials != "" ? root.member-initials : "?";
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                    color: Theme.accent-strong;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: root.member-name;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                    color: Theme.text-main;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: "Tunggakan " + root.year + ": " + root.arrears-text;
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    font-weight: 500;
+                                    color: Theme.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                y: (parent.height - self.height) / 2;
+                                height: 24px;
+                                border-radius: Theme.r-pill;
+                                background: root.is-rapel
+                                    ? Theme.accent-tint
+                                    : (root.selected-count == 1 ? Theme.income-bg : Theme.warning-bg);
+                                border-width: 1px;
+                                border-color: root.is-rapel
+                                    ? Theme.accent-border
+                                    : (root.selected-count == 1 ? Theme.income-border : Theme.warning-border);
+
+                                HorizontalLayout {
+                                    padding-left: 9px;
+                                    padding-right: 9px;
+                                    Text {
+                                        text: root.is-rapel
+                                            ? ("RAPEL " + root.selected-count + " BLN")
+                                            : (root.selected-count == 1 ? "1 BULAN" : "BELUM PILIH");
+                                        font-family: Theme.font-mono;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: root.is-rapel
+                                            ? Theme.accent-strong
+                                            : (root.selected-count == 1 ? Theme.income-strong : Theme.warning);
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Rapel month picker wrap
+                    Rectangle {
+                        border-radius: 13px;
+                        background: root.is-rapel ? Theme.accent-tint.with-alpha(0.45) : Theme.surface-2;
+                        border-width: 1px;
+                        border-color: root.is-rapel ? Theme.accent-border.with-alpha(0.75) : Theme.border.with-alpha(0.5);
+                        animate background, border-color { duration: Theme.t-fast; }
+
+                        VerticalLayout {
+                            padding: 11px;
+                            spacing: 9px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.months.length > 1 ? "Pilih Bulan (Rapel)" : "Bulan Tagihan";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: root.is-rapel ? Theme.accent-strong : Theme.text-main;
+                                    vertical-alignment: center;
+                                }
+
+                                if root.months.length > 1 : Rectangle {
+                                    horizontal-stretch: 0;
+                                    height: 26px;
+                                    border-radius: Theme.r-pill;
+                                    background: p-ov-ta.has-hover ? Theme.warning-bg.darker(0.05) : Theme.warning-bg;
+                                    border-width: 1px;
+                                    border-color: Theme.warning-border;
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 9px;
+                                        Text {
+                                            text: "Semua Tunggakan";
+                                            font-size: 10.5px;
+                                            font-weight: 700;
+                                            color: Theme.warning;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    p-ov-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-all-overdue(); }
+                                    }
+                                }
+
+                                if root.months.length > 1 : Rectangle {
+                                    horizontal-stretch: 0;
+                                    height: 26px;
+                                    border-radius: Theme.r-pill;
+                                    background: p-sg-ta.has-hover ? Theme.surface-3 : Theme.surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border.with-alpha(0.55);
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 9px;
+                                        Text {
+                                            text: "1 Bln";
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            color: Theme.text-main;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    p-sg-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-single-next(); }
+                                    }
+                                }
+                            }
+
+                            if root.months.length == 0 : Rectangle {
+                                height: 52px;
+                                border-radius: 10px;
+                                background: Theme.income-bg;
+                                border-width: 1px;
+                                border-color: Theme.income-border;
+                                Text {
+                                    text: "Semua bulan tahun ini sudah lunas!";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.income-strong;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            // Adaptive 1-month full-width pill (eliminates empty 2/3 void!)
+                            if root.months.length == 1 : Rectangle {
+                                height: 48px;
+                                border-radius: 10px;
+                                background: root.months[0].selected ? Theme.income-bg : (q1-ta.has-hover ? Theme.surface-3 : Theme.surface);
+                                border-width: root.months[0].selected ? 1.5px : 1px;
+                                border-color: root.months[0].selected ? Theme.income : Theme.border.with-alpha(0.45);
+                                animate background, border-color { duration: Theme.t-fast; }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.months[0].full-name + " " + root.months[0].year + (root.months[0].is-partial ? " (Sebagian)" : "");
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: root.months[0].selected ? Theme.income-strong : Theme.text-main;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: "Sisa " + root.months[0].remaining-text;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        color: root.months[0].selected ? Theme.income-strong : Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    if root.months[0].selected : Icon {
+                                        y: (parent.height - self.height) / 2;
+                                        name: "check";
+                                        size: 15px;
+                                        tint: Theme.income-strong;
+                                    }
+                                }
+                                q1-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-month(root.months[0].month-index); }
+                                }
+                            }
+
+                            // Adaptive 2-month balanced 50/50 row
+                            if root.months.length == 2 : HorizontalLayout {
+                                spacing: 7px;
+                                for col in [0, 1] : Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 54px;
+                                    border-radius: 10px;
+                                    background: root.months[col].selected ? Theme.income-bg : (q2-ta.has-hover ? Theme.surface-3 : Theme.surface);
+                                    border-width: root.months[col].selected ? 1.5px : 1px;
+                                    border-color: root.months[col].selected ? Theme.income : Theme.border.with-alpha(0.45);
+                                    animate background, border-color { duration: Theme.t-fast; }
+
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: root.months[col].full-name + (root.months[col].is-partial ? " ~" : "");
+                                                font-size: 12px;
+                                                font-weight: 700;
+                                                color: root.months[col].selected ? Theme.income-strong : Theme.text-main;
+                                                vertical-alignment: center;
+                                            }
+                                            if root.months[col].selected : Icon {
+                                                y: (parent.height - self.height) / 2;
+                                                name: "check";
+                                                size: 13px;
+                                                tint: Theme.income-strong;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.months[col].remaining-text;
+                                            font-family: Theme.font-mono;
+                                            font-size: 10.5px;
+                                            font-weight: 500;
+                                            color: root.months[col].selected ? Theme.income-strong : Theme.text-muted;
+                                        }
+                                    }
+                                    q2-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toggle-month(root.months[col].month-index); }
+                                    }
+                                }
+                            }
+
+                            // 3+ months: 3-column rapel grid
+                            if root.months.length >= 3 : VerticalLayout {
+                                spacing: 6px;
+                                for row-start in [0, 3, 6, 9] : VerticalLayout {
+                                    if row-start < root.months.length : HorizontalLayout {
+                                        spacing: 6px;
+                                        for col in [0, 1, 2] : qp-cell := Rectangle {
+                                            property <int> idx: row-start + col;
+                                            property <bool> has-item: self.idx < root.months.length;
+                                            horizontal-stretch: 1;
+                                            height: self.has-item ? 54px : 0px;
+                                            visible: self.has-item;
+                                            border-radius: 10px;
+                                            background: self.has-item && root.months[self.idx].selected
+                                                ? Theme.income-bg
+                                                : (qm-ta.has-hover ? Theme.surface-3 : Theme.surface);
+                                            border-width: self.has-item && root.months[self.idx].selected ? 1.5px : 1px;
+                                            border-color: self.has-item && root.months[self.idx].selected
+                                                ? Theme.income
+                                                : Theme.border.with-alpha(0.45);
+                                            animate background, border-color { duration: Theme.t-fast; }
+
+                                            if self.has-item : VerticalLayout {
+                                                padding: 7px;
+                                                alignment: center;
+                                                spacing: 2px;
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    Text {
+                                                        horizontal-stretch: 1;
+                                                        text: root.months[qp-cell.idx].short-name + (root.months[qp-cell.idx].is-partial ? " ~" : "");
+                                                        font-family: Theme.font-mono;
+                                                        font-size: 11.5px;
+                                                        font-weight: 700;
+                                                        color: root.months[qp-cell.idx].selected ? Theme.income-strong : Theme.text-main;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    if root.months[qp-cell.idx].selected : Icon {
+                                                        y: (parent.height - self.height) / 2;
+                                                        name: "check";
+                                                        size: 13px;
+                                                        tint: Theme.income-strong;
+                                                    }
+                                                }
+                                                Text {
+                                                    text: root.months[qp-cell.idx].remaining-text;
+                                                    font-family: Theme.font-mono;
+                                                    font-size: 10.5px;
+                                                    font-weight: 500;
+                                                    color: root.months[qp-cell.idx].selected ? Theme.income-strong : Theme.text-muted;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            qm-ta := TouchArea {
+                                                enabled: qp-cell.has-item;
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if (qp-cell.has-item) {
+                                                        root.toggle-month(root.months[qp-cell.idx].month-index);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Nominal Pembayaran with "Rp" prefix + presets / rapel lock hint
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Nominal Pembayaran";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+
+                            if !root.is-rapel : HorizontalLayout {
+                                spacing: 5px;
+                                for qn in [
+                                    { label: "10rb", val: "10000" },
+                                    { label: "20rb", val: "20000" },
+                                    { label: "50rb", val: "50000" },
+                                ] : Rectangle {
+                                    height: 23px;
+                                    border-radius: Theme.r-pill;
+                                    background: root.nominal == qn.val
+                                        ? Theme.accent-tint
+                                        : (qp-pr-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                    border-width: 1px;
+                                    border-color: root.nominal == qn.val ? Theme.accent-border : Theme.border.with-alpha(0.4);
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        Text {
+                                            text: qn.label;
+                                            font-family: Theme.font-mono;
+                                            font-size: 10.5px;
+                                            font-weight: root.nominal == qn.val ? 700 : 500;
+                                            color: root.nominal == qn.val ? Theme.accent-strong : Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    qp-pr-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.nominal = qn.val;
+                                            root.nominal-changed(qn.val);
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.is-rapel : Text {
+                                text: "Terkunci sesuai sisa tiap bulan";
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                color: Theme.text-faint;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        FinkasInput {
+                            input-height: 40px;
+                            leading-text: "Rp";
+                            font-family: Theme.font-mono;
+                            font-size: 14.5px;
+                            enabled: !root.is-rapel;
+                            text <=> root.nominal;
+                            placeholder-text: "10000";
+                            edited(v) => { root.nominal-changed(v); }
+                        }
+                    }
+
+                    // Side-by-side Tanggal Bayar & Catatan (Opsional)
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 5px;
+                            Text {
+                                text: "Tanggal Bayar";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            FinkasInput {
+                                input-height: 36px;
+                                leading-icon: "calendar";
+                                font-family: Theme.font-mono;
+                                text <=> root.tanggal;
+                                placeholder-text: "YYYY-MM-DD";
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 5px;
+                            Text {
+                                text: "Catatan (Opsional)";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                            }
+                            FinkasInput {
+                                input-height: 36px;
+                                text <=> root.note;
+                                placeholder-text: "Tunai / Transfer…";
+                            }
+                        }
+                    }
+
+                    // Emerald impact callout
+                    Rectangle {
+                        border-radius: 13px;
+                        background: Theme.income-bg;
+                        border-width: 1px;
+                        border-color: Theme.income-border;
+
+                        HorizontalLayout {
+                            padding: 13px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: root.selected-count == 0
+                                        ? "Pilih minimal 1 bulan"
+                                        : (root.is-rapel ? "Akan Lunas (" + root.selected-count + " bulan)" : "Akan Lunas / Terbayar");
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    color: Theme.income-strong;
+                                }
+                                Text {
+                                    text: root.period-summary != "" ? root.period-summary : "—";
+                                    font-size: 11px;
+                                    font-weight: 500;
+                                    color: Theme.income-strong.with-alpha(0.82);
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: "Kas masuk";
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    color: Theme.income-strong.with-alpha(0.8);
+                                    horizontal-alignment: right;
+                                }
+                                Text {
+                                    text: "+ " + root.total-text;
+                                    font-family: Theme.font-mono;
+                                    font-size: 15.5px;
+                                    font-weight: 700;
+                                    color: Theme.income-strong;
+                                    horizontal-alignment: right;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.error-text != "" : Text {
+                        text: root.error-text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.danger;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ── Footer (Batal + Simpan Pembayaran) ──────────────────────────
+            Rectangle {
+                vertical-stretch: 0;
+                height: 1px;
+                background: Theme.border.with-alpha(0.5);
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: 10px;
+
+                Rectangle {
+                    horizontal-stretch: 0;
+                    height: 40px;
+                    border-radius: 11px;
+                    background: qp-batal-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                    border-width: 1px;
+                    border-color: Theme.border.with-alpha(0.55);
+                    animate background { duration: Theme.t-fast; }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        Text {
+                            text: "Batal";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-main;
+                            vertical-alignment: center;
+                        }
+                    }
+                    qp-batal-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.dismissed(); }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                LiquidSaveButton {
+                    horizontal-stretch: 0;
+                    min-width: 186px;
+                    label: "Simpan Pembayaran";
+                    saving-label: "Menyimpan…";
+                    done-label: "Tersimpan";
+                    disabled: root.selected-count == 0;
+                    state: root.liquid-save-state;
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+    }
+}

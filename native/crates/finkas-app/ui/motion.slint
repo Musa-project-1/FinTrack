@@ -17,38 +17,53 @@ export struct PillTabItem {
 }
 
 // ── Ambient Aurora Stage ──────────────────────────────────────────────────────
-// 3 subtle drifting radial orbs behind the workspace (18s, 22s, 24s phases).
+// 3 subtle static radial orbs behind the workspace (zero idle animation overhead).
 // Turns off cleanly when reduced-motion or !ambient-enabled.
 export component AmbientAurora inherits Rectangle {
     in property <bool> active: Theme.ambient-enabled && !Theme.reduced-motion;
-    property <float> t: Theme.anim-tick;
-
-    // Gentle drift offsets in px
-    property <length> orb1-x: root.active ? (sin(root.t * 0.35rad) * 52px) : 0px;
-    property <length> orb1-y: root.active ? (cos(root.t * 0.28rad) * 34px) : 0px;
-    property <length> orb2-x: root.active ? (cos(root.t * 0.29rad) * 64px) : 0px;
-    property <length> orb2-y: root.active ? (sin(root.t * 0.24rad) * 42px) : 0px;
-    property <length> orb3-x: root.active ? (sin(root.t * 0.26rad + 1.4rad) * 44px) : 0px;
-    property <length> orb3-y: root.active ? (cos(root.t * 0.31rad + 0.8rad) * 36px) : 0px;
 
     property <color> orb1-color: Theme.dark-mode
-        ? Theme.hybrid-brand.with-alpha(0.14)
-        : Theme.hybrid-brand.with-alpha(0.08);
+        ? Theme.hybrid-brand.with-alpha(0.17)
+        : Theme.hybrid-brand.with-alpha(0.10);
     property <color> orb2-color: Theme.admin-mode
-        ? (Theme.dark-mode ? Theme.hybrid-amber.with-alpha(0.13) : Theme.hybrid-amber.with-alpha(0.09))
-        : (Theme.dark-mode ? Theme.hybrid-paid.with-alpha(0.13) : Theme.hybrid-paid.with-alpha(0.08));
+        ? (Theme.dark-mode ? Theme.hybrid-amber.with-alpha(0.15) : Theme.hybrid-amber.with-alpha(0.11))
+        : (Theme.dark-mode ? Theme.hybrid-paid.with-alpha(0.15) : Theme.hybrid-paid.with-alpha(0.10));
     property <color> orb3-color: Theme.dark-mode
-        ? Theme.hybrid-spot.with-alpha(0.11)
-        : Theme.hybrid-spot.with-alpha(0.06);
+        ? Theme.hybrid-spot.with-alpha(0.13)
+        : Theme.hybrid-spot.with-alpha(0.08);
 
     clip: true;
     background: Theme.bg;
     animate background { duration: Theme.t-color; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
+    // Subtle diagonal ambient surface wash
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: @linear-gradient(
+            155deg,
+            Theme.accent.with-alpha(Theme.dark-mode ? 0.06 : 0.04) 0%,
+            transparent 45%,
+            Theme.income.with-alpha(Theme.dark-mode ? 0.05 : 0.03) 100%
+        );
+    }
+
+    // Repeating architectural dot-grid texture behind ambient orbs
+    Image {
+        width: 100%;
+        height: 100%;
+        source: Theme.dark-mode
+            ? @image-url("../assets/dot-grid-dark.png")
+            : @image-url("../assets/dot-grid-light.png");
+        horizontal-tiling: repeat;
+        vertical-tiling: repeat;
+        opacity: Theme.ambient-enabled ? 1.0 : 0.45;
+    }
+
     // Orb 1 — Top-left brand glow
     Rectangle {
-        x: -160px + root.orb1-x;
-        y: -180px + root.orb1-y;
+        x: -160px;
+        y: -180px;
         width: 560px;
         height: 560px;
         opacity: root.active ? 1.0 : 0.0;
@@ -58,8 +73,8 @@ export component AmbientAurora inherits Rectangle {
 
     // Orb 2 — Top-right paid / admin gold glow
     Rectangle {
-        x: parent.width - 380px + root.orb2-x;
-        y: -120px + root.orb2-y;
+        x: parent.width - 380px;
+        y: -120px;
         width: 520px;
         height: 520px;
         opacity: root.active ? 1.0 : 0.0;
@@ -69,8 +84,8 @@ export component AmbientAurora inherits Rectangle {
 
     // Orb 3 — Bottom-center spotlight glow
     Rectangle {
-        x: (parent.width - 540px) * 0.5 + root.orb3-x;
-        y: parent.height - 320px + root.orb3-y;
+        x: (parent.width - 540px) * 0.5;
+        y: parent.height - 320px;
         width: 540px;
         height: 460px;
         opacity: root.active ? 1.0 : 0.0;
@@ -80,34 +95,69 @@ export component AmbientAurora inherits Rectangle {
 }
 
 // ── Kinetic Card ──────────────────────────────────────────────────────────────
-// Card surface with cascade entrance (440ms cubic-bezier(0.22,1,0.36,1))
-// and pointer-tracking ambient spot glow on hover.
+// Card surface with smooth staggered cascade entrance (cubic-bezier(0.22,1,0.36,1))
+// and tactile border highlight on hover.
 export component KineticCard inherits Rectangle {
     in property <bool> entered: true;
     in property <int> stagger-index: 0;
-    in property <length> corner-radius: Theme.r-card;
+    in property <length> corner-radius: 16px;
     in property <bool> hover-glow: true;
     in property <bool> highlighted: false;
+    in property <bool> hero-wash: false;
+    in property <bool> elevated: false;
+    in property <bool> clickable: false;
+    in property <int> sweep-nonce: 0;
+    callback clicked();
 
     property <bool> hovered: card-ta.has-hover;
-    property <length> glow-x: card-ta.mouse-x;
-    property <length> glow-y: card-ta.mouse-y;
+    property <bool> sweep-running: false;
+    property <float> sweep-progress: 0.0;
 
+    changed sweep-nonce => {
+        if (root.hero-wash && root.sweep-nonce > 0 && !Theme.reduced-motion) {
+            root.sweep-progress = 0.0;
+            root.sweep-running = true;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.sweep-running;
+        triggered() => {
+            root.sweep-progress = min(1.0, root.sweep-progress + 0.028);
+            if (root.sweep-progress >= 1.0) {
+                root.sweep-running = false;
+                root.sweep-progress = 0.0;
+            }
+        }
+    }
+
+    vertical-stretch: 0;
+    min-width: inner.min-width;
+    preferred-width: inner.preferred-width;
+    min-height: inner.min-height;
+    preferred-height: inner.preferred-height;
     border-radius: root.corner-radius;
-    background: Theme.surface-translucent;
+    background: Theme.surface;
     border-width: 1px;
-    border-color: root.highlighted
-        ? Theme.accent-border
-        : (root.hovered && root.hover-glow ? Theme.border-strong : Theme.border);
-    drop-shadow-blur: Theme.dark-mode ? 24px : 18px;
-    drop-shadow-offset-y: Theme.dark-mode ? 10px : 6px;
-    drop-shadow-color: Theme.card-shadow;
+    border-color: root.hero-wash
+        ? Theme.hero-border
+        : (root.highlighted
+            ? Theme.accent-border.with-alpha(0.75)
+            : (root.hovered && root.hover-glow
+                ? Theme.border-strong.with-alpha(Theme.dark-mode ? 0.65 : 0.75)
+                : Theme.border.with-alpha(Theme.dark-mode ? 0.6 : 0.68)));
+    drop-shadow-blur: (root.hero-wash || root.elevated) ? 14px : 0px;
+    drop-shadow-offset-y: (root.hero-wash || root.elevated) ? 6px : 0px;
+    drop-shadow-color: (root.hero-wash || root.elevated)
+        ? (root.hero-wash ? Theme.hero-shadow : Theme.card-shadow)
+        : transparent;
     clip: true;
 
     opacity: (root.entered || Theme.reduced-motion) ? 1.0 : 0.0;
     animate opacity {
-        duration: Theme.reduced-motion ? 0ms : 440ms;
-        delay: Theme.reduced-motion ? 0ms : (root.stagger-index * 40ms);
+        duration: Theme.t-enter;
+        delay: Theme.reduced-motion ? 0ms : (root.stagger-index * 24ms);
         easing: cubic-bezier(0.22, 1, 0.36, 1);
     }
     animate background, border-color {
@@ -115,42 +165,75 @@ export component KineticCard inherits Rectangle {
         easing: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    // Subtle pointer-following radial glow
-    if root.hover-glow && !Theme.reduced-motion : Rectangle {
-        x: root.glow-x - 190px;
-        y: root.glow-y - 190px;
-        width: 380px;
-        height: 380px;
-        opacity: root.hovered ? 1.0 : 0.0;
-        background: @radial-gradient(
-            circle,
-            Theme.hybrid-spot.with-alpha(Theme.dark-mode ? 0.13 : 0.07) 0%,
-            transparent 68%
+    // Hero Treasury gradient surface
+    if root.hero-wash : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        border-radius: root.corner-radius;
+        background: @linear-gradient(
+            135deg,
+            Theme.hero-grad-start 0%,
+            Theme.hero-grad-end 100%
         );
-        animate opacity { duration: 280ms; easing: ease; }
     }
 
-    // Top-edge crisp glass hairline in dark mode
+    // Soft bottom-right decorative radial orb on Hero Treasury card
+    if root.hero-wash : Rectangle {
+        x: parent.width - 130px;
+        y: parent.height - 70px;
+        width: 180px;
+        height: 180px;
+        background: @radial-gradient(circle, Theme.hero-glow 0%, transparent 70%);
+    }
+
+    // One-shot diagonal light sweep on Hero card after verified transaction (Revolut-style, 0% idle CPU)
+    if root.hero-wash && root.sweep-running : Rectangle {
+        x: (root.sweep-progress * 1.9 - 0.5) * parent.width;
+        y: 0px;
+        width: parent.width * 0.45;
+        height: parent.height;
+        background: @linear-gradient(
+            115deg,
+            transparent 0%,
+            rgba(255, 255, 255, 0.22) 50%,
+            transparent 100%
+        );
+    }
+
+    // Top-edge crisp glass hairline
     Rectangle {
         y: 0px;
         x: root.corner-radius * 0.5;
         width: max(0px, parent.width - root.corner-radius);
         height: 1px;
-        background: Theme.dark-mode ? rgba(255, 255, 255, 0.05) : rgba(255, 255, 255, 0.6);
+        background: root.hero-wash
+            ? rgba(255, 255, 255, 0.16)
+            : (Theme.dark-mode ? rgba(255, 255, 255, 0.05) : rgba(255, 255, 255, 0.6));
     }
 
     card-ta := TouchArea {
-        enabled: root.hover-glow;
-    }
-
-    inner := Rectangle {
-        y: (root.entered || Theme.reduced-motion) ? 0px : 14px;
         width: 100%;
         height: 100%;
-        background: transparent;
+        enabled: root.hover-glow || root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => {
+            if (root.clickable) {
+                root.clicked();
+            }
+        }
+    }
+
+    inner := VerticalLayout {
+        x: 0px;
+        y: (root.entered || Theme.reduced-motion) ? 0px : 12px;
+        width: parent.width;
+        padding: 0px;
+        spacing: 0px;
         animate y {
-            duration: Theme.reduced-motion ? 0ms : 440ms;
-            delay: Theme.reduced-motion ? 0ms : (root.stagger-index * 40ms);
+            duration: Theme.t-enter;
+            delay: Theme.reduced-motion ? 0ms : (root.stagger-index * 24ms);
             easing: cubic-bezier(0.22, 1, 0.36, 1);
         }
         @children
@@ -167,19 +250,18 @@ export component SlidingPillBar inherits Rectangle {
     callback selected(int);
 
     property <int> count: max(1, items.length);
-    property <length> pad: 4px;
+    property <length> pad: 3px;
     property <length> inner-w: max(0px, root.width - pad * 2);
     property <length> seg-w: inner-w / root.count;
 
     height: bar-height;
     min-width: item-min-width * root.count + pad * 2;
-    border-radius: Theme.r-xl;
+    border-radius: 10px;
     background: Theme.surface-2;
-    border-width: 1px;
-    border-color: Theme.border;
+    border-width: 0px;
     clip: true;
 
-    animate background, border-color { duration: Theme.t-color; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate background { duration: Theme.t-color; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     // Sliding pill glider
     Rectangle {
@@ -187,13 +269,10 @@ export component SlidingPillBar inherits Rectangle {
         y: root.pad;
         width: max(0px, root.seg-w);
         height: max(0px, parent.height - root.pad * 2);
-        border-radius: Theme.r-lg;
+        border-radius: 8px;
         background: Theme.surface;
         border-width: 1px;
-        border-color: Theme.accent-border.with-alpha(Theme.dark-mode ? 0.45 : 0.75);
-        drop-shadow-blur: 8px;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: Theme.card-shadow;
+        border-color: Theme.border-strong.with-alpha(Theme.dark-mode ? 0.55 : 0.42);
 
         animate x, width {
             duration: Theme.t-tab;
@@ -233,7 +312,7 @@ export component SlidingPillBar inherits Rectangle {
                 text: item.label;
                 font-family: Theme.font-sans;
                 font-size: 12.5px;
-                font-weight: is-active ? 700 : 600;
+                font-weight: is-active ? 600 : 500;
                 color: is-active ? Theme.text-main : Theme.text-muted;
                 vertical-alignment: center;
                 overflow: elide;
@@ -253,16 +332,40 @@ export component SlidingPillBar inherits Rectangle {
 
 // ── OdoAmount ─────────────────────────────────────────────────────────────────
 // KPI amount display with smooth count-up/rolling digit presentation in
-// JetBrains Mono and privacy-mode shimmer mask (Rp ••••••) crossfading in 220ms.
+// Bricolage Grotesque (hero) or Geist Mono (tabular) and privacy-mode shimmer mask (Rp ••••••) crossfading in 220ms.
 // NOTE: Outflow amounts MUST pass Theme.text-main with true minus `−`, NEVER red!
 export component OdoAmount inherits Rectangle {
     in property <string> value-text: "Rp 0";
     in property <string> masked-text: "Rp ••••••";
     in property <color> value-color: Theme.text-main;
-    in property <length> font-size: 26px;
-    in property <int> font-weight: 800;
+    in property <length> font-size: 28px;
+    in property <int> font-weight: 700;
     in property <float> roll-phase: 0.0;   // 0.0 settled; >0 subtle vertical odometer impulse
     in property <bool> privacy: Theme.privacy-mode;
+    in property <bool> use-sans: false;
+    in property <bool> on-hero: false;
+
+    property <bool> stealth-running: false;
+    property <float> stealth-sweep: 0.0;
+
+    changed privacy => {
+        if (root.privacy && !Theme.reduced-motion) {
+            root.stealth-sweep = 0.0;
+            root.stealth-running = true;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.stealth-running;
+        triggered() => {
+            root.stealth-sweep = min(1.0, root.stealth-sweep + 0.036);
+            if (root.stealth-sweep >= 1.0) {
+                root.stealth-running = false;
+                root.stealth-sweep = 0.0;
+            }
+        }
+    }
 
     min-height: root.font-size * 1.25;
     background: transparent;
@@ -275,55 +378,39 @@ export component OdoAmount inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: root.value-text;
-        font-family: Theme.font-mono;
+        font-family: root.use-sans ? Theme.font-display : Theme.font-mono;
         font-size: root.font-size;
         font-weight: root.font-weight;
         color: root.value-color;
         vertical-alignment: center;
-        letter-spacing: -0.5px;
+        letter-spacing: root.use-sans ? -0.6px : -0.4px;
         opacity: root.privacy ? 0.0 : 1.0;
 
         animate opacity {
             duration: Theme.t-color;
             easing: cubic-bezier(0.22, 1, 0.36, 1);
         }
-        animate y {
-            duration: Theme.t-odo;
-            easing: cubic-bezier(0.16, 1, 0.3, 1);
-        }
         animate color {
             duration: Theme.t-color;
         }
     }
 
-    // Privacy mask + subtle shimmer pill
+    // Privacy mask pill with one-shot Family-style stealth shimmer (0% idle CPU)
     Rectangle {
         x: 0px;
         y: 2px;
         width: min(parent.width, root.font-size * 6.8);
         height: max(0px, parent.height - 4px);
         border-radius: Theme.r-md;
-        background: Theme.surface-2;
+        background: root.on-hero ? rgba(4, 12, 28, 0.28) : Theme.surface-2;
+        border-width: 1px;
+        border-color: root.on-hero ? rgba(255, 255, 255, 0.14) : Theme.border.with-alpha(0.5);
         opacity: root.privacy ? 1.0 : 0.0;
+        clip: true;
 
         animate opacity {
             duration: Theme.t-color;
             easing: cubic-bezier(0.22, 1, 0.36, 1);
-        }
-
-        // Animated shimmer sweep
-        if root.privacy && !Theme.reduced-motion : Rectangle {
-            x: (Math.mod(Theme.anim-tick * 0.65, 1.0) * 1.8 - 0.4) * parent.width;
-            y: 0px;
-            width: parent.width * 0.38;
-            height: parent.height;
-            border-radius: Theme.r-md;
-            background: @linear-gradient(
-                90deg,
-                transparent 0%,
-                Theme.accent.with-alpha(Theme.dark-mode ? 0.14 : 0.10) 50%,
-                transparent 100%
-            );
         }
 
         Text {
@@ -334,9 +421,22 @@ export component OdoAmount inherits Rectangle {
             font-family: Theme.font-mono;
             font-size: root.font-size * 0.78;
             font-weight: 700;
-            color: Theme.text-muted;
+            color: root.on-hero ? Theme.hero-text.with-alpha(0.95) : Theme.text-faint;
             vertical-alignment: center;
             letter-spacing: 0.7px;
+        }
+
+        if root.stealth-running : Rectangle {
+            x: (root.stealth-sweep * 1.7 - 0.45) * parent.width;
+            y: 0px;
+            width: parent.width * 0.44;
+            height: parent.height;
+            background: @linear-gradient(
+                105deg,
+                transparent 0%,
+                root.on-hero ? rgba(255, 255, 255, 0.32) : (Theme.dark-mode ? rgba(255, 255, 255, 0.20) : rgba(255, 255, 255, 0.75)) 50%,
+                transparent 100%
+            );
         }
     }
 }
@@ -404,14 +504,42 @@ export component LiquidSaveButton inherits Rectangle {
                     ? (root.destructive ? Theme.danger : Theme.accent-strong)
                     : (root.destructive ? Theme.danger-bg : (btn-ta.has-hover ? Theme.accent-strong : Theme.accent));
         opacity: root.disabled ? 0.55 : 1.0;
+        clip: true;
+        transform-scale-x: root.is-done && !Theme.reduced-motion ? 1.02 : 1.0;
+        transform-scale-y: root.is-done && !Theme.reduced-motion ? 1.02 : 1.0;
 
         animate y {
             duration: Theme.reduced-motion ? 0ms : 100ms;
             easing: cubic-bezier(0.32, 0.72, 0, 1);
         }
+        animate transform-scale-x, transform-scale-y {
+            duration: Theme.reduced-motion ? 0ms : 220ms;
+            easing: cubic-bezier(0.22, 1, 0.36, 1);
+        }
         animate background, border-color {
             duration: Theme.reduced-motion ? 0ms : 180ms;
             easing: cubic-bezier(0.23, 1, 0.32, 1);
+        }
+
+        // Liquid-Fill ("Keel") horizontal progress layer
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            height: parent.height;
+            width: parent.width * (root.is-saving ? 0.88 : (root.is-done ? 1.0 : 0.0));
+            background: root.destructive
+                ? Theme.danger.with-alpha(root.is-done ? 0.96 : 0.20)
+                : (root.is-done ? Theme.accent-strong : Theme.accent.with-alpha(0.22));
+            opacity: (root.is-saving || root.is-done) ? 1.0 : 0.0;
+
+            animate width {
+                duration: Theme.reduced-motion ? 0ms : (root.is-saving ? 520ms : (root.is-done ? 180ms : 200ms));
+                easing: cubic-bezier(0.22, 1, 0.36, 1);
+            }
+            animate opacity {
+                duration: Theme.reduced-motion ? 0ms : 180ms;
+                easing: cubic-bezier(0.22, 1, 0.36, 1);
+            }
         }
 
         HorizontalLayout {
@@ -799,12 +927,15 @@ export component LunasSealBadge inherits Rectangle {
     }
 }
 
-// ── Verified Medallion Overlay (64px) ─────────────────────────────────────────
-// stage: 0 = hidden, 1 = orbiting spinner, 2 = settled medallion + halo + check
+// ── Verified Medallion Overlay (Apple Pay / Wise .pay-verified-stage) ─────────
+// stage: 0 = hidden, 1 = saving orbit, 2 = settled filled medallion + halo + check
 export component VerifiedMedallionOverlay inherits Rectangle {
     in property <int> stage: 0;
+    in property <string> saving-label: "Mencatat Transaksi…";
     in property <string> label: "Pembayaran Terverifikasi";
-    in property <int> tone: 0; // 0 = accent, 1 = outflow (text-main), 2 = danger
+    in property <string> amount-text: "";
+    in property <string> subtitle-text: "";
+    in property <int> tone: 0; // 0 = inflow emerald, 1 = outflow neutral (text-main), 2 = danger
     in property <float> halo-progress: 0.0; // 0 -> 1 expanding halo ring
 
     property <bool> shown: root.stage > 0;
@@ -812,118 +943,250 @@ export component VerifiedMedallionOverlay inherits Rectangle {
         ? Theme.danger
         : root.tone == 1
             ? Theme.text-main
-            : Theme.accent;
-    property <float> spin-deg: Theme.reduced-motion ? 0.0 : (Theme.anim-tick * 580.6);
+            : Theme.income;
+    property <color> tone-border: root.tone == 2
+        ? Theme.danger-border
+        : root.tone == 1
+            ? Theme.border-strong
+            : Theme.income-border;
+    property <color> tone-outer-ring: root.tone == 2
+        ? Theme.danger-bg
+        : root.tone == 1
+            ? Theme.surface-3
+            : Theme.income.with-alpha(Theme.dark-mode ? 0.22 : 0.18);
+    property <color> pill-bg: root.tone == 2
+        ? Theme.danger-bg
+        : root.tone == 1
+            ? Theme.surface-2
+            : Theme.income-bg;
+    property <color> pill-border: root.tone == 2
+        ? Theme.danger-border
+        : root.tone == 1
+            ? Theme.border-strong
+            : Theme.income-border;
+    property <color> pill-text: root.tone == 2
+        ? Theme.danger
+        : root.tone == 1
+            ? Theme.text-main
+            : Theme.income-strong;
+    property <color> check-ink: root.tone == 2
+        ? Theme.danger-ink
+        : root.tone == 1
+            ? Theme.surface
+            : #FFFFFF;
+    // 620ms period smooth orbit
+    property <float> spin-deg: Theme.reduced-motion ? 0.0 : Math.mod(Theme.anim-tick * 580.0, 360.0);
+    property <bool> entered: Theme.reduced-motion;
 
-    opacity: root.shown ? 1.0 : 0.0;
-    visible: root.shown || self.opacity > 0.01;
-    background: Theme.backdrop;
+    changed shown => {
+        if (!root.shown) {
+            root.entered = Theme.reduced-motion;
+        }
+    }
 
-    animate opacity {
-        duration: Theme.reduced-motion ? 0ms : 220ms;
+    Timer {
+        interval: 16ms;
+        running: root.shown && !root.entered;
+        triggered() => {
+            root.entered = true;
+        }
+    }
+
+    visible: root.shown;
+    background: (root.shown && root.entered) ? Theme.backdrop : transparent;
+
+    animate background {
+        duration: Theme.reduced-motion ? 0ms : 170ms;
         easing: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    // Center card
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.shown;
+    }
+
+    // Centered frosted Apple-Pay/Wise surface card (solid from frame 0, clean over unobstructed workspace)
     Rectangle {
+        width: min(376px, parent.width - 32px);
+        height: max(246px, card-layout.preferred-height);
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2 + (root.shown ? 0px : 10px);
-        width: 248px;
-        height: 176px;
-        border-radius: Theme.r-card;
-        background: Theme.surface;
+        y: (parent.height - self.height) / 2 + ((root.shown && root.entered) ? 0px : 18px);
+        border-radius: 22px;
+        background: Theme.surface.with-alpha(Theme.dark-mode ? 0.94 : 0.97);
+        backdrop-blur: (root.shown && !Theme.reduced-motion) ? 6px : 0px;
         border-width: 1px;
         border-color: Theme.border;
-        drop-shadow-blur: 32px;
-        drop-shadow-offset-y: 12px;
-        drop-shadow-color: Theme.pop-shadow;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 14px;
+        drop-shadow-color: (root.shown && root.entered) ? Theme.pop-shadow : transparent;
+
         animate y {
-            duration: Theme.reduced-motion ? 0ms : 240ms;
+            duration: Theme.reduced-motion ? 0ms : 220ms;
             easing: cubic-bezier(0.16, 1, 0.3, 1);
         }
-
-        // Expanding halo ring on settled stage
-        if root.stage == 2 && !Theme.reduced-motion : Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: 26px + (64px - self.height) / 2;
-            width: 64px * (0.88 + root.halo-progress * 0.72);
-            height: 64px * (0.88 + root.halo-progress * 0.72);
-            border-radius: self.width / 2;
-            background: transparent;
-            border-width: 3px;
-            border-color: root.tone-color.with-alpha((1.0 - root.halo-progress) * 0.78);
+        animate drop-shadow-color {
+            duration: Theme.reduced-motion ? 0ms : 170ms;
+            easing: cubic-bezier(0.22, 1, 0.36, 1);
         }
 
-        // Orbiting spinner stage
-        if root.stage == 1 : Rectangle {
-            x: (parent.width - 64px) / 2;
-            y: 26px;
-            width: 64px;
-            height: 64px;
-            border-radius: 32px;
-            border-width: 3px;
-            border-color: root.tone-color.with-alpha(0.2);
-            background: transparent;
+        card-layout := VerticalLayout {
+            padding: 28px;
+            spacing: 11px;
+            alignment: center;
 
-            Path {
-                width: 64px;
-                height: 64px;
-                viewbox-x: 0;
-                viewbox-y: 0;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                commands: "M12 2.5 A9.5 9.5 0 0 1 21.5 12";
-                stroke: root.tone-color;
-                stroke-width: 2.2px;
-                stroke-line-cap: round;
-                fill: transparent;
-                transform-rotation: root.spin-deg * 1deg;
+            // Medallion visual slot (84x84 holds the 68px medallion + 8px soft outer ring)
+            HorizontalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: 84px;
+                    height: 84px;
+                    background: transparent;
+
+                    // Expanding halo ring on settled stage
+                    if root.stage == 2 && !Theme.reduced-motion : Rectangle {
+                        width: 68px * (0.86 + root.halo-progress * 0.72);
+                        height: self.width;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: self.width / 2;
+                        background: transparent;
+                        border-width: 2.5px;
+                        border-color: root.tone-color.with-alpha((1.0 - root.halo-progress) * 0.78);
+                    }
+
+                    // Stage 1: Saving orbiting medallion (68x68)
+                    if root.stage == 1 : Rectangle {
+                        x: 8px;
+                        y: 8px;
+                        width: 68px;
+                        height: 68px;
+                        border-radius: 34px;
+                        background: Theme.surface-2;
+                        border-width: 2px;
+                        border-color: root.tone-border;
+
+                        // Soft orbit glow halo
+                        Path {
+                            width: 68px;
+                            height: 68px;
+                            viewbox-x: 0;
+                            viewbox-y: 0;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M12 2.2 A9.8 9.8 0 0 1 21.8 12";
+                            stroke: root.tone-color.with-alpha(0.24);
+                            stroke-width: 5.6px;
+                            stroke-line-cap: round;
+                            fill: transparent;
+                            transform-rotation: root.spin-deg * 1deg;
+                        }
+
+                        // Crisp 2.8px glowing orbiting arc
+                        Path {
+                            width: 68px;
+                            height: 68px;
+                            viewbox-x: 0;
+                            viewbox-y: 0;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M12 2.2 A9.8 9.8 0 0 1 21.8 12";
+                            stroke: root.tone-color;
+                            stroke-width: 2.8px;
+                            stroke-line-cap: round;
+                            fill: transparent;
+                            transform-rotation: root.spin-deg * 1deg;
+                        }
+                    }
+
+                    // Stage 2: Soft 8px outer glow ring behind settled medallion
+                    if root.stage == 2 : Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 84px;
+                        height: 84px;
+                        border-radius: 42px;
+                        background: root.tone-outer-ring;
+                    }
+
+                    // Stage 2: Filled solid 68x68 medallion circle
+                    if root.stage == 2 : Rectangle {
+                        x: 8px;
+                        y: 8px;
+                        width: 68px;
+                        height: 68px;
+                        border-radius: 34px;
+                        background: root.tone == 0
+                            ? @linear-gradient(145deg, Theme.income 0%, Theme.income-strong 100%)
+                            : root.tone == 1
+                                ? Theme.text-main
+                                : Theme.danger;
+                        drop-shadow-blur: 18px;
+                        drop-shadow-color: root.tone-color.with-alpha(0.32);
+
+                        Icon {
+                            x: 19px;
+                            y: 19px;
+                            name: "check";
+                            size: 30px;
+                            stroke-width: 2.8px;
+                            tint: root.check-ink;
+                        }
+                    }
+                }
             }
-        }
 
-        // Settled 64px medallion
-        if root.stage == 2 : Rectangle {
-            x: (parent.width - 64px) / 2;
-            y: 26px;
-            width: 64px;
-            height: 64px;
-            border-radius: 32px;
-            background: root.tone-color;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: root.tone-color.with-alpha(0.35);
-
-            Icon {
-                x: 17px;
-                y: 17px;
-                name: "check";
-                size: 30px;
-                stroke-width: 2.8px;
-                tint: root.tone == 2 ? Theme.danger-ink : Theme.accent-ink;
+            // Title (morphs from saving-label to settled label)
+            Text {
+                text: root.stage == 1 ? root.saving-label : root.label;
+                font-family: Theme.font-display;
+                font-size: 17.5px;
+                font-weight: 700;
+                letter-spacing: -0.3px;
+                color: Theme.text-main;
+                horizontal-alignment: center;
+                wrap: word-wrap;
             }
-        }
 
-        Text {
-            x: 16px;
-            y: 108px;
-            width: parent.width - 32px;
-            text: root.stage == 1 ? "Memverifikasi…" : root.label;
-            font-family: Theme.font-sans;
-            font-size: 14px;
-            font-weight: 700;
-            color: Theme.text-main;
-            horizontal-alignment: center;
-        }
+            // Signature tinted monospace amount pill
+            if root.amount-text != "" : HorizontalLayout {
+                alignment: center;
 
-        Text {
-            x: 16px;
-            y: 132px;
-            width: parent.width - 32px;
-            text: root.stage == 1 ? "Menyimpan ke buku kas" : "Tercatat di ledger";
-            font-family: Theme.font-sans;
-            font-size: 12px;
-            font-weight: 500;
-            color: Theme.text-muted;
-            horizontal-alignment: center;
+                Rectangle {
+                    height: 32px;
+                    border-radius: 999px;
+                    background: root.pill-bg;
+                    border-width: 1px;
+                    border-color: root.pill-border;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        alignment: center;
+
+                        Text {
+                            text: Theme.privacy-mode ? "Rp ••••••" : root.amount-text;
+                            font-family: Theme.font-mono;
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: root.pill-text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // Context subtitle
+            if root.subtitle-text != "" : Text {
+                text: root.subtitle-text;
+                font-family: Theme.font-sans;
+                font-size: 12px;
+                font-weight: 500;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
         }
     }
 }
@@ -971,7 +1234,7 @@ export component ToastOverlay inherits Rectangle {
                     : toast.kind == 1
                         ? Theme.income-border
                         : Theme.border-strong;
-            drop-shadow-blur: 24px;
+            drop-shadow-blur: 12px;
             drop-shadow-offset-y: 8px;
             drop-shadow-color: Theme.pop-shadow;
             clip: true;
@@ -1114,6 +1377,480 @@ export component ToastOverlay inherits Rectangle {
                         : toast.kind == 1
                             ? Theme.income
                             : Theme.accent;
+            }
+        }
+    }
+}
+
+// ── FinkasInput ───────────────────────────────────────────────────────────────
+// Calm fintech text input replacing std-widgets LineEdit across the app.
+// Borderless soft surface-2 well at rest; clean accent ring + surface lift on focus.
+export component FinkasInput inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder-text: "";
+    in property <string> leading-icon: "";
+    in property <string> leading-text: "";
+    in property <InputType> input-type: InputType.text;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <bool> clearable: false;
+    in property <bool> enabled: true;
+    in property <length> input-height: 36px;
+    in property <length> font-size: 13px;
+    in property <string> font-family: Theme.font-sans;
+    in property <length> corner-radius: 10px;
+    callback edited(string);
+    callback accepted(string);
+
+    public function focus-input() {
+        ti.focus();
+    }
+
+    public function clear-input-focus() {
+        ti.clear-focus();
+    }
+
+    height: root.input-height;
+    min-width: 80px;
+    border-radius: root.corner-radius;
+    background: !root.enabled
+        ? Theme.surface-2.with-alpha(0.55)
+        : (ti.has-focus ? Theme.surface : Theme.surface-2);
+    border-width: ti.has-focus ? 1.5px : 1px;
+    border-color: ti.has-focus
+        ? Theme.accent
+        : (focus-ta.has-hover ? Theme.border-strong.with-alpha(0.6) : Theme.border.with-alpha(0.45));
+    clip: true;
+
+    animate background, border-color {
+        duration: Theme.t-fast;
+        easing: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    focus-ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+        clicked => { ti.focus(); }
+    }
+
+    HorizontalLayout {
+        padding-left: root.leading-icon != "" ? 10px : 12px;
+        padding-right: (root.clearable && root.text != "" && root.enabled) ? 6px : 12px;
+        spacing: 8px;
+
+        if root.leading-icon != "" : Icon {
+            y: (parent.height - self.height) / 2;
+            name: root.leading-icon;
+            size: 14px;
+            tint: ti.has-focus ? Theme.accent : Theme.text-faint;
+            animate tint { duration: Theme.t-fast; }
+        }
+
+        if root.leading-text != "" : Text {
+            text: root.leading-text;
+            font-family: Theme.font-mono;
+            font-size: max(12px, root.font-size - 1px);
+            font-weight: 700;
+            color: !root.enabled ? Theme.text-faint : (ti.has-focus ? Theme.accent-strong : Theme.text-muted);
+            vertical-alignment: center;
+            animate color { duration: Theme.t-fast; }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+            background: transparent;
+
+            if root.text == "" && root.placeholder-text != "" && !(ti.has-focus && root.horizontal-alignment == TextHorizontalAlignment.center) : Text {
+                x: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: root.placeholder-text;
+                font-family: root.font-family;
+                font-size: root.font-size;
+                color: Theme.text-faint;
+                horizontal-alignment: root.horizontal-alignment;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            ti := TextInput {
+                x: 0px;
+                width: parent.width;
+                height: parent.height;
+                text <=> root.text;
+                enabled: root.enabled;
+                input-type: root.input-type;
+                single-line: true;
+                font-family: root.font-family;
+                font-size: root.font-size;
+                color: root.enabled ? Theme.text-main : Theme.text-muted;
+                selection-background-color: Theme.accent-tint;
+                selection-foreground-color: Theme.text-main;
+                horizontal-alignment: root.horizontal-alignment;
+                vertical-alignment: center;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+        }
+
+        if root.clearable && root.text != "" && root.enabled : Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            background: clr-ta.has-hover ? Theme.surface-3 : transparent;
+            animate background { duration: Theme.t-fast; }
+
+            Icon {
+                x: 5px;
+                y: 5px;
+                name: "close";
+                size: 12px;
+                tint: Theme.text-muted;
+            }
+
+            clr-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.text = "";
+                    root.edited("");
+                    ti.focus();
+                }
+            }
+        }
+    }
+}
+
+// ── FinkasToggle ──────────────────────────────────────────────────────────────
+// Calm fintech switch row replacing std-widgets CheckBox across the app.
+// Full-width clickable row with optional description and 38×22px animated pill.
+export component FinkasToggle inherits Rectangle {
+    in property <string> text: "";
+    in property <string> description: "";
+    in-out property <bool> checked: false;
+    in property <bool> controlled: false;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    min-height: max(root.description != "" ? 46px : 34px, hl.preferred-height);
+    preferred-height: self.min-height;
+    border-radius: 10px;
+    background: row-ta.has-hover && root.enabled ? Theme.surface-2.with-alpha(0.65) : transparent;
+    opacity: root.enabled ? 1.0 : 0.55;
+    animate background { duration: Theme.t-fast; }
+
+    row-ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (!root.controlled) {
+                root.checked = !root.checked;
+            }
+            root.toggled();
+        }
+    }
+
+    hl := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            if root.text != "" : Text {
+                text: root.text;
+                font-family: Theme.font-sans;
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text-main;
+                wrap: word-wrap;
+            }
+            if root.description != "" : Text {
+                text: root.description;
+                font-family: Theme.font-sans;
+                font-size: 11.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+
+        // 38×22px animated pill switch
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 38px;
+            height: 22px;
+            border-radius: 11px;
+            background: root.checked ? Theme.accent : Theme.surface-3;
+            border-width: 1px;
+            border-color: root.checked ? Theme.accent : Theme.border.with-alpha(0.6);
+            animate background, border-color {
+                duration: Theme.t-fast;
+                easing: cubic-bezier(0.22, 1, 0.36, 1);
+            }
+
+            Rectangle {
+                x: root.checked ? 19px : 3px;
+                y: 3px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.checked ? Theme.accent-ink : Theme.surface;
+                border-width: root.checked ? 0px : 1px;
+                border-color: Theme.border-strong.with-alpha(0.45);
+                animate x, background {
+                    duration: Theme.t-fast;
+                    easing: cubic-bezier(0.22, 1, 0.36, 1);
+                }
+            }
+        }
+    }
+}
+
+// ── Theme Circular Wipe Overlay ───────────────────────────────────────────────
+// Non-blocking translucent circular ripple expanding from top-right on theme/palette toggle.
+// Uses direct color alpha (no offscreen opacity layer) for silky 60 FPS playback.
+export component ThemeWipeOverlay inherits Rectangle {
+    in property <bool> active: false;
+    in property <float> progress: 0.0; // 0.0 -> 1.0
+    in property <color> wipe-color: Theme.accent;
+    in property <length> origin-x: root.width - 56px;
+    in property <length> origin-y: 36px;
+
+    property <float> eased: 1.0 - Math.pow(1.0 - max(0.0, min(1.0, root.progress)), 3);
+    property <length> max-radius: max(root.width, root.height) * 1.15;
+    property <length> cur-radius: self.max-radius * self.eased;
+    property <float> fade: max(0.0, 1.0 - root.eased);
+
+    visible: root.active && !Theme.reduced-motion && root.progress < 1.0;
+    background: transparent;
+    clip: true;
+
+    Rectangle {
+        x: root.origin-x - root.cur-radius;
+        y: root.origin-y - root.cur-radius;
+        width: root.cur-radius * 2;
+        height: root.cur-radius * 2;
+        border-radius: root.cur-radius;
+        background: root.wipe-color.with-alpha(0.16 * root.fade);
+        border-width: 2px;
+        border-color: root.wipe-color.with-alpha(0.32 * root.fade);
+    }
+}
+
+// ── Self-Contained Download Action Chip ───────────────────────────────────────
+// Morphs icon into sweeping ring (320ms) -> emerald check + "Terunduh" (1300ms) -> idle.
+export component DownloadActionChip inherits Rectangle {
+    in property <string> label: "Unduh";
+    in property <string> done-label: "Terunduh";
+    in property <string> icon-name: "download";
+    in property <bool> compact: false;
+    in property <bool> primary: false;
+    in property <bool> chip-enabled: true;
+    in property <length> chip-height: 32px;
+    in property <length> corner-radius: 8px;
+    in property <color> idle-bg: transparent;
+    in property <color> hover-bg: Theme.surface-2;
+    in property <color> icon-tint: Theme.text-muted;
+    callback clicked();
+
+    // 0 = idle, 1 = sweeping, 2 = done
+    property <int> phase: 0;
+    property <float> ring-deg: 0.0;
+
+    sweep-timer := Timer {
+        interval: 16ms;
+        running: root.phase == 1 && !Theme.reduced-motion;
+        triggered => {
+            root.ring-deg += 24.0;
+            if (root.ring-deg >= 360.0) {
+                root.ring-deg = 0.0;
+                root.phase = 2;
+            }
+        }
+    }
+
+    done-timer := Timer {
+        interval: 1300ms;
+        running: root.phase == 2;
+        triggered => {
+            root.phase = 0;
+            root.ring-deg = 0.0;
+        }
+    }
+
+    height: root.chip-height;
+    border-radius: root.corner-radius;
+    opacity: root.chip-enabled ? 1.0 : 0.45;
+    background: root.phase == 2
+        ? Theme.income-bg
+        : (root.primary
+            ? (da-ta.has-hover && root.chip-enabled ? Theme.accent-strong : Theme.accent)
+            : (da-ta.has-hover && root.chip-enabled ? root.hover-bg : root.idle-bg));
+
+    animate background { duration: Theme.t-fast; }
+
+    HorizontalLayout {
+        padding-left: root.compact ? 8px : 11px;
+        padding-right: root.compact ? 8px : 11px;
+        spacing: root.compact ? 0px : 6px;
+        alignment: center;
+
+        if root.phase == 0 : Icon {
+            y: (parent.height - self.height) / 2;
+            name: root.icon-name;
+            size: 14px;
+            tint: root.primary ? Theme.accent-ink : root.icon-tint;
+        }
+
+        if root.phase == 1 : Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 14px;
+            height: 14px;
+            background: transparent;
+            Path {
+                width: 14px;
+                height: 14px;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                commands: "M12 3 A9 9 0 1 0 21 12";
+                stroke: root.primary ? Theme.accent-ink : Theme.accent-strong;
+                stroke-width: 2.8px;
+                stroke-line-cap: round;
+                fill: transparent;
+                transform-rotation: root.ring-deg * 1deg;
+            }
+        }
+
+        if root.phase == 2 : Icon {
+            y: (parent.height - self.height) / 2;
+            name: "check";
+            size: 14px;
+            stroke-width: 2.6px;
+            tint: Theme.income-strong;
+        }
+
+        if !root.compact : Text {
+            text: root.phase == 2 ? root.done-label : root.label;
+            font-size: 12px;
+            font-weight: root.phase == 2 ? 700 : 600;
+            color: root.phase == 2
+                ? Theme.income-strong
+                : (root.primary ? Theme.accent-ink : Theme.text-main);
+            vertical-alignment: center;
+        }
+    }
+
+    da-ta := TouchArea {
+        enabled: root.chip-enabled;
+        mouse-cursor: root.chip-enabled ? pointer : default;
+        clicked => {
+            if (root.phase == 0) {
+                if (Theme.reduced-motion) {
+                    root.phase = 2;
+                } else {
+                    root.ring-deg = 0.0;
+                    root.phase = 1;
+                }
+                root.clicked();
+            }
+        }
+    }
+}
+
+// ── Self-Contained WhatsApp / Copy Action Chip ────────────────────────────────
+// Launches icon diagonally up-right (x+5, y-5, opacity->0, 220ms) -> emerald check + "Tersalin" (1400ms).
+export component WaActionChip inherits Rectangle {
+    in property <string> label: "Pengingat";
+    in property <string> done-label: "Tersalin";
+    in property <string> icon-name: "whatsapp";
+    in property <length> chip-height: 32px;
+    in property <length> corner-radius: 8px;
+    in property <color> idle-bg: transparent;
+    in property <color> hover-bg: Theme.surface-2;
+    in property <color> icon-tint: Theme.income;
+    callback clicked();
+
+    // 0 = idle, 1 = flying, 2 = done
+    property <int> phase: 0;
+
+    fly-timer := Timer {
+        interval: 220ms;
+        running: root.phase == 1 && !Theme.reduced-motion;
+        triggered => {
+            root.phase = 2;
+        }
+    }
+
+    wa-done-timer := Timer {
+        interval: 1400ms;
+        running: root.phase == 2;
+        triggered => {
+            root.phase = 0;
+        }
+    }
+
+    height: root.chip-height;
+    border-radius: root.corner-radius;
+    background: root.phase == 2
+        ? Theme.income-bg
+        : (wa-ta.has-hover ? root.hover-bg : root.idle-bg);
+
+    animate background { duration: Theme.t-fast; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 15px;
+            height: 15px;
+            background: transparent;
+
+            if root.phase != 2 : Icon {
+                x: root.phase == 1 ? 5px : 0px;
+                y: root.phase == 1 ? -5px : 0px;
+                opacity: root.phase == 1 ? 0.0 : 1.0;
+                name: root.icon-name;
+                size: 14px;
+                tint: root.icon-tint;
+                animate x, y, opacity {
+                    duration: Theme.reduced-motion ? 0ms : 220ms;
+                    easing: cubic-bezier(0.22, 1, 0.36, 1);
+                }
+            }
+
+            if root.phase == 2 : Icon {
+                x: 0px;
+                y: 0px;
+                name: "check";
+                size: 14px;
+                stroke-width: 2.6px;
+                tint: Theme.income-strong;
+            }
+        }
+
+        Text {
+            text: root.phase == 2 ? root.done-label : root.label;
+            font-size: 12px;
+            font-weight: root.phase == 2 ? 700 : 600;
+            color: root.phase == 2 ? Theme.income-strong : Theme.text-main;
+            vertical-alignment: center;
+        }
+    }
+
+    wa-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.phase == 0) {
+                root.phase = Theme.reduced-motion ? 2 : 1;
+                root.clicked();
             }
         }
     }

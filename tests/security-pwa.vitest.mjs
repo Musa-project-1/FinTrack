@@ -269,6 +269,7 @@ test('SEC-08: clearCache, clearAllCaches, and resetLedgerState purge PII caches 
     transaksi: [],
     skippedMonths: [],
     kasStart: '',
+    monthlyFee: 10000,
     paymentAccount: null
   });
   assert.equal(getActiveGroupId(), '');

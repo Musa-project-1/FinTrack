@@ -2,6 +2,7 @@
  * Read operations for a single group's data.
  */
 import type { FirestoreDoc, FirestoreHeaders, GroupSettings } from '../src/types/finkas.d.ts';
+import { resolveMonthlyFee } from '../src/svelte/core/config.ts';
 import { FIRESTORE_BASE, decodeFields, fsGet, fsListAll } from './_sa.ts';
 import {
   AUDIT_COLLECTION,
@@ -69,6 +70,7 @@ export async function readGroupData(
     settings: {
       skippedMonths: settings?.skippedMonths || [],
       kasStart: settings?.kasStart || '',
+      monthlyFee: resolveMonthlyFee(settings?.monthlyFee),
       ...(settings?.paymentAccount ? { paymentAccount: settings.paymentAccount } : {})
     }
   };

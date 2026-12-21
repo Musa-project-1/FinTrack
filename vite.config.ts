@@ -13,6 +13,7 @@ const STATIC_FILES = [
   'src/sw-register.js',
   'src/pages/onboarding-boot-theme.js',
   'src/pages/offline.js',
+  'src/pages/native-auth.js',
 ];
 const STATIC_DIRS = ['assets', 'fonts', 'icons'];
 
@@ -91,6 +92,7 @@ export default defineConfig(() => ({
         onboarding: resolve(ROOT, 'onboarding.html'),
         privacy: resolve(ROOT, 'privacy.html'),
         offline: resolve(ROOT, 'offline.html'),
+        nativeAuth: resolve(ROOT, 'native-auth.html'),
         notfound: resolve(ROOT, '404.html'),
       },
       output: {

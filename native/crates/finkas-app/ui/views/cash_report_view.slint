@@ -1,10 +1,11 @@
 import { Theme } from "../tokens.slint";
 import { Icon } from "../icons.slint";
-import { KineticCard } from "../motion.slint";
+import { DownloadActionChip, KineticCard } from "../motion.slint";
 import { CashReportRowItem } from "types.slint";
 
 export component CashReportView inherits VerticalLayout {
     in property <bool> cascade-entered: true;
+    in property <bool> is-desktop: true;
     in property <string> month-label: "Desember 2026";
     in property <string> opening-text: "Rp 0";
     in property <string> income-text: "Rp 0";
@@ -20,154 +21,401 @@ export component CashReportView inherits VerticalLayout {
     callback print-html();
 
     spacing: 14px;
+    alignment: start;
 
+    // ── UNIFIED CARD (Desktop: Header + Summary + Ledger Table; Mobile: Header + Summary) ──
     KineticCard {
         entered: root.cascade-entered;
         stagger-index: 0;
 
         VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+            padding: 0px;
+            spacing: 0px;
 
-            HorizontalLayout {
-                spacing: 10px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 2px;
-                    Text {
-                        text: "Laporan Kas Bulanan";
-                        font-size: 17px;
-                        font-weight: 800;
-                        color: Theme.text-main;
-                    }
-                    Text {
-                        text: "Zona waktu Asia/Jakarta (WIB) · saldo berjalan berurutan.";
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                    }
-                }
+            VerticalLayout {
+                padding: root.is-desktop ? 20px : 14px;
+                spacing: 14px;
 
-                // Month stepper
-                Rectangle {
-                    height: 34px;
-                    border-radius: Theme.r-lg;
-                    background: Theme.surface-2;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    HorizontalLayout {
-                        padding-left: 4px;
-                        padding-right: 4px;
-                        spacing: 4px;
-                        Rectangle {
-                            width: 26px; height: 26px; y: 4px;
-                            border-radius: Theme.r-sm;
-                            background: prev-ta.has-hover ? Theme.surface-3 : transparent;
-                            Icon { x: 6px; y: 6px; name: "chevron-left"; size: 14px; tint: Theme.text-main; }
-                            prev-ta := TouchArea { mouse-cursor: pointer; clicked => { root.month-stepped(-1); } }
+                // Desktop Header Row
+                if root.is-desktop : HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text {
+                            text: "Laporan Kas Bulanan";
+                            font-family: Theme.font-display;
+                            font-size: 18px;
+                            font-weight: 700;
+                            letter-spacing: -0.3px;
+                            color: Theme.text-main;
                         }
                         Text {
-                            text: root.month-label;
-                            font-family: Theme.font-mono;
+                            text: "Zona waktu Asia/Jakarta (WIB) · saldo berjalan berurutan.";
                             font-size: 12px;
-                            font-weight: 700;
-                            color: Theme.text-main;
-                            vertical-alignment: center;
-                            min-width: 112px;
-                            horizontal-alignment: center;
-                        }
-                        Rectangle {
-                            width: 26px; height: 26px; y: 4px;
-                            border-radius: Theme.r-sm;
-                            background: next-ta.has-hover ? Theme.surface-3 : transparent;
-                            Icon { x: 6px; y: 6px; name: "chevron-right"; size: 14px; tint: Theme.text-main; }
-                            next-ta := TouchArea { mouse-cursor: pointer; clicked => { root.month-stepped(1); } }
+                            color: Theme.text-muted;
                         }
                     }
-                }
 
-                Rectangle {
-                    height: 34px;
-                    border-radius: Theme.r-lg;
-                    background: root.has-errors ? Theme.surface-2 : (csv-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    opacity: root.has-errors ? 0.5 : 1.0;
-                    HorizontalLayout {
-                        padding-left: 10px; padding-right: 10px; spacing: 6px;
-                        Icon { y: 9px; name: "download"; size: 15px; tint: Theme.text-main; }
-                        Text { text: "CSV"; font-size: 12px; font-weight: 700; color: Theme.text-main; vertical-alignment: center; }
+                    // Borderless month stepper
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: Theme.surface-2;
+                        HorizontalLayout {
+                            padding-left: 3px;
+                            padding-right: 3px;
+                            spacing: 4px;
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                width: 26px; height: 26px; y: 3px;
+                                border-radius: 6px;
+                                background: prev-ta.has-hover ? Theme.surface-3 : transparent;
+                                animate background { duration: Theme.t-fast; }
+                                Icon { x: 6px; y: 6px; name: "chevron-left"; size: 14px; tint: Theme.text-main; }
+                                prev-ta := TouchArea { mouse-cursor: pointer; clicked => { root.month-stepped(-1); } }
+                            }
+                            Text {
+                                text: root.month-label;
+                                font-family: Theme.font-mono;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                                vertical-alignment: center;
+                                min-width: 112px;
+                                horizontal-alignment: center;
+                            }
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                width: 26px; height: 26px; y: 3px;
+                                border-radius: 6px;
+                                background: next-ta.has-hover ? Theme.surface-3 : transparent;
+                                animate background { duration: Theme.t-fast; }
+                                Icon { x: 6px; y: 6px; name: "chevron-right"; size: 14px; tint: Theme.text-main; }
+                                next-ta := TouchArea { mouse-cursor: pointer; clicked => { root.month-stepped(1); } }
+                            }
+                        }
                     }
-                    csv-ta := TouchArea {
-                        enabled: !root.has-errors;
-                        mouse-cursor: pointer;
+
+                    // Ghost CSV button
+                    DownloadActionChip {
+                        horizontal-stretch: 0;
+                        label: "CSV";
+                        done-label: "Terunduh";
+                        icon-name: "download";
+                        chip-enabled: !root.has-errors;
                         clicked => { root.export-csv(); }
                     }
-                }
 
-                Rectangle {
-                    height: 34px;
-                    border-radius: Theme.r-lg;
-                    background: root.has-errors ? Theme.surface-2 : Theme.accent;
-                    opacity: root.has-errors ? 0.5 : 1.0;
-                    HorizontalLayout {
-                        padding-left: 12px; padding-right: 12px; spacing: 6px;
-                        Icon { y: 9px; name: "print"; size: 15px; tint: root.has-errors ? Theme.text-muted : Theme.accent-ink; }
-                        Text { text: "Cetak HTML"; font-size: 12px; font-weight: 700; color: root.has-errors ? Theme.text-muted : Theme.accent-ink; vertical-alignment: center; }
-                    }
-                    TouchArea {
-                        enabled: !root.has-errors;
-                        mouse-cursor: pointer;
+                    // Primary Cetak HTML button
+                    DownloadActionChip {
+                        horizontal-stretch: 0;
+                        label: "Cetak HTML";
+                        done-label: "Terunduh";
+                        icon-name: "print";
+                        primary: true;
+                        chip-enabled: !root.has-errors;
                         clicked => { root.print-html(); }
                     }
                 }
-            }
 
-            if root.has-errors : Rectangle {
-                border-radius: Theme.r-lg;
-                background: Theme.danger-bg;
-                border-width: 1px;
-                border-color: Theme.danger-border;
-                HorizontalLayout {
-                    padding: 10px;
+                // Mobile Header Stack
+                if !root.is-desktop : VerticalLayout {
                     spacing: 8px;
-                    Icon { y: 1px; name: "shield"; size: 16px; tint: Theme.danger; }
-                    Text {
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "Laporan Kas Bulanan";
+                            font-family: Theme.font-display;
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: Theme.text-main;
+                        }
+                        Text {
+                            text: "Asia/Jakarta (WIB) · saldo berjalan berurutan.";
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 34px;
+                            border-radius: 9px;
+                            background: Theme.surface-2;
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
+                                spacing: 2px;
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    width: 26px; height: 26px; y: 4px;
+                                    border-radius: 6px;
+                                    background: mprev-ta.has-hover ? Theme.surface-3 : transparent;
+                                    Icon { x: 6px; y: 6px; name: "chevron-left"; size: 14px; tint: Theme.text-main; }
+                                    mprev-ta := TouchArea { mouse-cursor: pointer; clicked => { root.month-stepped(-1); } }
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.month-label;
+                                    font-family: Theme.font-mono;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: Theme.text-main;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    width: 26px; height: 26px; y: 4px;
+                                    border-radius: 6px;
+                                    background: mnext-ta.has-hover ? Theme.surface-3 : transparent;
+                                    Icon { x: 6px; y: 6px; name: "chevron-right"; size: 14px; tint: Theme.text-main; }
+                                    mnext-ta := TouchArea { mouse-cursor: pointer; clicked => { root.month-stepped(1); } }
+                                }
+                            }
+                        }
+                        DownloadActionChip {
+                            horizontal-stretch: 0;
+                            compact: true;
+                            icon-name: "download";
+                            chip-height: 34px;
+                            corner-radius: 9px;
+                            idle-bg: Theme.surface-2;
+                            hover-bg: Theme.surface-3;
+                            icon-tint: Theme.text-main;
+                            chip-enabled: !root.has-errors;
+                            clicked => { root.export-csv(); }
+                        }
+                        DownloadActionChip {
+                            horizontal-stretch: 0;
+                            compact: true;
+                            primary: true;
+                            icon-name: "print";
+                            chip-height: 34px;
+                            corner-radius: 9px;
+                            chip-enabled: !root.has-errors;
+                            clicked => { root.print-html(); }
+                        }
+                    }
+                }
+
+                if root.has-errors : Rectangle {
+                    border-radius: 10px;
+                    background: Theme.danger-bg;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        Icon { y: 1px; name: "shield"; size: 16px; tint: Theme.danger; }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.error-summary;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: Theme.danger;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Desktop: 4 borderless summary tiles in a row
+                if root.is-desktop : HorizontalLayout {
+                    spacing: 10px;
+                    for item in [
+                        { label: "Saldo Awal", val: root.opening-text, tone: 0 },
+                        { label: "Pemasukan", val: root.income-text, tone: 1 },
+                        { label: "Pengeluaran", val: root.expense-text, tone: 0 },
+                        { label: "Saldo Akhir", val: root.closing-text, tone: 2 },
+                    ] : Rectangle {
                         horizontal-stretch: 1;
-                        text: root.error-summary;
-                        font-size: 12px;
-                        font-weight: 700;
-                        color: Theme.danger;
-                        wrap: word-wrap;
+                        height: 62px;
+                        border-radius: 11px;
+                        background: Theme.surface-2;
+                        VerticalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            alignment: center;
+                            spacing: 4px;
+                            Text { text: item.label; font-size: 11.5px; font-weight: 500; color: Theme.text-muted; }
+                            Text {
+                                text: Theme.privacy-mode ? "Rp ••••••" : item.val;
+                                font-family: Theme.font-mono;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                color: item.tone == 1 ? Theme.income-strong : (item.tone == 2 ? Theme.accent-strong : Theme.text-main);
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+
+                // Mobile: 2×2 borderless summary tiles
+                if !root.is-desktop : VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 54px;
+                            border-radius: 10px;
+                            background: Theme.surface-2;
+                            VerticalLayout {
+                                padding: 10px; alignment: center; spacing: 2px;
+                                Text { text: "Saldo Awal"; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
+                                Text { text: Theme.privacy-mode ? "Rp •••" : root.opening-text; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: Theme.text-main; overflow: elide; }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 54px;
+                            border-radius: 10px;
+                            background: Theme.surface-2;
+                            VerticalLayout {
+                                padding: 10px; alignment: center; spacing: 2px;
+                                Text { text: "Saldo Akhir"; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
+                                Text { text: Theme.privacy-mode ? "Rp •••" : root.closing-text; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: Theme.accent-strong; overflow: elide; }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 54px;
+                            border-radius: 10px;
+                            background: Theme.surface-2;
+                            VerticalLayout {
+                                padding: 10px; alignment: center; spacing: 2px;
+                                Text { text: "Pemasukan"; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
+                                Text { text: Theme.privacy-mode ? "Rp •••" : root.income-text; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: Theme.income-strong; overflow: elide; }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 54px;
+                            border-radius: 10px;
+                            background: Theme.surface-2;
+                            VerticalLayout {
+                                padding: 10px; alignment: center; spacing: 2px;
+                                Text { text: "Pengeluaran"; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
+                                Text { text: Theme.privacy-mode ? "Rp •••" : root.expense-text; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: Theme.text-main; overflow: elide; }
+                            }
+                        }
                     }
                 }
             }
 
-            // 4 Summary Tiles
-            HorizontalLayout {
-                spacing: 10px;
-                for item in [
-                    { label: "Saldo Awal", val: root.opening-text, tone: 0 },
-                    { label: "Pemasukan", val: root.income-text, tone: 1 },
-                    { label: "Pengeluaran", val: root.expense-text, tone: 0 },
-                    { label: "Saldo Akhir", val: root.closing-text, tone: 2 },
-                ] : Rectangle {
-                    horizontal-stretch: 1;
-                    height: 60px;
-                    border-radius: Theme.r-xl;
-                    background: Theme.surface-2;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    VerticalLayout {
-                        padding: 10px;
+            // ── DESKTOP: Unified Ledger Table ───────────────────────────────
+            if root.is-desktop : Rectangle { height: 1px; background: Theme.border.with-alpha(0.6); }
+
+            if root.is-desktop : VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                Rectangle {
+                    height: 36px;
+                    background: Theme.surface-2.with-alpha(0.55);
+                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border.with-alpha(0.55); }
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: 8px;
+                        Text { width: 28px; text: "NO"; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 600; letter-spacing: 0.7px; color: Theme.text-faint; vertical-alignment: center; }
+                        Text { width: 92px; text: "TANGGAL"; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 600; letter-spacing: 0.7px; color: Theme.text-faint; vertical-alignment: center; }
+                        Text { horizontal-stretch: 1; text: "KETERANGAN"; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 600; letter-spacing: 0.7px; color: Theme.text-faint; vertical-alignment: center; }
+                        Text { width: 96px; text: "MASUK"; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 600; letter-spacing: 0.7px; color: Theme.text-faint; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: 96px; text: "KELUAR"; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 600; letter-spacing: 0.7px; color: Theme.text-faint; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { width: 106px; text: "SALDO"; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 600; letter-spacing: 0.7px; color: Theme.text-faint; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+                }
+
+                if root.rows.length == 0 : VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 32px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 10px;
+                    alignment: center;
+                    HorizontalLayout {
                         alignment: center;
-                        spacing: 3px;
-                        Text { text: item.label; font-size: 10.5px; font-weight: 600; color: Theme.text-muted; }
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 13px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.6);
+                            Icon { x: 12px; y: 12px; name: "report"; size: 20px; tint: Theme.text-muted; }
+                        }
+                    }
+                    Text {
+                        text: "Belum ada mutasi di periode " + root.month-label;
+                        font-family: Theme.font-display;
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: Theme.text-main;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Gunakan tombol bulan di atas untuk meninjau periode buku kas lainnya.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                for r in root.rows : Rectangle {
+                    height: 48px;
+                    background: r-ta.has-hover ? Theme.surface-2.with-alpha(0.45) : transparent;
+                    animate background { duration: Theme.t-fast; }
+                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border.with-alpha(0.45); }
+                    r-ta := TouchArea {}
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: 8px;
+                        Text { width: 28px; text: r.no; font-family: Theme.font-mono; font-size: 11.5px; color: Theme.text-faint; vertical-alignment: center; }
+                        VerticalLayout {
+                            width: 92px;
+                            alignment: center;
+                            Text { text: r.date-text; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.text-main; }
+                            Text { text: r.time-text; font-family: Theme.font-mono; font-size: 10.5px; color: Theme.text-faint; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: r.keterangan != "" ? r.keterangan : r.kategori-name; font-size: 13px; font-weight: 600; color: Theme.text-main; overflow: elide; }
+                            Text {
+                                text: r.kategori-name + (r.anggota-name != "" ? " · " + r.anggota-name : "") + " · " + r.id-transaksi;
+                                font-size: 11.5px; color: Theme.text-muted; overflow: elide;
+                            }
+                        }
                         Text {
-                            text: Theme.privacy-mode ? "Rp ••••••" : item.val;
-                            font-family: Theme.font-mono;
-                            font-size: 13.5px;
-                            font-weight: 800;
-                            color: item.tone == 1 ? Theme.income : (item.tone == 2 ? Theme.accent-strong : Theme.text-main);
+                            width: 96px;
+                            text: Theme.privacy-mode && r.inflow-text != "—" ? "Rp •••" : r.inflow-text;
+                            font-family: Theme.font-mono; font-size: 12px; font-weight: 600;
+                            color: r.inflow-text == "—" ? Theme.text-faint : Theme.income-strong;
+                            horizontal-alignment: right; vertical-alignment: center;
+                        }
+                        // Strictly neutral Theme.text-main + true minus for outflow
+                        Text {
+                            width: 96px;
+                            text: Theme.privacy-mode && r.outflow-text != "—" ? "Rp •••" : r.outflow-text;
+                            font-family: Theme.font-mono; font-size: 12px; font-weight: 600;
+                            color: r.outflow-text == "—" ? Theme.text-faint : Theme.text-main;
+                            horizontal-alignment: right; vertical-alignment: center;
+                        }
+                        Text {
+                            width: 106px;
+                            text: Theme.privacy-mode ? "Rp •••" : r.balance-text;
+                            font-family: Theme.font-mono; font-size: 12px; font-weight: 600;
+                            color: Theme.text-main;
+                            horizontal-alignment: right; vertical-alignment: center;
                         }
                     }
                 }
@@ -175,86 +423,104 @@ export component CashReportView inherits VerticalLayout {
         }
     }
 
-    // ── Report Ledger Table ────────────────────────────────────────────────
-    KineticCard {
+    // ── MOBILE: Stacked Ledger Cards ───────────────────────────────────────
+    if !root.is-desktop && root.rows.length == 0 : KineticCard {
         entered: root.cascade-entered;
         stagger-index: 1;
-
         VerticalLayout {
-            padding: 0px;
-
-            Rectangle {
-                height: 36px;
-                background: Theme.surface-2;
-                HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 14px;
-                    spacing: 8px;
-                    Text { width: 26px; text: "NO"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; color: Theme.text-faint; vertical-alignment: center; }
-                    Text { width: 88px; text: "TANGGAL"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; color: Theme.text-faint; vertical-alignment: center; }
-                    Text { horizontal-stretch: 1; text: "KETERANGAN"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; color: Theme.text-faint; vertical-alignment: center; }
-                    Text { width: 92px; text: "MASUK"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; color: Theme.text-faint; horizontal-alignment: right; vertical-alignment: center; }
-                    Text { width: 92px; text: "KELUAR"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; color: Theme.text-faint; horizontal-alignment: right; vertical-alignment: center; }
-                    Text { width: 100px; text: "SALDO"; font-family: Theme.font-mono; font-size: 10px; font-weight: 700; color: Theme.text-faint; horizontal-alignment: right; vertical-alignment: center; }
+            padding: 24px;
+            spacing: 8px;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 42px;
+                    height: 42px;
+                    border-radius: 12px;
+                    background: Theme.surface-2;
+                    border-width: 1px;
+                    border-color: Theme.border.with-alpha(0.6);
+                    Icon { x: 11px; y: 11px; name: "report"; size: 20px; tint: Theme.text-muted; }
                 }
             }
-
-            if root.rows.length == 0 : Rectangle {
-                height: 100px;
-                Text {
-                    text: "Tidak ada transaksi pada periode " + root.month-label + ".";
-                    font-size: 13px;
-                    color: Theme.text-muted;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            Text {
+                text: "Belum ada mutasi di periode " + root.month-label;
+                font-family: Theme.font-display;
+                font-size: 13.5px;
+                font-weight: 700;
+                color: Theme.text-main;
+                horizontal-alignment: center;
+                wrap: word-wrap;
             }
+            Text {
+                text: "Pilih bulan lain untuk melihat buku kas.";
+                font-size: 11.5px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
 
-            for r in root.rows : Rectangle {
-                height: 46px;
-                background: transparent;
-                Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; }
+    if !root.is-desktop : VerticalLayout {
+        spacing: 8px;
+        for r[idx] in root.rows : KineticCard {
+            entered: root.cascade-entered;
+            stagger-index: min(idx + 1, 6);
+            corner-radius: 14px;
+            VerticalLayout {
+                padding: 13px;
+                spacing: 8px;
                 HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 14px;
                     spacing: 8px;
-                    Text { width: 26px; text: r.no; font-family: Theme.font-mono; font-size: 11px; color: Theme.text-faint; vertical-alignment: center; }
-                    VerticalLayout {
-                        width: 88px;
-                        alignment: center;
-                        Text { text: r.date-text; font-family: Theme.font-mono; font-size: 11px; font-weight: 600; color: Theme.text-main; }
-                        Text { text: r.time-text; font-family: Theme.font-mono; font-size: 10px; color: Theme.text-faint; }
-                    }
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        alignment: center;
-                        Text { text: r.keterangan != "" ? r.keterangan : r.kategori-name; font-size: 12px; font-weight: 700; color: Theme.text-main; overflow: elide; }
+                        spacing: 2px;
                         Text {
-                            text: r.kategori-name + (r.anggota-name != "" ? " · " + r.anggota-name : "") + " · " + r.id-transaksi;
-                            font-size: 10.5px; color: Theme.text-muted; overflow: elide;
+                            text: r.keterangan != "" ? r.keterangan : r.kategori-name;
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.text-main;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: r.date-text + " · " + r.time-text + " · " + r.kategori-name;
+                            font-size: 10.5px;
+                            color: Theme.text-muted;
+                            overflow: elide;
                         }
                     }
                     Text {
-                        width: 92px;
-                        text: Theme.privacy-mode && r.inflow-text != "—" ? "Rp •••" : r.inflow-text;
-                        font-family: Theme.font-mono; font-size: 11.5px; font-weight: 700;
-                        color: r.inflow-text == "—" ? Theme.text-faint : Theme.income;
-                        horizontal-alignment: right; vertical-alignment: center;
+                        horizontal-stretch: 0;
+                        text: r.inflow-text != "—"
+                            ? (Theme.privacy-mode ? "Rp •••" : r.inflow-text)
+                            : (Theme.privacy-mode ? "Rp •••" : r.outflow-text);
+                        font-family: Theme.font-mono;
+                        font-size: 12.5px;
+                        font-weight: 700;
+                        color: r.inflow-text != "—" ? Theme.income-strong : Theme.text-main;
+                        vertical-alignment: center;
                     }
-                    // Strictly neutral Theme.text-main + true minus for outflow
+                }
+                Rectangle { height: 1px; background: Theme.border.with-alpha(0.45); }
+                HorizontalLayout {
                     Text {
-                        width: 92px;
-                        text: Theme.privacy-mode && r.outflow-text != "—" ? "Rp •••" : r.outflow-text;
-                        font-family: Theme.font-mono; font-size: 11.5px; font-weight: 700;
-                        color: r.outflow-text == "—" ? Theme.text-faint : Theme.text-main;
-                        horizontal-alignment: right; vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        text: "#" + r.no + " · " + r.id-transaksi + (r.anggota-name != "" ? " · " + r.anggota-name : "");
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        color: Theme.text-faint;
+                        overflow: elide;
+                        vertical-alignment: center;
                     }
                     Text {
-                        width: 100px;
-                        text: Theme.privacy-mode ? "Rp •••" : r.balance-text;
-                        font-family: Theme.font-mono; font-size: 11.5px; font-weight: 800;
+                        horizontal-stretch: 0;
+                        text: "Saldo " + (Theme.privacy-mode ? "Rp •••" : r.balance-text);
+                        font-family: Theme.font-mono;
+                        font-size: 11px;
+                        font-weight: 600;
                         color: Theme.text-main;
-                        horizontal-alignment: right; vertical-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
             }

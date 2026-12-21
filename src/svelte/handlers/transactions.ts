@@ -9,7 +9,7 @@ import type { ArusTipe, Transaksi } from '../../types/finkas';
  * the payload is queued in IndexedDB and replayed later.
  */
 
-import { NAMA_BULAN, DEFAULT_MONTHLY_FEE } from "finkas/core/config";
+import { NAMA_BULAN, resolveMonthlyFee } from "finkas/core/config";
 import { getState, addTransaction, getIsAdminSession, getActiveGroupId, saveCache, notifyStateChange } from "finkas/core/state";
 import { billingPeriod } from "finkas/core/dues";
 import { getInput, getSelect, requiredField, formatRp, showToast, showDatabaseToast, getRawNominal, dateInputToIso, isoToDateInput } from "finkas/core/utils";
@@ -48,7 +48,7 @@ interface EditedTransaction {
   timestamp?: string;
 }
 
-const DEFAULT_FEE_DISPLAY = new Intl.NumberFormat("id-ID").format(DEFAULT_MONTHLY_FEE);
+const defaultFeeDisplay = () => new Intl.NumberFormat("id-ID").format(resolveMonthlyFee(getState().monthlyFee));
 
 const setTrxText = (id: string, text: string) => {
   const node = document.getElementById(id);
@@ -106,7 +106,7 @@ export const bukaModalTransaksi = (selection?: { month: number; year: number; am
   updateCounterOps();
 
   requiredField("iuran-nominal").value = selection
-    ? new Intl.NumberFormat("id-ID").format(selection.amount) : DEFAULT_FEE_DISPLAY;
+    ? new Intl.NumberFormat("id-ID").format(selection.amount) : defaultFeeDisplay();
   if (selection) {
     const selectedMembers = new Set(selection.memberIds);
     (document.querySelectorAll(".chk-iuran:not(:disabled)") as NodeListOf<HTMLInputElement>).forEach((input) => {
@@ -257,7 +257,7 @@ export const submitIuran = async (e: Event) => {
               rerenderAfterLedgerChange();
               renderCheckboxIuran();
               const nomInput = getInput("iuran-nominal");
-              if (nomInput) nomInput.value = DEFAULT_FEE_DISPLAY;
+              if (nomInput) nomInput.value = defaultFeeDisplay();
             } else {
               applyIuranOptimistically(
                 arrIdAnggota.filter((id) => !skipped.includes(id)),
@@ -302,7 +302,7 @@ const applyIuranOptimistically = (ids: string[], idKategori: string, bulan: stri
   rerenderAfterLedgerChange();
   renderCheckboxIuran();
   const nomInput = getInput("iuran-nominal");
-  if (nomInput) nomInput.value = DEFAULT_FEE_DISPLAY;
+  if (nomInput) nomInput.value = defaultFeeDisplay();
 };
 
 /**

@@ -1,4 +1,5 @@
-import { getState, getIsAdminSession, getActiveGroupId, saveCache } from "finkas/core/state";
+import { parseMonthlyFeeInput, resolveMonthlyFee } from "finkas/core/config";
+import { getState, setState, getIsAdminSession, getActiveGroupId, saveCache } from "finkas/core/state";
 import { isUnsyncedTempId } from "finkas/core/offline";
 import { getInput, getSelect, requiredField, showToast, showDatabaseToast, getInitials } from "finkas/core/utils";
 import { deliverMutation, generateTempId, requestAppRefresh } from "finkas/core/mutation";
@@ -185,6 +186,51 @@ export const saveKasStart = async () => {
     onOnline: (result) => {
       getState().kasStart = result.data?.kasStart ?? key;
       showDatabaseToast('Awal Mulai Kas Diperbarui', `Grup menagih iuran sejak ${key}.`);
+    }
+  });
+};
+
+/* ── Monthly fee (aturan nominal uang kas) ───────────────────────── */
+
+/** Populate the monthly-fee numeric input from state. */
+export const populateMonthlyFeeInput = () => {
+  const el = getInput('input-monthly-fee');
+  if (!el) return;
+  el.value = String(resolveMonthlyFee(getState().monthlyFee));
+};
+
+export const saveMonthlyFee = async () => {
+  const targetGroupId = requireMasterAdminContext();
+  if (!targetGroupId) return;
+  const el = getInput('input-monthly-fee');
+  const parsed = parseMonthlyFeeInput(el?.value ?? '');
+  if ('error' in parsed) {
+    showToast(parsed.error, 'error');
+    return;
+  }
+  const fee = parsed.value;
+  const formatted = `Rp${fee.toLocaleString('id-ID')}`;
+
+  confirmMasterMutation({
+    targetGroupId,
+    dialog: {
+      title: 'Ubah Nominal Uang Kas?',
+      message: `Tarif iuran bulanan grup akan diubah menjadi ${formatted}/bulan untuk perhitungan tunggakan & pelunasan. Simpan ke database?`,
+      icon: 'ph-fill ph-coins',
+      confirmText: 'Ya, Simpan'
+    },
+    payload: { action: 'setMonthlyFee', groupId: targetGroupId, monthlyFee: fee },
+    errorMessage: 'Gagal menyimpan nominal uang kas.',
+    onOffline: () => {
+      setState({ monthlyFee: fee });
+      showDatabaseToast('Nominal Kas Disimpan (Offline)', `Tarif ${formatted}/bulan akan disinkronkan saat online.`);
+    },
+    onOnline: (result) => {
+      const nextFee = resolveMonthlyFee(result.data?.monthlyFee ?? fee);
+      setState({ monthlyFee: nextFee });
+      saveCache(targetGroupId);
+      populateMonthlyFeeInput();
+      showDatabaseToast('Nominal Uang Kas Diperbarui', `Tarif iuran bulanan sekarang ${formatted}/bulan.`);
     }
   });
 };
@@ -416,6 +462,7 @@ export const openKelolaMasterModal = () => {
   renderMasterKategoriTable();
   renderSkippedMonthsList();
   populateKasStartInput();
+  populateMonthlyFeeInput();
   syncMasterTabCounts();
   openModal('modal-kelola-master');
 };

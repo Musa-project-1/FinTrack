@@ -2,6 +2,7 @@ import {
   confirmAction, getCachedRuntimeInfo, isNativeApp, nativeAutoBackupGetConfig, nativeAutoBackupRun, nativeOfflineList, nativeSaveText
 } from 'finkas/core/native-bridge';
 import type { SnapshotEnvelope } from '../../types/finkas';
+import { parseMonthlyFeeInput } from 'finkas/core/config';
 import { normalizePaymentAccount, validatePaymentAccount } from 'finkas/core/payment-account';
 /**
  * @module handlers/backup
@@ -189,6 +190,7 @@ export const restoreJSONBackup = (file: File) => {
         transaksi,
         skippedMonths,
         kasStart,
+        monthlyFee,
         paymentAccount,
         attachments,
         operations
@@ -208,6 +210,14 @@ export const restoreJSONBackup = (file: File) => {
       }
       if (kasStart !== undefined && kasStart !== null && typeof kasStart !== 'string') {
         return showToast('Format tanggal mulai kas di file backup tidak valid.', 'error');
+      }
+      let normalizedMonthlyFee: number | undefined;
+      if (monthlyFee !== undefined && monthlyFee !== null && monthlyFee !== '') {
+        const parsedFee = parseMonthlyFeeInput(monthlyFee);
+        if ('error' in parsedFee) {
+          return showToast(`Nominal iuran bulanan di file backup tidak valid: ${parsedFee.error}`, 'error');
+        }
+        normalizedMonthlyFee = parsedFee.value;
       }
 
       const safeKategori = Array.isArray(kategori) ? kategori : [];
@@ -354,6 +364,7 @@ export const restoreJSONBackup = (file: File) => {
           transaksi,
           skippedMonths: safeSkipped,
           kasStart: typeof kasStart === 'string' ? kasStart : '',
+          ...(normalizedMonthlyFee !== undefined ? { monthlyFee: normalizedMonthlyFee } : {}),
           ...(normalizedPaymentAccount && srcGid === targetGid ? { paymentAccount: normalizedPaymentAccount } : {}),
           attachments: safeAttachments,
           operations: safeOperations

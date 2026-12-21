@@ -5,8 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::accounting::parse_jakarta_timestamp;
 use crate::models::{
-    Anggota, LedgerState, Transaksi, DEFAULT_MONTHLY_FEE, GROUP_START_MONTH, GROUP_START_YEAR,
-    NAMA_BULAN,
+    Anggota, LedgerState, Transaksi, GROUP_START_MONTH, GROUP_START_YEAR, NAMA_BULAN,
 };
 
 fn wib_offset() -> FixedOffset {
@@ -181,8 +180,8 @@ impl DuesLedger {
     }
 
     pub fn compute_default(state: &LedgerState, year_filter: Option<i32>) -> Self {
-        Self::compute(state, Utc::now(), year_filter, DEFAULT_MONTHLY_FEE)
-            .expect("default monthly fee is positive")
+        Self::compute(state, Utc::now(), year_filter, state.effective_monthly_fee())
+            .expect("effective monthly fee is positive")
     }
 
     pub fn get_month(&self, member: &Anggota, month_index: usize, period_year: i32) -> DuesMonth {
@@ -296,7 +295,7 @@ pub fn member_total_contribution(transaksi: &[Transaksi], member_id: &str) -> i6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{Anggota, LedgerState, Transaksi};
+    use crate::models::{Anggota, LedgerState, Transaksi, DEFAULT_MONTHLY_FEE};
 
     fn dt(rfc3339: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(rfc3339).unwrap().to_utc()

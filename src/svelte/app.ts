@@ -15,7 +15,7 @@ import { fetchInitialData } from "finkas/core/api";
 import { showToast, setConnectionStatus, isOnline } from "finkas/core/utils";
 import { syncOfflineTransactions, countQueuedTransactions } from "finkas/core/offline";
 import { initAnalytics } from "finkas/core/analytics";
-import { GA_MEASUREMENT_ID, GROUP_OPEN_KEY, ACTIVE_GROUP_NAME_KEY } from "finkas/core/config";
+import { GA_MEASUREMENT_ID, GROUP_OPEN_KEY, ACTIVE_GROUP_NAME_KEY, resolveMonthlyFee } from "finkas/core/config";
 import { initSyncEvents, initSync, destroySync, notifySynced, setSyncBadge } from "finkas/core/sync";
 import {
   applyTheme, watchSystemTheme, applyHeaderStatsPreference,
@@ -111,6 +111,7 @@ const loadWorkspace = async (forceRemote = false, isUserInitiated = false): Prom
         transaksi: resJSON.data.transaksi || [],
         skippedMonths: resJSON.data.settings?.skippedMonths || [],
         kasStart: resJSON.data.settings?.kasStart || '',
+        monthlyFee: resolveMonthlyFee(resJSON.data.settings?.monthlyFee),
         paymentAccount: resJSON.data.settings?.paymentAccount || null
       });
       saveCache(group);

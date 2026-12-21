@@ -1,15 +1,23 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../tokens.slint";
 import { Icon } from "../icons.slint";
-import { LiquidSaveButton, LunasSealBadge } from "../motion.slint";
-import { SimpleOption } from "types.slint";
+import { FinkasInput, LiquidSaveButton, WaActionChip } from "../motion.slint";
+import { DuesCellItem, MemberTrxItem, PriorityMemberItem, SimpleOption } from "types.slint";
 
 export component RightInspector inherits Rectangle {
-    // "theme" | "receipt" | "member" | "edit-trx" | "composer"
+    // "priorities" | "theme" | "receipt" | "member" | "edit-trx" | "composer"
     in property <string> mode: "theme";
+    in property <bool> is-desktop: true;
+    in property <int> dues-year: 2026;
     in property <bool> is-admin: false;
     in property <bool> kasi-visible: true;
     in property <int> liquid-save-state: 0;
+
+    // Priorities cockpit props
+    in property <[PriorityMemberItem]> priority-members: [];
+    in property <int> unpaid-member-count: 0;
+    in property <string> total-arrears-text: "Rp 0";
+    in property <int> pending-queue-count: 0;
 
     // Receipt mode props
     in property <string> rec-id: "";
@@ -23,15 +31,20 @@ export component RightInspector inherits Rectangle {
     in property <string> rec-keterangan: "";
     in property <bool> rec-has-attachment: false;
     in property <string> rec-attachment-name: "";
+    in property <image> rec-attachment-image;
+    in property <bool> rec-has-preview-image: false;
 
-    // Member mode props
+    // Member mode props (Passbook)
     in property <string> mem-id: "";
     in property <string> mem-name: "";
+    in property <string> mem-initials: "";
     in property <string> mem-wa: "";
     in property <string> mem-lifetime: "";
     in property <string> mem-paid-year: "";
     in property <string> mem-arrears: "";
     in property <int> mem-unpaid-months: 0;
+    in property <[DuesCellItem]> mem-cells: [];
+    in property <[MemberTrxItem]> mem-transactions: [];
 
     // Composer / Edit shared form props
     in-out property <bool> form-is-bulk: false;
@@ -65,176 +78,576 @@ export component RightInspector inherits Rectangle {
     callback upload-attachment();
     callback download-attachment();
     callback delete-attachment();
+    callback open-attachment-lightbox();
     callback begin-edit-receipt();
     callback request-delete-receipt();
     // Member actions
     callback copy-member-wa();
     callback copy-self-pay-draft();
     callback quick-pay-member();
+    callback member-cell-clicked(string, int, int, int);
+    callback member-trx-clicked(string);
+    // Priorities cockpit actions
+    callback quickpay-priority(string, int, int);
+    callback open-priority-member(string);
+    callback open-composer-tab(int, bool);
+    callback open-dues-reminder();
+    callback open-cash-report();
+    callback sync-offline-now();
     // Form submit
     callback submit-composer();
     callback submit-edit-trx();
 
-    width: 304px;
-    background: Theme.surface-translucent;
+    property <[string]> month-names: ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+
+    background: root.is-desktop ? Theme.surface : Theme.surface;
+    border-top-left-radius: root.is-desktop ? 0px : 20px;
+    border-top-right-radius: root.is-desktop ? 0px : 20px;
+    clip: !root.is-desktop;
     animate background { duration: Theme.t-color; }
 
-    Rectangle {
+    if root.is-desktop : Rectangle {
         x: 0px;
         width: 1px;
         height: parent.height;
-        background: Theme.border;
+        background: Theme.border.with-alpha(0.55);
+    }
+
+    // Swallow clicks on sheet padding/empty areas so backdrop never dismisses accidentally
+    if !root.is-desktop : TouchArea {
+        width: 100%;
+        height: 100%;
     }
 
     VerticalLayout {
-        padding: 14px;
-        spacing: 12px;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: root.is-desktop ? 14px : 10px;
+        padding-bottom: root.is-desktop ? 14px : 18px;
+        spacing: 14px;
 
-        // Top bar
+        // Mobile bottom-sheet grab handle
+        if !root.is-desktop : Rectangle {
+            height: 4px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 40px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.border-strong.with-alpha(0.6);
+                }
+            }
+        }
+
+        // Quiet header bar
         HorizontalLayout {
+            vertical-stretch: 0;
             spacing: 6px;
             Text {
                 horizontal-stretch: 1;
-                text: root.mode == "receipt" ? "Bukti Transaksi"
-                    : root.mode == "member" ? "Detail Anggota"
+                text: root.mode == "priorities" ? "Prioritas Bendahara"
+                    : root.mode == "receipt" ? "Bukti Transaksi"
+                    : root.mode == "member" ? "Buku Iuran Anggota"
                     : root.mode == "edit-trx" ? "Edit Transaksi"
                     : root.mode == "composer" ? "Catat Transaksi"
                     : "Inspektor & Tema";
+                font-family: Theme.font-display;
                 font-size: 13.5px;
-                font-weight: 800;
+                font-weight: 700;
+                letter-spacing: -0.2px;
                 color: Theme.text-main;
                 vertical-alignment: center;
+                overflow: elide;
             }
-            if root.mode != "theme" : Rectangle {
-                height: 24px;
-                border-radius: Theme.r-sm;
+            if root.is-desktop && root.is-admin : Rectangle {
+                horizontal-stretch: 0;
+                height: 26px;
+                border-radius: 7px;
                 background: Theme.surface-2;
-                border-width: 1px;
-                border-color: Theme.border;
                 HorizontalLayout {
-                    padding-left: 7px; padding-right: 7px;
-                    Text { text: "Tema"; font-size: 10.5px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                    padding: 2px;
+                    spacing: 2px;
+                    Rectangle {
+                        border-radius: 5px;
+                        background: root.mode == "priorities" ? Theme.surface : transparent;
+                        border-width: root.mode == "priorities" ? 1px : 0px;
+                        border-color: Theme.border.with-alpha(0.75);
+                        HorizontalLayout {
+                            padding-left: 7px; padding-right: 7px;
+                            Text {
+                                text: "Prioritas";
+                                font-size: 10.5px;
+                                font-weight: root.mode == "priorities" ? 700 : 500;
+                                color: root.mode == "priorities" ? Theme.accent-strong : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.switch-mode("priorities"); } }
+                    }
+                    Rectangle {
+                        border-radius: 5px;
+                        background: root.mode == "theme" ? Theme.surface : transparent;
+                        border-width: root.mode == "theme" ? 1px : 0px;
+                        border-color: Theme.border.with-alpha(0.75);
+                        HorizontalLayout {
+                            padding-left: 7px; padding-right: 7px;
+                            Text {
+                                text: "Tema";
+                                font-size: 10.5px;
+                                font-weight: root.mode == "theme" ? 700 : 500;
+                                color: root.mode == "theme" ? Theme.accent-strong : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.switch-mode("theme"); } }
+                    }
                 }
-                TouchArea { mouse-cursor: pointer; clicked => { root.switch-mode("theme"); } }
+            }
+            if root.is-desktop && !root.is-admin && root.mode != "theme" : Rectangle {
+                horizontal-stretch: 0;
+                height: 26px;
+                border-radius: 7px;
+                background: th-ta.has-hover ? Theme.surface-2 : transparent;
+                border-width: 0px;
+                animate background { duration: Theme.t-fast; }
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px;
+                    Text { text: "Tema"; font-size: 11px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                }
+                th-ta := TouchArea { mouse-cursor: pointer; clicked => { root.switch-mode("theme"); } }
             }
             Rectangle {
-                width: 24px; height: 24px;
-                border-radius: Theme.r-sm;
+                horizontal-stretch: 0;
+                width: 28px; height: 28px;
+                border-radius: 8px;
                 background: ic-ta.has-hover ? Theme.surface-2 : transparent;
-                Icon { x: 5px; y: 5px; name: "close"; size: 14px; tint: Theme.text-muted; }
+                animate background { duration: Theme.t-fast; }
+                Icon { x: 7px; y: 7px; name: "close"; size: 14px; tint: Theme.text-muted; }
                 ic-ta := TouchArea { mouse-cursor: pointer; clicked => { root.close-requested(); } }
             }
         }
 
         ScrollView {
             vertical-stretch: 1;
-            content-width: 274px;
+            content-width: self.visible-width;
 
             VerticalLayout {
-                spacing: 12px;
+                spacing: 14px;
                 padding-bottom: 24px;
+                alignment: start;
+
+                // ── MODE 0: PRIORITIES COCKPIT (Gaya B) ─────────────────────
+                if root.mode == "priorities" : VerticalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    vertical-stretch: 0;
+
+                    // Offline queue amber banner
+                    if root.pending-queue-count > 0 : Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: 12px;
+                        background: Theme.warning-bg;
+                        border-width: 1px;
+                        border-color: Theme.warning-border;
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            Icon {
+                                y: (parent.height - self.height) / 2;
+                                name: "cloud";
+                                size: 15px;
+                                tint: Theme.warning;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.pending-queue-count + " antrean offline menunggu";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.warning;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                y: (parent.height - self.height) / 2;
+                                height: 26px;
+                                border-radius: 7px;
+                                background: sy-ta.has-hover ? Theme.surface : Theme.surface.with-alpha(0.85);
+                                border-width: 1px;
+                                border-color: Theme.warning-border;
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px;
+                                    Text {
+                                        text: "Sinkron";
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: Theme.warning;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                sy-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.sync-offline-now(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Summary header
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: "PRIORITAS TAGIHAN";
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            letter-spacing: 0.7px;
+                            color: Theme.text-faint;
+                        }
+                        Text {
+                            text: Theme.privacy-mode
+                                ? (root.unpaid-member-count + " menunggak · Rp ••••••")
+                                : (root.unpaid-member-count + " menunggak · " + root.total-arrears-text);
+                            font-family: Theme.font-mono;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: root.unpaid-member-count > 0 ? Theme.warning : Theme.income-strong;
+                        }
+                    }
+
+                    // Empty emerald state
+                    if root.priority-members.length == 0 : Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: 14px;
+                        background: Theme.income-bg;
+                        border-width: 1px;
+                        border-color: Theme.income-border;
+                        VerticalLayout {
+                            padding: 16px;
+                            alignment: center;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                alignment: center;
+                                Icon { name: "check-circle"; size: 22px; tint: Theme.income-strong; }
+                            }
+                            Text {
+                                text: "Semua anggota lunas untuk tahun ini!";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.income-strong;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Up to 8 priority member cards
+                    if root.priority-members.length > 0 : VerticalLayout {
+                        spacing: 7px;
+                        for p[pidx] in root.priority-members : Rectangle {
+                            visible: pidx < 8;
+                            height: pidx < 8 ? 58px : 0px;
+                            border-radius: 12px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.45);
+                            clip: true;
+
+                            if pidx < 8 : HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 9px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: transparent;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: p.member-name;
+                                            font-size: 12.5px;
+                                            font-weight: 700;
+                                            color: pm-name-ta.has-hover ? Theme.accent-strong : Theme.text-main;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: (Theme.privacy-mode ? "Rp •••" : p.arrears-text) + " · " + p.unpaid-months + " bln";
+                                            font-family: Theme.font-mono;
+                                            font-size: 10.5px;
+                                            font-weight: 500;
+                                            color: Theme.warning;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    pm-name-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-priority-member(p.member-id); }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    y: (parent.height - self.height) / 2 + (lp-ta.pressed ? 1px : 0px);
+                                    height: 28px;
+                                    border-radius: 8px;
+                                    background: lp-ta.has-hover ? Theme.income-strong : Theme.income-bg;
+                                    border-width: 1px;
+                                    border-color: Theme.income-border;
+                                    animate background { duration: Theme.t-fast; }
+                                    HorizontalLayout {
+                                        padding-left: 9px; padding-right: 9px;
+                                        Text {
+                                            text: "Lunasi " + p.next-month-short;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            color: lp-ta.has-hover ? #FFFFFF : Theme.income-strong;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    lp-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.quickpay-priority(p.member-id, p.next-month-index, p.year); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Aksi Cepat Bendahara 2x2 grid
+                    VerticalLayout {
+                        spacing: 7px;
+                        Text {
+                            text: "AKSI CEPAT BENDAHARA";
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            letter-spacing: 0.7px;
+                            color: Theme.text-faint;
+                        }
+                        HorizontalLayout {
+                            spacing: 7px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 54px;
+                                border-radius: 11px;
+                                background: qa1-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.45);
+                                animate background { duration: Theme.t-fast; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Icon { name: "users"; size: 15px; tint: Theme.accent-strong; }
+                                    }
+                                    Text { text: "Iuran Massal"; font-size: 11px; font-weight: 600; color: Theme.text-main; horizontal-alignment: center; }
+                                }
+                                qa1-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-composer-tab(0, true); } }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 54px;
+                                border-radius: 11px;
+                                background: qa2-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.45);
+                                animate background { duration: Theme.t-fast; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Icon { name: "arrow-up-right"; size: 15px; tint: Theme.text-main; }
+                                    }
+                                    Text { text: "Pengeluaran"; font-size: 11px; font-weight: 600; color: Theme.text-main; horizontal-alignment: center; }
+                                }
+                                qa2-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-composer-tab(1, false); } }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 7px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 54px;
+                                border-radius: 11px;
+                                background: qa3-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.45);
+                                animate background { duration: Theme.t-fast; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Icon { name: "whatsapp"; size: 15px; tint: Theme.income; }
+                                    }
+                                    Text { text: "Pengingat WA"; font-size: 11px; font-weight: 600; color: Theme.text-main; horizontal-alignment: center; }
+                                }
+                                qa3-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-dues-reminder(); } }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 54px;
+                                border-radius: 11px;
+                                background: qa4-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.45);
+                                animate background { duration: Theme.t-fast; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Icon { name: "report"; size: 15px; tint: Theme.accent-strong; }
+                                    }
+                                    Text { text: "Laporan Kas"; font-size: 11px; font-weight: 600; color: Theme.text-main; horizontal-alignment: center; }
+                                }
+                                qa4-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-cash-report(); } }
+                            }
+                        }
+                    }
+                }
 
                 // ── MODE 1: THEME & KASI ────────────────────────────────────
                 if root.mode == "theme" : VerticalLayout {
                     spacing: 12px;
+                    alignment: start;
+                    vertical-stretch: 0;
 
                     Text {
                         text: "PALET WARNA";
                         font-family: Theme.font-mono;
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
                         color: Theme.text-faint;
                     }
 
-                    HorizontalLayout {
-                        spacing: 6px;
+                    Rectangle {
+                        vertical-stretch: 0;
+                        height: 54px;
                         for p[idx] in [
-                            { name: "Cobalt", color: #0047E0 },
-                            { name: "Terra", color: #C84628 },
-                            { name: "Char", color: #181A20 },
-                            { name: "Indigo", color: #4338CA },
+                            { name: "Cobalt", side: #0C1424, hero: #1D4ED8 },
+                            { name: "Emerald", side: #EBE6DD, hero: #0E6245 },
+                            { name: "Obsidian", side: #F6F8FB, hero: #11131B },
+                            { name: "Indigo", side: #111026, hero: #4338CA },
                         ] : Rectangle {
-                            horizontal-stretch: 1;
-                            height: 48px;
-                            border-radius: Theme.r-lg;
-                            background: Theme.palette-index == idx ? Theme.accent-tint : Theme.surface-2;
+                            x: idx * ((parent.width + 6px) / 4);
+                            y: 0px;
+                            width: max(0px, (parent.width - 18px) / 4);
+                            height: 54px;
+                            border-radius: 10px;
+                            background: Theme.palette-index == idx ? Theme.accent-tint : (pal-ta.has-hover ? Theme.surface-3.with-alpha(0.6) : Theme.surface-2);
                             border-width: Theme.palette-index == idx ? 1.5px : 1px;
-                            border-color: Theme.palette-index == idx ? Theme.accent : Theme.border;
+                            border-color: Theme.palette-index == idx ? Theme.accent : Theme.border.with-alpha(0.45);
+                            animate background, border-color { duration: Theme.t-fast; }
                             VerticalLayout {
                                 alignment: center;
-                                spacing: 4px;
-                                Rectangle {
-                                    x: (parent.width - 14px) / 2;
-                                    width: 14px; height: 14px;
-                                    border-radius: 7px;
-                                    background: p.color;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 14px;
+                                        background: transparent;
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0.5px;
+                                            width: 13px;
+                                            height: 13px;
+                                            border-radius: 6.5px;
+                                            background: p.side;
+                                            border-width: 1px;
+                                            border-color: Theme.border-strong;
+                                        }
+                                        Rectangle {
+                                            x: 9px;
+                                            y: 0.5px;
+                                            width: 13px;
+                                            height: 13px;
+                                            border-radius: 6.5px;
+                                            background: p.hero;
+                                            border-width: 1px;
+                                            border-color: Theme.surface;
+                                        }
+                                    }
                                 }
                                 Text {
                                     text: p.name;
                                     font-size: 10.5px;
-                                    font-weight: 700;
-                                    color: Theme.text-main;
+                                    font-weight: Theme.palette-index == idx ? 700 : 500;
+                                    color: Theme.palette-index == idx ? Theme.accent-strong : Theme.text-main;
                                     horizontal-alignment: center;
                                 }
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.toggle-palette(idx); } }
+                            pal-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-palette(idx); } }
                         }
                     }
 
                     Text {
                         text: "GERAK & VISUAL";
                         font-family: Theme.font-mono;
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
                         color: Theme.text-faint;
                     }
 
-                    for sw[idx] in [
-                        { label: "Mode Gelap", on: Theme.dark-mode },
-                        { label: "Mode Privasi (Mask)", on: Theme.privacy-mode },
-                        { label: "Ambient Aurora", on: Theme.ambient-enabled },
-                        { label: "Gerak Ringan", on: Theme.reduced-motion },
-                        { label: "Kasi Tampil", on: root.kasi-visible },
-                    ] : Rectangle {
-                        height: 36px;
-                        border-radius: Theme.r-lg;
-                        background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: sw.on ? Theme.accent-border : Theme.border;
-                        HorizontalLayout {
-                            padding-left: 10px; padding-right: 10px;
-                            Text {
-                                horizontal-stretch: 1;
-                                text: sw.label;
-                                font-size: 12px;
-                                font-weight: 600;
-                                color: Theme.text-main;
-                                vertical-alignment: center;
-                            }
-                            Rectangle {
-                                y: 9px;
-                                width: 32px; height: 18px;
-                                border-radius: 9px;
-                                background: sw.on ? Theme.accent : Theme.surface-3;
+                    VerticalLayout {
+                        spacing: 6px;
+                        for sw[idx] in [
+                            { label: "Mode Gelap", on: Theme.dark-mode },
+                            { label: "Mode Privasi (Mask)", on: Theme.privacy-mode },
+                            { label: "Ambient Aurora", on: Theme.ambient-enabled },
+                            { label: "Gerak Ringan", on: Theme.reduced-motion },
+                            { label: "Kasi Tampil", on: root.kasi-visible },
+                        ] : Rectangle {
+                            vertical-stretch: 0;
+                            height: 38px;
+                            border-radius: 10px;
+                            background: sw-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : Theme.surface-2;
+                            border-width: 0px;
+                            animate background { duration: Theme.t-fast; }
+                            HorizontalLayout {
+                                padding-left: 12px; padding-right: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: sw.label;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: Theme.text-main;
+                                    vertical-alignment: center;
+                                }
                                 Rectangle {
-                                    x: sw.on ? 16px : 2px;
-                                    y: 2px;
-                                    width: 14px; height: 14px;
-                                    border-radius: 7px;
-                                    background: sw.on ? Theme.accent-ink : Theme.surface;
+                                    y: 9px;
+                                    width: 34px; height: 20px;
+                                    border-radius: 10px;
+                                    background: sw.on ? Theme.accent : Theme.surface-3;
+                                    animate background { duration: Theme.t-fast; }
+                                    Rectangle {
+                                        x: sw.on ? 17px : 3px;
+                                        y: 3px;
+                                        width: 14px; height: 14px;
+                                        border-radius: 7px;
+                                        background: sw.on ? Theme.accent-ink : Theme.surface;
+                                        animate x { duration: Theme.t-fast; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                    }
                                 }
                             }
-                        }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                if (idx == 0) { root.toggle-dark-mode(); }
-                                else if (idx == 1) { root.toggle-privacy-mode(); }
-                                else if (idx == 2) { root.toggle-ambient(); }
-                                else if (idx == 3) { root.toggle-reduced-motion(); }
-                                else { root.kasi-action-hide(); }
+                            sw-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (idx == 0) { root.toggle-dark-mode(); }
+                                    else if (idx == 1) { root.toggle-privacy-mode(); }
+                                    else if (idx == 2) { root.toggle-ambient(); }
+                                    else if (idx == 3) { root.toggle-reduced-motion(); }
+                                    else { root.kasi-action-hide(); }
+                                }
                             }
                         }
                     }
@@ -242,66 +655,204 @@ export component RightInspector inherits Rectangle {
                     Text {
                         text: "AKSI KASI";
                         font-family: Theme.font-mono;
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
                         color: Theme.text-faint;
                     }
-                    HorizontalLayout {
+                    if root.kasi-visible : HorizontalLayout {
+                        vertical-stretch: 0;
                         spacing: 6px;
                         Rectangle {
-                            horizontal-stretch: 1; height: 32px; border-radius: Theme.r-md;
-                            background: Theme.surface-2; border-width: 1px; border-color: Theme.border;
-                            Text { text: "Elus"; font-size: 11.5px; font-weight: 700; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.kasi-action-pet(); } }
+                            horizontal-stretch: 1; height: 34px; border-radius: 9px;
+                            background: k1-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                            border-width: 0px;
+                            animate background { duration: Theme.t-fast; }
+                            Text { text: "Elus"; font-size: 11.5px; font-weight: 600; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
+                            k1-ta := TouchArea { mouse-cursor: pointer; clicked => { root.kasi-action-pet(); } }
                         }
                         Rectangle {
-                            horizontal-stretch: 1; height: 32px; border-radius: Theme.r-md;
-                            background: Theme.surface-2; border-width: 1px; border-color: Theme.border;
-                            Text { text: "Koin"; font-size: 11.5px; font-weight: 700; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.kasi-action-coin(); } }
+                            horizontal-stretch: 1; height: 34px; border-radius: 9px;
+                            background: k2-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                            border-width: 0px;
+                            animate background { duration: Theme.t-fast; }
+                            Text { text: "Koin"; font-size: 11.5px; font-weight: 600; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
+                            k2-ta := TouchArea { mouse-cursor: pointer; clicked => { root.kasi-action-coin(); } }
                         }
                         Rectangle {
-                            horizontal-stretch: 1; height: 32px; border-radius: Theme.r-md;
-                            background: Theme.surface-2; border-width: 1px; border-color: Theme.border;
-                            Text { text: "Salto"; font-size: 11.5px; font-weight: 700; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.kasi-action-flip(); } }
+                            horizontal-stretch: 1; height: 34px; border-radius: 9px;
+                            background: k3-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                            border-width: 0px;
+                            animate background { duration: Theme.t-fast; }
+                            Text { text: "Salto"; font-size: 11.5px; font-weight: 600; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
+                            k3-ta := TouchArea { mouse-cursor: pointer; clicked => { root.kasi-action-flip(); } }
+                        }
+                    }
+                    if !root.kasi-visible : Rectangle {
+                        vertical-stretch: 0;
+                        height: 36px;
+                        border-radius: 10px;
+                        background: pk-ta.has-hover ? Theme.accent-tint.darker(0.05) : Theme.accent-tint;
+                        border-width: 1px;
+                        border-color: Theme.accent-border.with-alpha(0.55);
+                        animate background { duration: Theme.t-fast; }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Icon {
+                                y: (parent.height - self.height) / 2;
+                                name: "sparkle";
+                                size: 14px;
+                                tint: Theme.accent-strong;
+                            }
+                            Text {
+                                text: "Panggil Kasi";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.accent-strong;
+                                vertical-alignment: center;
+                            }
+                        }
+                        pk-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.kasi-action-hide(); }
                         }
                     }
 
                     Text {
-                        text: "Outflow selalu memakai teks netral + minus (−). Merah hanya untuk aksi destruktif & error.";
-                        font-size: 11px;
+                        text: "PINTASAN KEYBOARD";
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        letter-spacing: 0.7px;
                         color: Theme.text-faint;
-                        wrap: word-wrap;
+                    }
+                    Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: 12px;
+                        background: Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border.with-alpha(0.45);
+                        VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            spacing: 0px;
+                            for sc[idx] in [
+                                { k: "Ctrl+K", label: "Cari Cepat" },
+                                { k: "Ctrl+N", label: "Catat Transaksi" },
+                                { k: "Ctrl+Shift+P", label: "Mode Privasi" },
+                                { k: "Esc", label: "Tutup Panel/Modal" },
+                            ] : VerticalLayout {
+                                spacing: 0px;
+                                if idx > 0 : Rectangle {
+                                    height: 1px;
+                                    background: Theme.border.with-alpha(0.4);
+                                }
+                                HorizontalLayout {
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: sc.label;
+                                        font-size: 11.5px;
+                                        font-weight: 500;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 0;
+                                        height: 20px;
+                                        border-radius: 6px;
+                                        background: Theme.surface;
+                                        border-width: 1px;
+                                        border-color: Theme.border.with-alpha(0.75);
+                                        HorizontalLayout {
+                                            padding-left: 6px;
+                                            padding-right: 6px;
+                                            Text {
+                                                text: sc.k;
+                                                font-family: Theme.font-mono;
+                                                font-size: 10px;
+                                                font-weight: 600;
+                                                color: Theme.text-main;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
                 // ── MODE 2: RECEIPT ─────────────────────────────────────────
                 if root.mode == "receipt" : VerticalLayout {
                     spacing: 12px;
+                    alignment: start;
+                    vertical-stretch: 0;
 
                     Rectangle {
-                        border-radius: Theme.r-xl;
+                        vertical-stretch: 0;
+                        border-radius: 14px;
                         background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: Theme.border;
+                        border-width: 0px;
                         VerticalLayout {
-                            padding: 14px;
+                            padding: 16px;
                             spacing: 6px;
-                            Text {
-                                text: root.rec-is-income ? "PEMASUKAN" : "PENGELUARAN";
-                                font-family: Theme.font-mono;
-                                font-size: 10px;
-                                font-weight: 700;
-                                letter-spacing: 0.8px;
-                                color: root.rec-is-income ? Theme.income : Theme.text-muted;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.rec-is-income ? "PEMASUKAN" : "PENGELUARAN";
+                                    font-family: Theme.font-mono;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    letter-spacing: 0.7px;
+                                    color: root.rec-is-income ? Theme.income : Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    height: 22px;
+                                    border-radius: Theme.r-pill;
+                                    background: root.rec-is-pending
+                                        ? Theme.warning-bg
+                                        : (root.rec-is-income ? Theme.income-bg : Theme.surface);
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 4px;
+                                        Icon {
+                                            y: 5.5px;
+                                            name: root.rec-is-pending ? "cloud" : "check";
+                                            size: 11px;
+                                            tint: root.rec-is-pending
+                                                ? Theme.warning
+                                                : (root.rec-is-income ? Theme.income-strong : Theme.text-muted);
+                                        }
+                                        Text {
+                                            text: root.rec-is-pending ? "ANTREAN" : (root.rec-is-income ? "KAS SAH" : "TERCATAT");
+                                            font-family: Theme.font-mono;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            letter-spacing: 0.4px;
+                                            color: root.rec-is-pending
+                                                ? Theme.warning
+                                                : (root.rec-is-income ? Theme.income-strong : Theme.text-muted);
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                             }
                             Text {
                                 text: Theme.privacy-mode ? "Rp ••••••" : root.rec-amount;
-                                font-family: Theme.font-mono;
+                                font-family: Theme.font-display;
                                 font-size: 22px;
-                                font-weight: 800;
+                                font-weight: 700;
+                                letter-spacing: -0.4px;
                                 color: root.rec-is-income ? Theme.income : Theme.text-main;
                             }
                             Text {
@@ -309,62 +860,81 @@ export component RightInspector inherits Rectangle {
                                 font-size: 11.5px;
                                 color: Theme.text-muted;
                             }
-                            LunasSealBadge {
-                                label: root.rec-is-pending ? "MENUNGGU SINKRON" : (root.rec-is-income ? "KAS SAH" : "TERCATAT");
-                                stamp-progress: 1.0;
+                        }
+                    }
+
+                    // Key-value rows wrapped in structured receipt box
+                    Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: 12px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border.with-alpha(0.6);
+                        VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            spacing: 0px;
+                            for kv[idx] in [
+                                { k: "No. Referensi", v: root.rec-id },
+                                { k: "Kategori", v: root.rec-kategori },
+                                { k: "Anggota", v: root.rec-anggota != "" ? root.rec-anggota : "—" },
+                                { k: "Periode", v: root.rec-period != "" ? root.rec-period : "—" },
+                                { k: "Keterangan", v: root.rec-keterangan != "" ? root.rec-keterangan : "—" },
+                            ] : VerticalLayout {
+                                spacing: 0px;
+                                if idx > 0 : Rectangle { height: 1px; background: Theme.border.with-alpha(0.45); }
+                                HorizontalLayout {
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 8px;
+                                    Text { width: 88px; text: kv.k; font-size: 11.5px; color: Theme.text-faint; }
+                                    Text { horizontal-stretch: 1; text: kv.v; font-size: 11.5px; font-weight: 600; color: Theme.text-main; wrap: word-wrap; horizontal-alignment: right; }
+                                }
                             }
                         }
                     }
 
-                    // Key-value rows
-                    VerticalLayout {
-                        spacing: 7px;
-                        for kv in [
-                            { k: "No. Referensi", v: root.rec-id },
-                            { k: "Kategori", v: root.rec-kategori },
-                            { k: "Anggota", v: root.rec-anggota != "" ? root.rec-anggota : "—" },
-                            { k: "Periode", v: root.rec-period != "" ? root.rec-period : "—" },
-                            { k: "Keterangan", v: root.rec-keterangan != "" ? root.rec-keterangan : "—" },
-                        ] : HorizontalLayout {
-                            spacing: 8px;
-                            Text { width: 84px; text: kv.k; font-size: 11.5px; color: Theme.text-faint; }
-                            Text { horizontal-stretch: 1; text: kv.v; font-size: 11.5px; font-weight: 700; color: Theme.text-main; wrap: word-wrap; horizontal-alignment: right; }
-                        }
-                    }
-
-                    // Actions
+                    // Soft borderless secondary actions (with Copy -> Check morph)
                     HorizontalLayout {
+                        vertical-stretch: 0;
                         spacing: 6px;
-                        Rectangle {
-                            horizontal-stretch: 1; height: 34px; border-radius: Theme.r-lg;
-                            background: Theme.surface-2; border-width: 1px; border-color: Theme.border;
-                            HorizontalLayout {
-                                alignment: center; spacing: 5px;
-                                Icon { y: 10px; name: "copy"; size: 14px; tint: Theme.text-main; }
-                                Text { text: "Salin"; font-size: 12px; font-weight: 700; color: Theme.text-main; vertical-alignment: center; }
-                            }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.copy-receipt(); } }
+                        WaActionChip {
+                            horizontal-stretch: 1;
+                            label: "Salin";
+                            done-label: "Tersalin";
+                            icon-name: "copy";
+                            chip-height: 34px;
+                            corner-radius: 10px;
+                            idle-bg: Theme.surface-2;
+                            hover-bg: Theme.surface-3;
+                            icon-tint: Theme.text-main;
+                            clicked => { root.copy-receipt(); }
                         }
                         Rectangle {
-                            horizontal-stretch: 1; height: 34px; border-radius: Theme.r-lg;
-                            background: Theme.surface-2; border-width: 1px; border-color: Theme.border;
+                            horizontal-stretch: 1; height: 34px; border-radius: 10px;
+                            y: rpr-ta.pressed ? 1px : 0px;
+                            background: rpr-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                            border-width: 0px;
+                            animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
                                 alignment: center; spacing: 5px;
                                 Icon { y: 10px; name: "print"; size: 14px; tint: Theme.text-main; }
-                                Text { text: "Cetak"; font-size: 12px; font-weight: 700; color: Theme.text-main; vertical-alignment: center; }
+                                Text { text: "Cetak"; font-size: 12px; font-weight: 600; color: Theme.text-main; vertical-alignment: center; }
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.print-receipt(); } }
+                            rpr-ta := TouchArea { mouse-cursor: pointer; clicked => { root.print-receipt(); } }
                         }
                     }
 
-                    // Attachment box
+                    // Borderless attachment well
                     Rectangle {
-                        border-radius: Theme.r-xl;
+                        vertical-stretch: 0;
+                        border-radius: 12px;
                         background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: Theme.border;
+                        border-width: 0px;
                         VerticalLayout {
-                            padding: 10px;
+                            padding: 12px;
                             spacing: 8px;
                             HorizontalLayout {
                                 spacing: 6px;
@@ -373,30 +943,68 @@ export component RightInspector inherits Rectangle {
                                     horizontal-stretch: 1;
                                     text: root.rec-has-attachment ? root.rec-attachment-name : "Belum ada bukti lampiran";
                                     font-size: 11.5px;
-                                    font-weight: 600;
+                                    font-weight: 500;
                                     color: Theme.text-main;
                                     overflow: elide;
+                                }
+                            }
+                            if root.rec-has-attachment && root.rec-has-preview-image : Rectangle {
+                                height: 120px;
+                                border-radius: 10px;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.55);
+                                clip: true;
+
+                                Image {
+                                    x: 4px;
+                                    y: 4px;
+                                    width: max(0px, parent.width - 8px);
+                                    height: max(0px, parent.height - 8px);
+                                    source: root.rec-attachment-image;
+                                    image-fit: contain;
+                                }
+
+                                Rectangle {
+                                    x: parent.width - 30px;
+                                    y: parent.height - 30px;
+                                    width: 24px;
+                                    height: 24px;
+                                    border-radius: 7px;
+                                    background: Theme.surface.with-alpha(lb-prev-ta.has-hover ? 0.96 : 0.80);
+                                    border-width: 1px;
+                                    border-color: Theme.border.with-alpha(0.6);
+                                    Icon { x: 5px; y: 5px; name: "search"; size: 13px; tint: Theme.accent-strong; }
+                                }
+
+                                lb-prev-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-attachment-lightbox(); }
                                 }
                             }
                             HorizontalLayout {
                                 spacing: 6px;
                                 if root.rec-has-attachment : Rectangle {
-                                    horizontal-stretch: 1; height: 30px; border-radius: Theme.r-md;
-                                    background: Theme.surface; border-width: 1px; border-color: Theme.border;
-                                    Text { text: "Unduh"; font-size: 11px; font-weight: 700; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
-                                    TouchArea { mouse-cursor: pointer; clicked => { root.download-attachment(); } }
+                                    horizontal-stretch: 1; height: 30px; border-radius: 8px;
+                                    background: dl-att-ta.has-hover ? Theme.surface-3 : Theme.surface;
+                                    border-width: 0px;
+                                    Text { text: "Unduh"; font-size: 11px; font-weight: 600; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
+                                    dl-att-ta := TouchArea { mouse-cursor: pointer; clicked => { root.download-attachment(); } }
                                 }
                                 if root.is-admin && !root.rec-is-pending : Rectangle {
-                                    horizontal-stretch: 1; height: 30px; border-radius: Theme.r-md;
-                                    background: Theme.accent-tint; border-width: 1px; border-color: Theme.accent-border;
-                                    Text { text: root.rec-has-attachment ? "Ganti" : "Unggah Bukti"; font-size: 11px; font-weight: 700; color: Theme.accent-strong; horizontal-alignment: center; vertical-alignment: center; }
+                                    horizontal-stretch: 1; height: 30px; border-radius: 8px;
+                                    background: Theme.accent-tint;
+                                    border-width: 0px;
+                                    Text { text: root.rec-has-attachment ? "Ganti" : "Unggah Bukti"; font-size: 11px; font-weight: 600; color: Theme.accent-strong; horizontal-alignment: center; vertical-alignment: center; }
                                     TouchArea { mouse-cursor: pointer; clicked => { root.upload-attachment(); } }
                                 }
                                 if root.is-admin && root.rec-has-attachment : Rectangle {
-                                    width: 34px; height: 30px; border-radius: Theme.r-md;
-                                    background: Theme.danger-bg; border-width: 1px; border-color: Theme.danger-border;
+                                    horizontal-stretch: 0;
+                                    width: 34px; height: 30px; border-radius: 8px;
+                                    background: del-att-ta.has-hover ? Theme.danger-bg.darker(0.06) : Theme.danger-bg;
+                                    border-width: 0px;
                                     Icon { x: 10px; y: 8px; name: "trash"; size: 13px; tint: Theme.danger; }
-                                    TouchArea { mouse-cursor: pointer; clicked => { root.delete-attachment(); } }
+                                    del-att-ta := TouchArea { mouse-cursor: pointer; clicked => { root.delete-attachment(); } }
                                 }
                             }
                         }
@@ -404,190 +1012,587 @@ export component RightInspector inherits Rectangle {
 
                     // Admin Edit / Delete
                     if root.is-admin : HorizontalLayout {
-                        spacing: 6px;
+                        vertical-stretch: 0;
+                        spacing: 8px;
                         Rectangle {
-                            horizontal-stretch: 1; height: 36px; border-radius: Theme.r-lg;
-                            background: Theme.accent;
+                            horizontal-stretch: 1; height: 36px; border-radius: 10px;
+                            background: ed-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
                                 alignment: center; spacing: 6px;
                                 Icon { y: 11px; name: "edit"; size: 14px; tint: Theme.accent-ink; }
-                                Text { text: "Edit"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
+                                Text { text: "Edit"; font-size: 12px; font-weight: 600; color: Theme.accent-ink; vertical-alignment: center; }
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.begin-edit-receipt(); } }
+                            ed-ta := TouchArea { mouse-cursor: pointer; clicked => { root.begin-edit-receipt(); } }
                         }
                         Rectangle {
-                            horizontal-stretch: 1; height: 36px; border-radius: Theme.r-lg;
-                            background: Theme.danger-bg; border-width: 1px; border-color: Theme.danger-border;
+                            horizontal-stretch: 1; height: 36px; border-radius: 10px;
+                            background: rm-ta.has-hover ? Theme.danger-bg.darker(0.06) : Theme.danger-bg;
+                            border-width: 0px;
+                            animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
                                 alignment: center; spacing: 6px;
                                 Icon { y: 11px; name: "trash"; size: 14px; tint: Theme.danger; }
-                                Text { text: "Hapus"; font-size: 12px; font-weight: 700; color: Theme.danger; vertical-alignment: center; }
+                                Text { text: "Hapus"; font-size: 12px; font-weight: 600; color: Theme.danger; vertical-alignment: center; }
                             }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.request-delete-receipt(); } }
+                            rm-ta := TouchArea { mouse-cursor: pointer; clicked => { root.request-delete-receipt(); } }
                         }
                     }
                 }
 
-                // ── MODE 3: MEMBER DETAIL ───────────────────────────────────
+                // ── MODE 3: MEMBER PASSBOOK ─────────────────────────────────
                 if root.mode == "member" : VerticalLayout {
                     spacing: 12px;
+                    alignment: start;
+                    vertical-stretch: 0;
 
+                    // Borderless header card with 40x40 initials avatar + soft status pill
                     Rectangle {
-                        border-radius: Theme.r-xl;
+                        vertical-stretch: 0;
+                        border-radius: 14px;
                         background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 6px;
-                            Text { text: root.mem-name; font-size: 16px; font-weight: 800; color: Theme.text-main; }
-                            Text {
-                                text: root.mem-wa != "" ? root.mem-wa : "Nomor WA belum dicatat";
-                                font-family: Theme.font-mono;
-                                font-size: 11.5px;
-                                color: Theme.text-muted;
+                        border-width: 0px;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                width: 40px; height: 40px;
+                                border-radius: 12px;
+                                background: Theme.accent-tint;
+                                border-width: 0px;
+                                Text {
+                                    text: root.mem-initials != "" ? root.mem-initials : "?";
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    color: Theme.accent-strong;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: root.mem-name;
+                                    font-family: Theme.font-display;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    color: Theme.text-main;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: root.mem-wa != "" ? root.mem-wa : "WA belum dicatat";
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                y: 9px;
+                                height: 22px;
+                                border-radius: Theme.r-pill;
+                                background: root.mem-unpaid-months == 0 ? Theme.income-bg : Theme.warning-bg;
+                                border-width: 0px;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px;
+                                    Text {
+                                        text: root.mem-unpaid-months == 0 ? "Lunas" : ("−" + root.mem-unpaid-months + " bln");
+                                        font-family: Theme.font-mono;
+                                        font-size: 10.5px;
+                                        font-weight: 600;
+                                        color: root.mem-unpaid-months == 0 ? Theme.income : Theme.warning;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
                         }
                     }
 
+                    // Borderless 2x2 Stat tiles
                     VerticalLayout {
+                        vertical-stretch: 0;
                         spacing: 8px;
-                        for kv in [
-                            { k: "Total Kontribusi", v: Theme.privacy-mode ? "Rp ••••••" : root.mem-lifetime },
-                            { k: "Bayar Tahun Ini", v: Theme.privacy-mode ? "Rp ••••••" : root.mem-paid-year },
-                            { k: "Tunggakan", v: Theme.privacy-mode ? "Rp ••••••" : root.mem-arrears },
-                            { k: "Bulan Tertunggak", v: root.mem-unpaid-months + " bulan" },
-                        ] : HorizontalLayout {
-                            Text { horizontal-stretch: 1; text: kv.k; font-size: 12px; color: Theme.text-muted; }
-                            Text { text: kv.v; font-family: Theme.font-mono; font-size: 12px; font-weight: 800; color: Theme.text-main; }
-                        }
-                    }
-
-                    Rectangle {
-                        height: 36px; border-radius: Theme.r-lg;
-                        background: Theme.surface-2; border-width: 1px; border-color: Theme.border;
                         HorizontalLayout {
-                            alignment: center; spacing: 6px;
-                            Icon { y: 11px; name: "whatsapp"; size: 15px; tint: Theme.income; }
-                            Text { text: "Salin Draf Bayar Mandiri"; font-size: 12px; font-weight: 700; color: Theme.text-main; vertical-alignment: center; }
+                            spacing: 8px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                height: 56px;
+                                border-radius: 12px;
+                                background: Theme.surface-2;
+                                border-width: 0px;
+                                VerticalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text { text: "TOTAL KONTRIBUSI"; font-family: Theme.font-mono; font-size: 10px; font-weight: 600; color: Theme.text-faint; overflow: elide; }
+                                    Text { text: Theme.privacy-mode ? "Rp •••" : root.mem-lifetime; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: Theme.text-main; overflow: elide; }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                height: 56px;
+                                border-radius: 12px;
+                                background: Theme.surface-2;
+                                border-width: 0px;
+                                VerticalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text { text: "BAYAR TAHUN INI"; font-family: Theme.font-mono; font-size: 10px; font-weight: 600; color: Theme.text-faint; overflow: elide; }
+                                    Text { text: Theme.privacy-mode ? "Rp •••" : root.mem-paid-year; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: Theme.income; overflow: elide; }
+                                }
+                            }
                         }
-                        TouchArea { mouse-cursor: pointer; clicked => { root.copy-self-pay-draft(); } }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                height: 56px;
+                                border-radius: 12px;
+                                background: Theme.surface-2;
+                                border-width: 0px;
+                                VerticalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text { text: "TUNGGAKAN"; font-family: Theme.font-mono; font-size: 10px; font-weight: 600; color: Theme.text-faint; overflow: elide; }
+                                    Text {
+                                        text: Theme.privacy-mode && root.mem-unpaid-months > 0 ? "Rp •••" : root.mem-arrears;
+                                        font-family: Theme.font-mono;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        color: root.mem-unpaid-months == 0 ? Theme.income : Theme.text-main;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                height: 56px;
+                                border-radius: 12px;
+                                background: Theme.surface-2;
+                                border-width: 0px;
+                                VerticalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text { text: "TERTUNGGAK"; font-family: Theme.font-mono; font-size: 10px; font-weight: 600; color: Theme.text-faint; overflow: elide; }
+                                    Text { text: root.mem-unpaid-months + " bulan"; font-family: Theme.font-mono; font-size: 12.5px; font-weight: 600; color: root.mem-unpaid-months == 0 ? Theme.income : Theme.warning; }
+                                }
+                            }
+                        }
                     }
 
-                    if root.mem-wa != "" : Rectangle {
-                        height: 34px; border-radius: Theme.r-lg;
-                        background: Theme.surface-2; border-width: 1px; border-color: Theme.border;
-                        Text { text: "Salin Nomor WhatsApp"; font-size: 12px; font-weight: 700; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { mouse-cursor: pointer; clicked => { root.copy-member-wa(); } }
+                    // Borderless 3x4 Clickable 12-Month Passbook Pills with Phosphor check
+                    if root.mem-cells.length >= 12 : VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 6px;
+
+                        Text {
+                            text: "BUKU IURAN " + root.dues-year;
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            letter-spacing: 0.7px;
+                            color: Theme.text-faint;
+                        }
+
+                        // Row 1: Jan..Apr
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for ci in [0, 1, 2, 3] : Rectangle {
+                                horizontal-stretch: 1;
+                                height: 46px;
+                                border-radius: 10px;
+                                background: root.mem-cells[ci].status-code == 1
+                                    ? Theme.income-bg
+                                    : (root.mem-cells[ci].status-code == 2
+                                        ? Theme.warning-bg
+                                        : (root.mem-cells[ci].status-code == 3
+                                            ? (mc1-ta.has-hover ? Theme.accent-tint : Theme.surface-2)
+                                            : Theme.surface-2.with-alpha(0.45)));
+                                border-width: 0px;
+                                opacity: (root.mem-cells[ci].status-code == 1 || root.mem-cells[ci].status-code == 2 || root.mem-cells[ci].status-code == 3) ? 1.0 : 0.48;
+                                animate background { duration: Theme.t-fast; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: root.month-names[root.mem-cells[ci].month-index]; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 500; color: Theme.text-faint; horizontal-alignment: center; }
+                                    if root.mem-cells[ci].status-code == 1 : HorizontalLayout {
+                                        alignment: center;
+                                        Icon { name: "check"; size: 13px; tint: Theme.income; }
+                                    }
+                                    if root.mem-cells[ci].status-code != 1 : Text {
+                                        text: root.mem-cells[ci].label;
+                                        font-family: Theme.font-mono;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: root.mem-cells[ci].status-code == 2 ? Theme.warning : (root.mem-cells[ci].status-code == 3 ? Theme.text-main : Theme.text-faint);
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                                mc1-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.member-cell-clicked(root.mem-cells[ci].member-id, root.mem-cells[ci].month-index, root.mem-cells[ci].year, root.mem-cells[ci].status-code); }
+                                }
+                            }
+                        }
+
+                        // Row 2: Mei..Agu
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for ci in [4, 5, 6, 7] : Rectangle {
+                                horizontal-stretch: 1;
+                                height: 46px;
+                                border-radius: 10px;
+                                background: root.mem-cells[ci].status-code == 1
+                                    ? Theme.income-bg
+                                    : (root.mem-cells[ci].status-code == 2
+                                        ? Theme.warning-bg
+                                        : (root.mem-cells[ci].status-code == 3
+                                            ? (mc2-ta.has-hover ? Theme.accent-tint : Theme.surface-2)
+                                            : Theme.surface-2.with-alpha(0.45)));
+                                border-width: 0px;
+                                opacity: (root.mem-cells[ci].status-code == 1 || root.mem-cells[ci].status-code == 2 || root.mem-cells[ci].status-code == 3) ? 1.0 : 0.48;
+                                animate background { duration: Theme.t-fast; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: root.month-names[root.mem-cells[ci].month-index]; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 500; color: Theme.text-faint; horizontal-alignment: center; }
+                                    if root.mem-cells[ci].status-code == 1 : HorizontalLayout {
+                                        alignment: center;
+                                        Icon { name: "check"; size: 13px; tint: Theme.income; }
+                                    }
+                                    if root.mem-cells[ci].status-code != 1 : Text {
+                                        text: root.mem-cells[ci].label;
+                                        font-family: Theme.font-mono;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: root.mem-cells[ci].status-code == 2 ? Theme.warning : (root.mem-cells[ci].status-code == 3 ? Theme.text-main : Theme.text-faint);
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                                mc2-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.member-cell-clicked(root.mem-cells[ci].member-id, root.mem-cells[ci].month-index, root.mem-cells[ci].year, root.mem-cells[ci].status-code); }
+                                }
+                            }
+                        }
+
+                        // Row 3: Sep..Des
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for ci in [8, 9, 10, 11] : Rectangle {
+                                horizontal-stretch: 1;
+                                height: 46px;
+                                border-radius: 10px;
+                                background: root.mem-cells[ci].status-code == 1
+                                    ? Theme.income-bg
+                                    : (root.mem-cells[ci].status-code == 2
+                                        ? Theme.warning-bg
+                                        : (root.mem-cells[ci].status-code == 3
+                                            ? (mc3-ta.has-hover ? Theme.accent-tint : Theme.surface-2)
+                                            : Theme.surface-2.with-alpha(0.45)));
+                                border-width: 0px;
+                                opacity: (root.mem-cells[ci].status-code == 1 || root.mem-cells[ci].status-code == 2 || root.mem-cells[ci].status-code == 3) ? 1.0 : 0.48;
+                                animate background { duration: Theme.t-fast; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: root.month-names[root.mem-cells[ci].month-index]; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 500; color: Theme.text-faint; horizontal-alignment: center; }
+                                    if root.mem-cells[ci].status-code == 1 : HorizontalLayout {
+                                        alignment: center;
+                                        Icon { name: "check"; size: 13px; tint: Theme.income; }
+                                    }
+                                    if root.mem-cells[ci].status-code != 1 : Text {
+                                        text: root.mem-cells[ci].label;
+                                        font-family: Theme.font-mono;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: root.mem-cells[ci].status-code == 2 ? Theme.warning : (root.mem-cells[ci].status-code == 3 ? Theme.text-main : Theme.text-faint);
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                                mc3-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.member-cell-clicked(root.mem-cells[ci].member-id, root.mem-cells[ci].month-index, root.mem-cells[ci].year, root.mem-cells[ci].status-code); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Member recent payment history (latest 8 transactions)
+                    if root.mem-transactions.length > 0 : VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 6px;
+
+                        Text {
+                            text: "RIWAYAT PEMBAYARAN";
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            letter-spacing: 0.7px;
+                            color: Theme.text-faint;
+                        }
+
+                        Rectangle {
+                            border-radius: 12px;
+                            background: Theme.surface-2;
+                            clip: true;
+                            VerticalLayout {
+                                spacing: 0px;
+                                for mtx[midx] in root.mem-transactions : Rectangle {
+                                    height: 46px;
+                                    background: mtx-ta.has-hover ? Theme.surface-3.with-alpha(0.65) : transparent;
+                                    animate background { duration: Theme.t-fast; }
+                                    if midx > 0 : Rectangle {
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: 1px;
+                                        background: Theme.border.with-alpha(0.45);
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 1px;
+                                            Text {
+                                                text: mtx.label;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                color: Theme.text-main;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: mtx.date-text;
+                                                font-family: Theme.font-mono;
+                                                font-size: 10px;
+                                                color: Theme.text-faint;
+                                            }
+                                        }
+                                        Text {
+                                            text: Theme.privacy-mode ? "Rp •••" : mtx.amount-text;
+                                            font-family: Theme.font-mono;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            color: mtx.is-income ? Theme.income-strong : Theme.text-main;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    mtx-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.member-trx-clicked(mtx.id-transaksi); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Soft borderless secondary action buttons
+                    WaActionChip {
+                        vertical-stretch: 0;
+                        label: "Salin Draf Bayar Mandiri";
+                        done-label: "Tersalin";
+                        icon-name: "whatsapp";
+                        chip-height: 36px;
+                        corner-radius: 10px;
+                        idle-bg: Theme.surface-2;
+                        hover-bg: Theme.surface-3;
+                        clicked => { root.copy-self-pay-draft(); }
+                    }
+
+                    if root.mem-wa != "" : WaActionChip {
+                        vertical-stretch: 0;
+                        label: "Salin Nomor WhatsApp";
+                        done-label: "Tersalin";
+                        icon-name: "copy";
+                        chip-height: 34px;
+                        corner-radius: 10px;
+                        idle-bg: Theme.surface-2;
+                        hover-bg: Theme.surface-3;
+                        icon-tint: Theme.text-main;
+                        clicked => { root.copy-member-wa(); }
                     }
 
                     if root.is-admin : Rectangle {
-                        height: 38px; border-radius: Theme.r-lg;
-                        background: Theme.accent;
-                        Text { text: "Catat Pembayaran Anggota"; font-size: 12.5px; font-weight: 700; color: Theme.accent-ink; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { mouse-cursor: pointer; clicked => { root.quick-pay-member(); } }
+                        vertical-stretch: 0;
+                        height: 38px; border-radius: 10px;
+                        background: qp-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                        animate background { duration: Theme.t-fast; }
+                        Text { text: "Catat Pembayaran Anggota"; font-size: 12.5px; font-weight: 600; color: Theme.accent-ink; horizontal-alignment: center; vertical-alignment: center; }
+                        qp-ta := TouchArea { mouse-cursor: pointer; clicked => { root.quick-pay-member(); } }
                     }
                 }
 
                 // ── MODE 4 & 5: COMPOSER / EDIT TRX ─────────────────────────
                 if root.mode == "composer" || root.mode == "edit-trx" : VerticalLayout {
-                    spacing: 10px;
+                    spacing: 12px;
+                    alignment: start;
+                    vertical-stretch: 0;
 
-                    if root.mode == "composer" : HorizontalLayout {
-                        spacing: 6px;
-                        Rectangle {
-                            horizontal-stretch: 1; height: 32px; border-radius: Theme.r-md;
-                            background: !root.form-is-bulk ? Theme.accent-tint : Theme.surface-2;
-                            border-width: 1px; border-color: !root.form-is-bulk ? Theme.accent : Theme.border;
-                            Text { text: "Satuan"; font-size: 11.5px; font-weight: 700; color: !root.form-is-bulk ? Theme.accent-strong : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.form-is-bulk = false; } }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1; height: 32px; border-radius: Theme.r-md;
-                            background: root.form-is-bulk ? Theme.accent-tint : Theme.surface-2;
-                            border-width: 1px; border-color: root.form-is-bulk ? Theme.accent : Theme.border;
-                            Text { text: "Massal (" + root.bulk-selected-count + ")"; font-size: 11.5px; font-weight: 700; color: root.form-is-bulk ? Theme.accent-strong : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.form-is-bulk = true; } }
+                    if root.mode == "composer" : Rectangle {
+                        height: 36px;
+                        border-radius: 10px;
+                        background: Theme.surface-2;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 7px;
+                                background: !root.form-is-bulk ? Theme.surface : transparent;
+                                border-width: !root.form-is-bulk ? 1px : 0px;
+                                border-color: Theme.border.with-alpha(0.75);
+                                animate background { duration: Theme.t-fast; }
+                                Text { text: "Satuan"; font-size: 11.5px; font-weight: !root.form-is-bulk ? 700 : 500; color: !root.form-is-bulk ? Theme.accent-strong : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.form-is-bulk = false; } }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 7px;
+                                background: root.form-is-bulk ? Theme.surface : transparent;
+                                border-width: root.form-is-bulk ? 1px : 0px;
+                                border-color: Theme.border.with-alpha(0.75);
+                                animate background { duration: Theme.t-fast; }
+                                Text { text: "Massal (" + root.bulk-selected-count + ")"; font-size: 11.5px; font-weight: root.form-is-bulk ? 700 : 500; color: root.form-is-bulk ? Theme.accent-strong : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.form-is-bulk = true; } }
+                            }
                         }
                     }
 
-                    if !root.form-is-bulk || root.mode == "edit-trx" : HorizontalLayout {
-                        spacing: 6px;
-                        Rectangle {
-                            horizontal-stretch: 1; height: 32px; border-radius: Theme.r-md;
-                            background: root.form-is-income ? Theme.income-bg : Theme.surface-2;
-                            border-width: 1px; border-color: root.form-is-income ? Theme.income-border : Theme.border;
-                            Text { text: "Masuk (+)"; font-size: 11.5px; font-weight: 700; color: root.form-is-income ? Theme.income : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.form-is-income = true; } }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1; height: 32px; border-radius: Theme.r-md;
-                            background: !root.form-is-income ? Theme.surface-3 : Theme.surface-2;
-                            border-width: 1px; border-color: !root.form-is-income ? Theme.border-strong : Theme.border;
-                            Text { text: "Keluar (−)"; font-size: 11.5px; font-weight: 700; color: Theme.text-main; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.form-is-income = false; } }
+                    if !root.form-is-bulk || root.mode == "edit-trx" : Rectangle {
+                        height: 36px;
+                        border-radius: 10px;
+                        background: Theme.surface-2;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 7px;
+                                background: root.form-is-income ? Theme.income-bg : transparent;
+                                animate background { duration: Theme.t-fast; }
+                                Text { text: "Masuk (+)"; font-size: 11.5px; font-weight: root.form-is-income ? 700 : 500; color: root.form-is-income ? Theme.income-strong : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.form-is-income = true; } }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 7px;
+                                background: !root.form-is-income ? Theme.surface : transparent;
+                                border-width: !root.form-is-income ? 1px : 0px;
+                                border-color: Theme.border.with-alpha(0.75);
+                                animate background { duration: Theme.t-fast; }
+                                Text { text: "Keluar (−)"; font-size: 11.5px; font-weight: !root.form-is-income ? 700 : 500; color: !root.form-is-income ? Theme.text-main : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.form-is-income = false; } }
+                            }
                         }
                     }
 
                     VerticalLayout {
-                        spacing: 4px;
-                        Text { text: "Nominal (Rp)"; font-size: 11px; font-weight: 700; color: Theme.text-muted; }
-                        LineEdit { height: 34px; text <=> root.form-nominal; placeholder-text: "10000"; }
+                        spacing: 6px;
+                        Text { text: "Nominal (Rp)"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; }
+                        FinkasInput { input-height: 36px; font-family: Theme.font-mono; text <=> root.form-nominal; placeholder-text: "10000"; }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            for qn in [
+                                { label: "10rb", val: "10000" },
+                                { label: "20rb", val: "20000" },
+                                { label: "50rb", val: "50000" },
+                                { label: "100rb", val: "100000" },
+                            ] : Rectangle {
+                                horizontal-stretch: 1;
+                                height: 26px;
+                                border-radius: Theme.r-pill;
+                                background: root.form-nominal == qn.val
+                                    ? Theme.accent-tint
+                                    : (qn-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                border-width: root.form-nominal == qn.val ? 1px : 0px;
+                                border-color: Theme.accent.with-alpha(0.35);
+                                animate background { duration: Theme.t-fast; }
+                                Text {
+                                    text: qn.label;
+                                    font-family: Theme.font-mono;
+                                    font-size: 10.5px;
+                                    font-weight: root.form-nominal == qn.val ? 700 : 500;
+                                    color: root.form-nominal == qn.val ? Theme.accent-strong : Theme.text-muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                qn-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.form-nominal = qn.val; }
+                                }
+                            }
+                        }
                     }
 
                     VerticalLayout {
-                        spacing: 4px;
-                        Text { text: "Keterangan"; font-size: 11px; font-weight: 700; color: Theme.text-muted; }
-                        LineEdit { height: 34px; text <=> root.form-keterangan; placeholder-text: "Catatan transaksi..."; }
+                        spacing: 5px;
+                        Text { text: "Keterangan"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; }
+                        FinkasInput { input-height: 36px; text <=> root.form-keterangan; placeholder-text: "Catatan transaksi..."; }
                     }
 
                     if root.form-is-income || root.form-is-bulk : HorizontalLayout {
-                        spacing: 6px;
+                        spacing: 8px;
                         VerticalLayout {
-                            horizontal-stretch: 1; spacing: 4px;
-                            Text { text: "Bulan Iuran"; font-size: 11px; font-weight: 700; color: Theme.text-muted; }
-                            LineEdit { height: 34px; text <=> root.form-bulan; placeholder-text: "Desember"; }
+                            horizontal-stretch: 1; spacing: 5px;
+                            Text { text: "Bulan Iuran"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; }
+                            FinkasInput { input-height: 36px; text <=> root.form-bulan; placeholder-text: "Desember"; }
                         }
                         VerticalLayout {
-                            width: 78px; spacing: 4px;
-                            Text { text: "Tahun"; font-size: 11px; font-weight: 700; color: Theme.text-muted; }
-                            LineEdit { height: 34px; text <=> root.form-tahun; placeholder-text: "2026"; }
+                            width: 86px; spacing: 5px;
+                            Text { text: "Tahun"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; }
+                            FinkasInput { input-height: 36px; font-family: Theme.font-mono; text <=> root.form-tahun; placeholder-text: "2026"; }
                         }
                     }
 
                     if root.category-options.length > 0 && !root.form-is-bulk : VerticalLayout {
-                        spacing: 4px;
-                        Text { text: "Kategori"; font-size: 11px; font-weight: 700; color: Theme.text-muted; }
+                        spacing: 5px;
+                        Text { text: "Kategori"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; }
                         VerticalLayout {
                             spacing: 4px;
                             for c in root.category-options : Rectangle {
-                                height: 28px;
-                                border-radius: Theme.r-sm;
-                                background: root.form-selected-cat-id == c.id ? Theme.accent-tint : Theme.surface-2;
-                                border-width: 1px;
-                                border-color: root.form-selected-cat-id == c.id ? Theme.accent : Theme.border;
+                                height: 30px;
+                                border-radius: 8px;
+                                background: root.form-selected-cat-id == c.id ? Theme.accent-tint : (cat-ta.has-hover ? Theme.surface-3.with-alpha(0.6) : Theme.surface-2);
+                                border-width: 0px;
+                                animate background { duration: Theme.t-fast; }
                                 HorizontalLayout {
-                                    padding-left: 8px; padding-right: 8px;
-                                    Text { text: c.label; font-size: 11.5px; font-weight: root.form-selected-cat-id == c.id ? 700 : 500; color: Theme.text-main; vertical-alignment: center; overflow: elide; }
+                                    padding-left: 10px; padding-right: 10px;
+                                    Text { text: c.label; font-size: 11.5px; font-weight: root.form-selected-cat-id == c.id ? 700 : 500; color: root.form-selected-cat-id == c.id ? Theme.accent-strong : Theme.text-main; vertical-alignment: center; overflow: elide; }
                                 }
-                                TouchArea { mouse-cursor: pointer; clicked => { root.form-selected-cat-id = c.id; } }
+                                cat-ta := TouchArea { mouse-cursor: pointer; clicked => { root.form-selected-cat-id = c.id; } }
                             }
                         }
                     }
 
                     if root.form-is-bulk : Rectangle {
-                        border-radius: Theme.r-lg;
+                        border-radius: 10px;
                         background: Theme.accent-tint;
-                        border-width: 1px;
-                        border-color: Theme.accent-border;
+                        border-width: 0px;
                         VerticalLayout {
-                            padding: 10px;
+                            padding: 12px;
                             Text {
                                 text: root.bulk-selected-count > 0
                                     ? root.bulk-selected-count + " anggota terpilih dari Matriks Iuran akan dicatat sekaligus."
                                     : "Centang anggota di Matriks Iuran terlebih dahulu.";
                                 font-size: 11.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                                 color: Theme.accent-strong;
                                 wrap: word-wrap;
                             }
@@ -597,7 +1602,7 @@ export component RightInspector inherits Rectangle {
                     if root.form-error != "" : Text {
                         text: root.form-error;
                         font-size: 11.5px;
-                        font-weight: 700;
+                        font-weight: 600;
                         color: Theme.danger;
                         wrap: word-wrap;
                     }

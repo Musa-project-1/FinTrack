@@ -3,12 +3,14 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::api_proxy::ApiResponse;
-use crate::models::{now_iso_utc, validate_payment_account, PaymentAccount};
+use crate::models::{
+    now_iso_utc, validate_payment_account, PaymentAccount, MAX_MONTHLY_FEE, MIN_MONTHLY_FEE,
+};
 use crate::session::FinkasClient;
 
 /// Explicit allowlist of mutations safe to buffer in SQLite and replay offline.
 /// Matches `src/svelte/core/offline.ts:OFFLINE_QUEUEABLE_ACTIONS`.
-pub const OFFLINE_QUEUEABLE_ACTIONS: [&str; 13] = [
+pub const OFFLINE_QUEUEABLE_ACTIONS: [&str; 14] = [
     "tambahTransaksi",
     "tambahTransaksiMassal",
     "editTransaksi",
@@ -21,6 +23,7 @@ pub const OFFLINE_QUEUEABLE_ACTIONS: [&str; 13] = [
     "addSkippedMonth",
     "removeSkippedMonth",
     "setKasStart",
+    "setMonthlyFee",
     "catatAktivitas",
 ];
 
@@ -46,6 +49,25 @@ pub fn generate_prefixed_operation_id(prefix: &str) -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| format!("CSPRNG tidak tersedia: {e}"))?;
     Ok(format!("{prefix}-{}", to_hex_lower(&bytes)))
+}
+
+/// Generate a cryptographically random lowercase hex nonce of `num_bytes` bytes.
+pub fn generate_hex_nonce(num_bytes: usize) -> Result<String, String> {
+    let mut bytes = vec![0u8; num_bytes.max(16)];
+    getrandom::fill(&mut bytes).map_err(|e| format!("CSPRNG tidak tersedia: {e}"))?;
+    Ok(to_hex_lower(&bytes))
+}
+
+/// Constant-time byte-slice equality check (for OAuth loopback state nonces).
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Generate a standardized temporary ID for optimistic local rows.
@@ -565,6 +587,16 @@ pub fn build_set_kas_start(kas_start_mm_yyyy: &str) -> Value {
         "action": "setKasStart",
         "kasStart": kas_start_mm_yyyy.trim(),
     })
+}
+
+pub fn build_set_monthly_fee(monthly_fee: i64) -> Result<Value, &'static str> {
+    if !(MIN_MONTHLY_FEE..=MAX_MONTHLY_FEE).contains(&monthly_fee) {
+        return Err("Nominal iuran bulanan harus antara Rp1.000 hingga Rp100.000.000.");
+    }
+    Ok(json!({
+        "action": "setMonthlyFee",
+        "monthlyFee": monthly_fee,
+    }))
 }
 
 pub fn build_set_payment_account(account: &PaymentAccount) -> Result<Value, &'static str> {

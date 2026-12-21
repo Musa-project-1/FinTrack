@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use crate::accounting::{escape_csv_formula, parse_jakarta_timestamp, CashReport};
 use crate::dues::{wib_billing_period, DuesLedger, DuesStatus};
 use crate::models::{
-    escape_html, format_rp, format_rp_i128, format_wib_datetime_long, is_unsynced_temp_id,
-    normalize_payment_account, LedgerState, Transaksi, DEFAULT_MONTHLY_FEE, NAMA_BULAN,
+    escape_html, format_rp, format_rp_i128, format_wib_datetime, format_wib_datetime_long,
+    is_unsynced_temp_id, normalize_payment_account, LedgerState, Transaksi, NAMA_BULAN,
 };
 
 const BLOCKED_REPORT_HTML: &str =
@@ -109,7 +109,7 @@ pub fn build_dues_reminder_wa(
     group_name: &str,
     now_utc: DateTime<Utc>,
 ) -> Option<String> {
-    let ledger = DuesLedger::compute(state, now_utc, None, DEFAULT_MONTHLY_FEE).ok()?;
+    let ledger = DuesLedger::compute(state, now_utc, None, state.effective_monthly_fee()).ok()?;
     let mut unpaid: Vec<_> = ledger
         .members
         .iter()
@@ -206,8 +206,8 @@ pub fn build_monthly_recap_wa(state: &LedgerState, now_utc: DateTime<Utc>) -> St
         }
     }
 
-    let ledger = DuesLedger::compute(state, now_utc, None, DEFAULT_MONTHLY_FEE)
-        .expect("default monthly fee valid");
+    let ledger = DuesLedger::compute(state, now_utc, None, state.effective_monthly_fee())
+        .expect("effective monthly fee valid");
     let active: Vec<_> = state
         .anggota
         .iter()
@@ -253,7 +253,7 @@ pub fn build_self_pay_draft(
         .anggota
         .iter()
         .find(|a| a.id_anggota == member_id && a.status_aktif == "Aktif")?;
-    let ledger = DuesLedger::compute(state, now_utc, None, DEFAULT_MONTHLY_FEE).ok()?;
+    let ledger = DuesLedger::compute(state, now_utc, None, state.effective_monthly_fee()).ok()?;
 
     let mut seen = HashSet::new();
     let mut selected = Vec::new();
@@ -484,8 +484,8 @@ pub fn format_annual_recap_html(
     year: i32,
     now_utc: DateTime<Utc>,
 ) -> String {
-    let ledger = DuesLedger::compute(state, now_utc, Some(year), DEFAULT_MONTHLY_FEE)
-        .expect("default monthly fee valid");
+    let ledger = DuesLedger::compute(state, now_utc, Some(year), state.effective_monthly_fee())
+        .expect("effective monthly fee valid");
     let mut month_totals = [0usize; 12];
     let mut tbody = String::new();
     let mut idx = 1usize;
@@ -569,6 +569,21 @@ pub fn format_annual_recap_html(
     )
 }
 
+fn format_rp_spaced_i128(amount: i128) -> String {
+    let base = format_rp_i128(amount);
+    if let Some(rest) = base.strip_prefix("\u{2212}Rp") {
+        format!("\u{2212}Rp {rest}")
+    } else if let Some(rest) = base.strip_prefix("Rp") {
+        format!("Rp {rest}")
+    } else {
+        base
+    }
+}
+
+fn format_rp_spaced(amount: i64) -> String {
+    format_rp_spaced_i128(i128::from(amount))
+}
+
 /// Format printable monthly cash report HTML matching `core/cash-report.ts`.
 /// Strictly refuses to render when `report.has_errors` is true to protect accounting integrity.
 pub fn format_monthly_report_html(
@@ -585,6 +600,24 @@ pub fn format_monthly_report_html(
     } else {
         escape_html(group_name.trim())
     };
+    let printed_wib = {
+        let formatted = format_wib_datetime(&report.generated_at);
+        if formatted == "—" {
+            escape_html(&report.generated_at)
+        } else {
+            escape_html(&formatted)
+        }
+    };
+    let income_display = if report.income == 0 {
+        "Rp 0".to_owned()
+    } else {
+        format!("+{}", format_rp_spaced_i128(report.income))
+    };
+    let expense_display = if report.expense == 0 {
+        "Rp 0".to_owned()
+    } else {
+        format!("\u{2212}{}", format_rp_spaced_i128(report.expense))
+    };
 
     let detail_rows_html = if report.details.is_empty() {
         r#"<tr><td colspan="9" style="text-align:center;color:#64748b;padding:24px;">Tidak ada transaksi tercatat pada bulan ini.</td></tr>"#.to_owned()
@@ -596,12 +629,12 @@ pub fn format_monthly_report_html(
             .map(|(idx, item)| {
                 let is_in = item.flow == "Masuk";
                 let masuk_str = if is_in {
-                    format_rp(item.nominal)
+                    format_rp_spaced(item.nominal)
                 } else {
                     "-".to_owned()
                 };
                 let keluar_str = if !is_in {
-                    format_rp(item.nominal)
+                    format_rp_spaced(item.nominal)
                 } else {
                     "-".to_owned()
                 };
@@ -629,7 +662,7 @@ pub fn format_monthly_report_html(
                     escape_html(item.kategori_nama),
                     escape_html(item.anggota_nama),
                     escape_html(ket),
-                    format_rp_i128(item.balance),
+                    format_rp_spaced_i128(item.balance),
                 )
             })
             .collect()
@@ -647,22 +680,19 @@ pub fn format_monthly_report_html(
   th,td{{border:1px solid #cbd5e1;padding:6px 8px}}th{{background:#f1f5f9;text-transform:uppercase;font-size:10.5px;text-align:left}}
   @media print{{@page{{size:portrait;margin:12mm}}body{{padding:0}}}}
 </style></head><body>
-<div class="header"><h1>{group_title}</h1><h2>Laporan Kas Bulanan (Buku Kas)</h2><p>Periode: <b>{safe_month}</b> | Zona Waktu: <b>Asia/Jakarta (WIB)</b> | Dicetak: {}</p></div>
+<div class="header"><h1>{group_title}</h1><h2>Laporan Kas Bulanan (Buku Kas)</h2><p>Periode: <b>{safe_month}</b> | Zona Waktu: <b>Asia/Jakarta (WIB)</b> | Dicetak: {printed_wib}</p></div>
 <div class="summary-grid">
   <div class="stat-card"><div>Saldo Awal</div><div>{}</div></div>
-  <div class="stat-card"><div>Pemasukan (+)</div><div style="color:#059669;">+{}</div></div>
-  <div class="stat-card"><div>Pengeluaran (−)</div><div style="color:#0f172a;">−{}</div></div>
+  <div class="stat-card"><div>Pemasukan (+)</div><div style="color:#059669;">{income_display}</div></div>
+  <div class="stat-card"><div>Pengeluaran (−)</div><div style="color:#0f172a;">{expense_display}</div></div>
   <div class="stat-card"><div>Saldo Akhir</div><div>{}</div></div>
 </div>
 <table><thead><tr><th style="width:30px;text-align:center;">No</th><th style="width:110px;">Waktu (WIB)</th><th style="width:90px;">ID Transaksi</th><th>Kategori</th><th>Anggota</th><th>Keterangan</th><th style="text-align:right;width:90px;">Masuk</th><th style="text-align:right;width:90px;">Keluar</th><th style="text-align:right;width:95px;">Saldo</th></tr></thead>
 <tbody>{detail_rows_html}</tbody></table>
 <div style="margin-top:40px;display:flex;justify-content:space-between;font-size:12px;"><div><p style="color:#64748b;font-size:11px;">Dicetak otomatis melalui sistem Finkas.<br>Kebenaran data sesuai dengan transaksi tercatat.</p></div><div style="text-align:center;width:200px;"><p>Mengetahui,</p><div style="height:50px;"></div><p><b>Pengurus Kas</b></p></div></div>
 </body></html>"#,
-        escape_html(&report.generated_at),
-        format_rp_i128(report.opening_balance),
-        format_rp_i128(report.income),
-        format_rp_i128(report.expense),
-        format_rp_i128(report.closing_balance),
+        format_rp_spaced_i128(report.opening_balance),
+        format_rp_spaced_i128(report.closing_balance),
     ))
 }
 
@@ -707,6 +737,7 @@ mod tests {
                 keterangan: "=SUM(A1:A2)".into(),
                 ..Default::default()
             }],
+            ..Default::default()
         }
     }
 
@@ -774,11 +805,26 @@ mod tests {
         });
         let report = build_monthly_cash_report(&good, "2026-01").unwrap();
         let html = format_monthly_report_html(&report, "Test").unwrap();
-        assert!(html.contains("Rp10.000"));
+        assert!(html.contains("Rp 10.000"));
         assert!(html.contains("&lt;b&gt;hi&lt;/b&gt;"));
         assert!(!html.contains("#e11d48"), "HTML report must not use red #e11d48 for outflows");
         assert!(html.contains("color:#0f172a;"));
         assert!(html.contains("Pengeluaran (\u{2212})"));
-        assert!(html.contains("\u{2212}Rp4.000"));
+        assert!(html.contains("\u{2212}Rp 4.000"));
+        assert!(html.contains("Dicetak: ") && html.contains(" WIB</p>"));
+        assert!(!html.contains(&format!("Dicetak: {}", report.generated_at)));
+
+        let income_only = json!({
+            "anggota": [],
+            "kategori": [],
+            "transaksi": [
+                {"ID_Transaksi": "OK-1", "Timestamp": "2026-01-10T05:00:00Z", "Tipe_Arus": "Masuk", "Nominal": 40000, "Keterangan": "Iuran"}
+            ]
+        });
+        let report_inc = build_monthly_cash_report(&income_only, "2026-01").unwrap();
+        let html_inc = format_monthly_report_html(&report_inc, "Test").unwrap();
+        assert!(html_inc.contains("+Rp 40.000"));
+        assert!(html_inc.contains(">Rp 0<"));
+        assert!(!html_inc.contains("\u{2212}Rp 0"));
     }
 }

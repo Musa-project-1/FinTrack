@@ -5,6 +5,7 @@ import { StatsBarItem, StatsBreakdownItem } from "types.slint";
 
 export component StatsView inherits VerticalLayout {
     in property <bool> cascade-entered: true;
+    in property <bool> is-desktop: true;
     in property <int> active-year: 2026;
     in property <int> compliance-pct: 0;
     in property <string> total-in-text: "Rp 0";
@@ -15,48 +16,59 @@ export component StatsView inherits VerticalLayout {
 
     callback year-stepped(int);
 
-    spacing: 14px;
+    property <int> active-bar-index: -1;
 
-    // ── Header + Year Stepper ──────────────────────────────────────────────
+    spacing: 16px;
+    alignment: start;
+
+    // ── Header + Year Stepper + Summary Tiles ──────────────────────────────
     KineticCard {
         entered: root.cascade-entered;
         stagger-index: 0;
         VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+            padding: root.is-desktop ? 20px : 14px;
+            spacing: 16px;
 
             HorizontalLayout {
-                spacing: 10px;
+                spacing: 12px;
                 VerticalLayout {
                     horizontal-stretch: 1;
-                    spacing: 2px;
+                    spacing: 3px;
                     Text {
                         text: "Statistik Kas " + root.active-year;
-                        font-size: 17px;
-                        font-weight: 800;
+                        font-family: Theme.font-display;
+                        font-size: root.is-desktop ? 18px : 16px;
+                        font-weight: 700;
+                        letter-spacing: -0.3px;
                         color: Theme.text-main;
                     }
                     Text {
-                        text: "Ringkasan arus kas bulanan, kepatuhan iuran, dan alokasi pengeluaran.";
+                        text: root.is-desktop
+                            ? "Ringkasan arus kas bulanan, kepatuhan iuran, dan alokasi pengeluaran."
+                            : "Arus kas bulanan & kepatuhan iuran.";
                         font-size: 12px;
                         color: Theme.text-muted;
+                        overflow: elide;
                     }
                 }
 
+                // Borderless calm year stepper
                 Rectangle {
+                    horizontal-stretch: 0;
                     height: 34px;
-                    border-radius: Theme.r-lg;
+                    border-radius: 10px;
                     background: Theme.surface-2;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                    border-width: 0px;
                     HorizontalLayout {
                         padding-left: 4px;
                         padding-right: 4px;
-                        spacing: 4px;
+                        spacing: 2px;
                         Rectangle {
+                            horizontal-stretch: 0;
                             width: 26px; height: 26px; y: 4px;
-                            border-radius: Theme.r-sm;
+                            border-radius: 7px;
                             background: prev-ta.has-hover ? Theme.surface-3 : transparent;
+                            animate background { duration: Theme.t-fast; }
                             Icon { x: 6px; y: 6px; name: "chevron-left"; size: 14px; tint: Theme.text-main; }
                             prev-ta := TouchArea { mouse-cursor: pointer; clicked => { root.year-stepped(-1); } }
                         }
@@ -67,13 +79,15 @@ export component StatsView inherits VerticalLayout {
                             font-weight: 700;
                             color: Theme.text-main;
                             vertical-alignment: center;
-                            min-width: 44px;
+                            min-width: 46px;
                             horizontal-alignment: center;
                         }
                         Rectangle {
+                            horizontal-stretch: 0;
                             width: 26px; height: 26px; y: 4px;
-                            border-radius: Theme.r-sm;
+                            border-radius: 7px;
                             background: next-ta.has-hover ? Theme.surface-3 : transparent;
+                            animate background { duration: Theme.t-fast; }
                             Icon { x: 6px; y: 6px; name: "chevron-right"; size: 14px; tint: Theme.text-main; }
                             next-ta := TouchArea { mouse-cursor: pointer; clicked => { root.year-stepped(1); } }
                         }
@@ -81,36 +95,148 @@ export component StatsView inherits VerticalLayout {
                 }
             }
 
-            // 3 Summary metrics
-            HorizontalLayout {
+            // Desktop: 2 analytical tiles (no duplicate Bento KPIs)
+            if root.is-desktop : HorizontalLayout {
                 spacing: 10px;
-                for m in [
-                    { label: "Total Masuk", value: root.total-in-text, tone: 1 },
-                    { label: "Total Keluar", value: root.total-out-text, tone: 0 },
-                    { label: "Saldo Akhir", value: root.ending-balance-text, tone: 2 },
-                ] : Rectangle {
+                Rectangle {
                     horizontal-stretch: 1;
-                    height: 62px;
-                    border-radius: Theme.r-xl;
+                    height: 74px;
+                    border-radius: 12px;
                     background: Theme.surface-2;
-                    border-width: 1px;
-                    border-color: Theme.border;
                     VerticalLayout {
-                        padding: 10px;
+                        padding-left: 16px;
+                        padding-right: 16px;
                         alignment: center;
-                        spacing: 3px;
+                        spacing: 7px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Kepatuhan Iuran " + root.active-year;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 0;
+                                text: root.compliance-pct + "%";
+                                font-family: Theme.font-mono;
+                                font-size: 16px;
+                                font-weight: 700;
+                                letter-spacing: -0.3px;
+                                color: Theme.income;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.surface;
+                            Rectangle {
+                                x: 0px;
+                                width: max(0px, min(parent.width, parent.width * (root.compliance-pct / 100.0)));
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.income;
+                                animate width { duration: Theme.t-base; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 74px;
+                    border-radius: 12px;
+                    background: Theme.accent-tint.with-alpha(Theme.dark-mode ? 0.65 : 0.72);
+                    VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: center;
+                        spacing: 4px;
                         Text {
-                            text: m.label;
+                            text: "Saldo Akhir " + root.active-year;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: Theme.accent-strong;
+                        }
+                        Text {
+                            text: Theme.privacy-mode ? "Rp ••••••" : root.ending-balance-text;
+                            font-family: Theme.font-mono;
+                            font-size: 16px;
+                            font-weight: 700;
+                            letter-spacing: -0.3px;
+                            color: Theme.accent-strong;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: "Masuk " + (Theme.privacy-mode ? "Rp •••" : root.total-in-text)
+                                + " · Keluar " + (Theme.privacy-mode ? "Rp •••" : root.total-out-text);
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            // Mobile: compact 1-row Kepatuhan + Saldo Akhir pill bar
+            if !root.is-desktop : HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 0;
+                    height: 44px;
+                    border-radius: 11px;
+                    background: Theme.surface-2;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        alignment: center;
+                        Text {
+                            text: "Kepatuhan";
                             font-size: 11px;
                             font-weight: 600;
                             color: Theme.text-muted;
+                            vertical-alignment: center;
                         }
                         Text {
-                            text: Theme.privacy-mode ? "Rp ••••••" : m.value;
+                            text: root.compliance-pct + "%";
                             font-family: Theme.font-mono;
-                            font-size: 15px;
-                            font-weight: 800;
-                            color: m.tone == 1 ? Theme.income : (m.tone == 2 ? Theme.accent-strong : Theme.text-main);
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.income;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 44px;
+                    border-radius: 11px;
+                    background: Theme.accent-tint;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Saldo Akhir";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.accent-strong;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            horizontal-stretch: 0;
+                            text: Theme.privacy-mode ? "Rp •••" : root.ending-balance-text;
+                            font-family: Theme.font-mono;
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.accent-strong;
+                            vertical-alignment: center;
                         }
                     }
                 }
@@ -124,99 +250,242 @@ export component StatsView inherits VerticalLayout {
         stagger-index: 1;
 
         VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+            padding: root.is-desktop ? 20px : 14px;
+            spacing: 16px;
 
             HorizontalLayout {
                 Text {
                     horizontal-stretch: 1;
                     text: "Arus Kas Bulanan";
                     font-size: 14px;
-                    font-weight: 800;
+                    font-weight: 700;
+                    letter-spacing: -0.2px;
                     color: Theme.text-main;
                 }
                 HorizontalLayout {
-                    spacing: 12px;
+                    horizontal-stretch: 0;
+                    spacing: 14px;
                     HorizontalLayout {
-                        spacing: 5px;
-                        Rectangle { y: 4px; width: 10px; height: 10px; border-radius: 3px; background: Theme.income; }
-                        Text { text: "Masuk"; font-size: 11px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                        spacing: 6px;
+                        Rectangle { y: 4px; width: 8px; height: 8px; border-radius: 4px; background: Theme.income; }
+                        Text { text: "Masuk"; font-size: 11.5px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
                     }
                     HorizontalLayout {
-                        spacing: 5px;
-                        Rectangle { y: 4px; width: 10px; height: 10px; border-radius: 3px; background: Theme.text-muted; }
-                        Text { text: "Keluar"; font-size: 11px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                        spacing: 6px;
+                        Rectangle { y: 4px; width: 8px; height: 8px; border-radius: 4px; background: Theme.text-muted.with-alpha(0.75); }
+                        Text { text: "Keluar"; font-size: 11.5px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center; }
+                    }
+                }
+            }
+
+            // Live month readout pill
+            Rectangle {
+                border-radius: 9px;
+                background: Theme.surface-2;
+
+                VerticalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 3px;
+
+                    if root.active-bar-index < 0 || root.active-bar-index >= root.bars.length : Text {
+                        text: root.is-desktop
+                            ? "Arahkan kursor atau ketuk salah satu bulan untuk rincian arus kas."
+                            : "Ketuk salah satu bulan untuk rincian arus kas.";
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    if root.active-bar-index >= 0 && root.active-bar-index < root.bars.length && root.is-desktop : HorizontalLayout {
+                        spacing: 14px;
+                        Text {
+                            text: root.bars[root.active-bar-index].label;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: Theme.text-main;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text { text: "Masuk"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                            Text {
+                                text: Theme.privacy-mode ? "Rp •••" : root.bars[root.active-bar-index].inflow-text;
+                                font-family: Theme.font-mono;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                color: Theme.income;
+                                vertical-alignment: center;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text { text: "Keluar"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                            Text {
+                                text: Theme.privacy-mode ? "Rp •••" : root.bars[root.active-bar-index].outflow-text;
+                                font-family: Theme.font-mono;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                                vertical-alignment: center;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text { text: "Saldo"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                            Text {
+                                text: Theme.privacy-mode ? "Rp •••" : root.bars[root.active-bar-index].running-text;
+                                font-family: Theme.font-mono;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                color: Theme.accent-strong;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    if root.active-bar-index >= 0 && root.active-bar-index < root.bars.length && !root.is-desktop : VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: root.bars[root.active-bar-index].label;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                            color: Theme.text-main;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: "Masuk " + (Theme.privacy-mode ? "Rp •••" : root.bars[root.active-bar-index].inflow-text);
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                color: Theme.income;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: "Keluar " + (Theme.privacy-mode ? "Rp •••" : root.bars[root.active-bar-index].outflow-text);
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                color: Theme.text-main;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            text: "Saldo " + (Theme.privacy-mode ? "Rp •••" : root.bars[root.active-bar-index].running-text);
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            color: Theme.accent-strong;
+                        }
                     }
                 }
             }
 
             // Chart plotting area
             Rectangle {
-                height: 196px;
+                height: root.is-desktop ? 210px : 178px;
                 background: transparent;
 
-                // Subtle horizontal baseline grid
-                for g in [0.0, 0.33, 0.66, 1.0] : Rectangle {
-                    y: (168px * (1.0 - g));
+                // 3 subtle horizontal hairline guide lines at 25%, 50%, 75% + baseline
+                for g in [0.0, 0.25, 0.50, 0.75] : Rectangle {
+                    y: (root.is-desktop ? 176px : 146px) - ((root.is-desktop ? 166px : 136px) * g);
                     width: parent.width;
                     height: 1px;
-                    background: Theme.border;
+                    background: Theme.border.with-alpha(0.45);
                 }
 
                 HorizontalLayout {
-                    height: 196px;
-                    spacing: 6px;
-                    for b in root.bars : VerticalLayout {
+                    height: root.is-desktop ? 210px : 178px;
+                    spacing: root.is-desktop ? 6px : 2px;
+                    for b[idx] in root.bars : Rectangle {
                         horizontal-stretch: 1;
-                        spacing: 4px;
+                        border-radius: 8px;
+                        background: (root.active-bar-index == idx || bar-ta.has-hover)
+                            ? Theme.surface-2
+                            : transparent;
+                        animate background { duration: Theme.t-fast; }
 
-                        Rectangle {
-                            height: 168px;
-                            background: transparent;
-
-                            HorizontalLayout {
-                                alignment: center;
-                                spacing: 3px;
-
-                                // Inflow bar
-                                Rectangle {
-                                    width: 11px;
-                                    height: 168px;
-                                    background: transparent;
-                                    Rectangle {
-                                        y: parent.height - self.height;
-                                        width: 11px;
-                                        height: max(b.inflow-ratio > 0 ? 4px : 0px, 162px * b.inflow-ratio);
-                                        border-radius: 3px;
-                                        background: Theme.income;
-                                        animate height { duration: Theme.t-base; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                                    }
+                        bar-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    root.active-bar-index = idx;
                                 }
-
-                                // Outflow bar (neutral slate, never red!)
-                                Rectangle {
-                                    width: 11px;
-                                    height: 168px;
-                                    background: transparent;
-                                    Rectangle {
-                                        y: parent.height - self.height;
-                                        width: 11px;
-                                        height: max(b.outflow-ratio > 0 ? 4px : 0px, 162px * b.outflow-ratio);
-                                        border-radius: 3px;
-                                        background: Theme.text-muted;
-                                        animate height { duration: Theme.t-base; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                                    }
-                                }
+                            }
+                            clicked => {
+                                root.active-bar-index = (root.active-bar-index == idx) ? -1 : idx;
                             }
                         }
 
-                        Text {
-                            text: b.short-name;
-                            font-family: Theme.font-mono;
-                            font-size: 10px;
-                            font-weight: 700;
-                            color: Theme.text-faint;
-                            horizontal-alignment: center;
+                        VerticalLayout {
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            spacing: 6px;
+
+                            Rectangle {
+                                height: root.is-desktop ? 172px : 142px;
+                                background: transparent;
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: root.is-desktop ? 4px : 2px;
+
+                                    // Inflow bar (Revolut-style staggered trail grow on entry)
+                                    Rectangle {
+                                        width: root.is-desktop ? 12px : 7px;
+                                        height: root.is-desktop ? 172px : 142px;
+                                        background: transparent;
+                                        Rectangle {
+                                            y: parent.height - self.height;
+                                            width: parent.width;
+                                            height: (root.cascade-entered || Theme.reduced-motion)
+                                                ? max(b.inflow-ratio > 0 ? 4px : 0px, (root.is-desktop ? 166px : 136px) * b.inflow-ratio)
+                                                : 0px;
+                                            border-radius: 4px;
+                                            background: Theme.income;
+                                            animate height {
+                                                duration: Theme.reduced-motion ? 0ms : 360ms;
+                                                delay: Theme.reduced-motion ? 0ms : (idx * 22ms);
+                                                easing: cubic-bezier(0.22, 1, 0.36, 1);
+                                            }
+                                        }
+                                    }
+
+                                    // Outflow bar (neutral slate, never red!)
+                                    Rectangle {
+                                        width: root.is-desktop ? 12px : 7px;
+                                        height: root.is-desktop ? 172px : 142px;
+                                        background: transparent;
+                                        Rectangle {
+                                            y: parent.height - self.height;
+                                            width: parent.width;
+                                            height: (root.cascade-entered || Theme.reduced-motion)
+                                                ? max(b.outflow-ratio > 0 ? 4px : 0px, (root.is-desktop ? 166px : 136px) * b.outflow-ratio)
+                                                : 0px;
+                                            border-radius: 4px;
+                                            background: Theme.text-muted.with-alpha(0.75);
+                                            animate height {
+                                                duration: Theme.reduced-motion ? 0ms : 360ms;
+                                                delay: Theme.reduced-motion ? 0ms : (idx * 22ms + 30ms);
+                                                easing: cubic-bezier(0.22, 1, 0.36, 1);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: b.short-name;
+                                font-family: Theme.font-mono;
+                                font-size: root.is-desktop ? 10.5px : 10px;
+                                font-weight: (root.active-bar-index == idx || bar-ta.has-hover) ? 700 : 500;
+                                color: (root.active-bar-index == idx || bar-ta.has-hover) ? Theme.text-main : Theme.text-faint;
+                                horizontal-alignment: center;
+                            }
                         }
                     }
                 }
@@ -230,32 +499,56 @@ export component StatsView inherits VerticalLayout {
         stagger-index: 2;
 
         VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+            padding: root.is-desktop ? 20px : 14px;
+            spacing: 14px;
 
             Text {
                 text: "Kepatuhan & Rincian Kategori Keluar";
                 font-size: 14px;
-                font-weight: 800;
+                font-weight: 700;
+                letter-spacing: -0.2px;
                 color: Theme.text-main;
             }
 
-            for item in root.breakdown : VerticalLayout {
-                spacing: 4px;
+            for item[idx] in root.breakdown : VerticalLayout {
+                spacing: 6px;
                 HorizontalLayout {
+                    spacing: 8px;
                     Text {
                         horizontal-stretch: 1;
                         text: item.label;
-                        font-size: 12.5px;
-                        font-weight: item.is-compliance ? 800 : 600;
+                        font-size: 13px;
+                        font-weight: item.is-compliance ? 600 : 500;
                         color: Theme.text-main;
+                        overflow: elide;
+                        vertical-alignment: center;
                     }
                     Text {
-                        text: (Theme.privacy-mode ? "Rp •••" : item.amount-text) + " · " + item.percent + "%";
+                        horizontal-stretch: 0;
+                        text: Theme.privacy-mode ? "Rp •••" : item.amount-text;
                         font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 700;
-                        color: item.is-compliance ? Theme.accent-strong : Theme.text-main;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: item.is-compliance ? Theme.income : Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        height: 20px;
+                        border-radius: Theme.r-pill;
+                        background: item.is-compliance ? Theme.income-bg : Theme.surface-2;
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: item.percent + "%";
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                color: item.is-compliance ? Theme.income-strong : Theme.text-main;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
                 }
                 Rectangle {
@@ -263,11 +556,20 @@ export component StatsView inherits VerticalLayout {
                     border-radius: 4px;
                     background: Theme.surface-2;
                     Rectangle {
-                        width: parent.width * (item.percent / 100.0);
+                        x: 0px;
+                        width: (root.cascade-entered || Theme.reduced-motion)
+                            ? max(0px, min(parent.width, parent.width * (item.percent / 100.0)))
+                            : 0px;
                         height: 8px;
                         border-radius: 4px;
-                        background: item.is-compliance ? Theme.accent : Theme.text-muted;
-                        animate width { duration: Theme.t-base; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                        background: item.is-compliance
+                            ? Theme.income
+                            : (idx == 1 ? Theme.accent : idx == 2 ? Theme.secondary : idx == 3 ? Theme.hybrid-amber : Theme.outflow-spark);
+                        animate width {
+                            duration: Theme.reduced-motion ? 0ms : 380ms;
+                            delay: Theme.reduced-motion ? 0ms : (idx * 35ms);
+                            easing: cubic-bezier(0.22, 1, 0.36, 1);
+                        }
                     }
                 }
             }

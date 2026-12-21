@@ -1,6 +1,6 @@
 import type { Anggota, AppState, DuesLedger, DuesMonth } from '../../types/finkas';
 /** One amount-based ledger for dues, reminders, filters and printed matrices. */
-import { NAMA_BULAN, DEFAULT_MONTHLY_FEE, GROUP_START_YEAR, GROUP_START_MONTH } from './config';
+import { NAMA_BULAN, GROUP_START_YEAR, GROUP_START_MONTH, resolveMonthlyFee } from './config';
 import { parseKasStart } from './utils';
 
 const keyFor = (id: string, monthIndex: number, year: number | string) => JSON.stringify([id, monthIndex, Number(year)]);
@@ -15,7 +15,7 @@ export const billingPeriod = (date = new Date()) => {
 };
 
 /** Index nominal, never transaction presence. Non-dues income does not settle dues. */
-export const createDuesLedger = (state: AppState, { now = new Date(), year, monthlyFee = DEFAULT_MONTHLY_FEE }: {now?: Date, year?: number|string, monthlyFee?: number} = {}): DuesLedger => {
+export const createDuesLedger = (state: AppState, { now = new Date(), year, monthlyFee = resolveMonthlyFee(state.monthlyFee) }: {now?: Date, year?: number|string, monthlyFee?: number} = {}): DuesLedger => {
   if (!Number.isSafeInteger(monthlyFee) || monthlyFee <= 0) throw new Error('Tarif iuran tidak valid.');
   const paid = new Map<string, number>();
   for (const t of state.transaksi || []) {

@@ -317,7 +317,7 @@ test('switching groups partitions the cached ledger, queue UI and authenticated 
   assert.deepEqual(JSON.parse(localStorage.getItem(CACHE_KEY + ':' + A)), cachedAlpha);
   assert.equal(state.loadCache(), false);
   assert.equal(localStorage.getItem(CACHE_KEY + ':' + B), null);
-  assert.deepEqual(state.getState(), { anggota: [], kategori: [], transaksi: [], skippedMonths: [], kasStart: '', paymentAccount: null });
+  assert.deepEqual(state.getState(), { anggota: [], kategori: [], transaksi: [], skippedMonths: [], kasStart: '', monthlyFee: 10000, paymentAccount: null });
 
   becomeAdmin(B);
   await enqueue(beta, 'beta-memo-1');

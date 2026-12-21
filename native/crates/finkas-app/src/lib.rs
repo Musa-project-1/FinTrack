@@ -1,4 +1,5 @@
 pub mod controller;
+pub mod google_auth;
 pub mod models_ui;
 pub mod motion_engine;
 pub mod platform;
@@ -7,32 +8,41 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode};
 
 use crate::controller::{
-    dispatch_ui_event, handle_begin_edit, handle_confirm_accepted, handle_copy_member_wa,
-    handle_copy_receipt, handle_copy_self_pay, handle_copy_wa_reminder, handle_dues_cell_clicked,
-    handle_export_history_csv, handle_export_report_csv, handle_master_add_category,
-    handle_master_add_member, handle_master_add_skipped_month, handle_master_open_member_wa,
+    dispatch_ui_event, handle_begin_edit, handle_cancel_google_login,
+    handle_composer_clear_members,
+    handle_composer_flow_changed, handle_composer_member_search_changed,
+    handle_composer_nominal_changed, handle_composer_option_changed, handle_composer_select_all,
+    handle_composer_select_overdue, handle_composer_step_changed, handle_composer_step_next,
+    handle_composer_tab_changed, handle_composer_toggle_member, handle_confirm_accepted,
+    handle_copy_member_wa, handle_copy_receipt, handle_copy_self_pay, handle_copy_wa_reminder,
+    handle_dues_cell_clicked, handle_export_history_csv, handle_export_report_csv,
+    handle_history_bulk_delete_requested, handle_master_add_category, handle_master_add_member,
+    handle_master_add_skipped_month, handle_master_open_member_wa,
     handle_master_remove_skipped_month, handle_master_request_delete_category,
     handle_master_request_delete_group, handle_master_request_delete_member,
     handle_master_request_revoke_super_admin, handle_master_save_kas_start,
-    handle_master_save_member_edit, handle_master_save_payment_account,
+    handle_master_save_member_edit, handle_master_save_monthly_fee,
+    handle_master_save_payment_account,
     handle_master_toggle_member_status, handle_open_update_url, handle_palette_select,
-    handle_pick_backup_folder, handle_print_annual_recap, handle_print_receipt,
-    handle_print_report_html, handle_queue_delete_item, handle_request_delete,
+    handle_pick_backup_folder, handle_pin_edited, handle_print_annual_recap, handle_print_receipt,
+    handle_print_report_html, handle_queue_delete_item, handle_quickpay_nominal_changed,
+    handle_quickpay_select_all_overdue, handle_quickpay_select_single_next,
+    handle_quickpay_toggle_month, handle_request_admin_login, handle_request_delete, handle_request_delete_attachment, handle_request_google_login, handle_request_logout,
     handle_restore_snapshot, handle_reveal_toast_path, handle_run_backup_now,
     handle_save_backup_config, handle_submit_composer, handle_submit_edit,
-    open_composer_for_bulk, open_composer_for_single, request_switch_group,
-    spawn_add_super_admin, spawn_admin_login, spawn_boot, spawn_check_updates,
-    spawn_delete_attachment, spawn_download_attachment, spawn_export_snapshot,
-    spawn_fetch_audit_log, spawn_fetch_group_admin_list, spawn_fetch_group_data,
-    spawn_fetch_super_admins, spawn_group_admin_create, spawn_group_admin_rename,
-    spawn_group_admin_set_credentials, spawn_group_admin_set_pin, spawn_heartbeat, spawn_logout,
-    spawn_sync_queue, spawn_upload_attachment, spawn_verify_pin, step_dues_year, step_report_month,
-    step_stats_year, sync_toasts_to_ui, AppController, PendingConfirm, SharedController,
+    open_composer_for_bulk, open_composer_modal_tab, open_quickpay_modal, request_switch_group,
+    spawn_add_super_admin, spawn_boot, spawn_check_updates, spawn_download_attachment,
+    spawn_export_snapshot, spawn_fetch_audit_log, spawn_fetch_group_admin_list,
+    spawn_fetch_group_data, spawn_fetch_super_admins, spawn_group_admin_create,
+    spawn_group_admin_rename, spawn_group_admin_set_credentials, spawn_group_admin_set_pin,
+    spawn_heartbeat, spawn_sync_queue, spawn_upload_attachment, spawn_verify_pin, step_dues_year,
+    step_report_month, step_stats_year, submit_edit_trx, submit_iuran_modal, submit_ops_modal,
+    submit_quickpay, tick_medallion_state, AppController, PendingConfirm, SharedController,
 };
-use crate::models_ui::build_dues_view;
+use crate::models_ui::{build_dues_view, filter_history, step_month_key};
 #[cfg(not(target_os = "android"))]
 use crate::platform::clamp_window_size;
 
@@ -64,9 +74,56 @@ pub fn android_main(app: slint::android::AndroidApp) {
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
+    // Select software renderer BEFORE creating the first window when Low-RAM Mode is saved,
+    // preventing OS GPU OpenGL/Skia driver DLLs (~60-140 MB) from ever being loaded into RAM.
+    #[cfg(not(target_os = "android"))]
+    let boot_low_ram = {
+        let prefs_path = crate::platform::app_data_dir().join("preferences.json");
+        let saved = crate::platform::AppPreferences::load_from(&prefs_path);
+        let env_override = std::env::var_os("SLINT_BACKEND")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+        if saved.low_ram_mode && !env_override {
+            slint::BackendSelector::new()
+                .renderer_name("software".into())
+                .select()
+                .is_ok()
+        } else {
+            std::env::var("SLINT_BACKEND")
+                .map(|v| v.to_ascii_lowercase().contains("software"))
+                .unwrap_or(false)
+        }
+    };
+    #[cfg(target_os = "android")]
+    let boot_low_ram = false;
+
     let ui = AppWindow::new()?;
-    let (ctrl_inner, rx) = AppController::init().map_err(slint::PlatformError::Other)?;
+    ui.set_rust_connected(true);
+    let (mut ctrl_inner, rx) = AppController::init().map_err(slint::PlatformError::Other)?;
+    ctrl_inner.boot_low_ram = boot_low_ram;
     let ctrl: SharedController = Rc::new(RefCell::new(ctrl_inner));
+    let anim_timer = Rc::new(Timer::default());
+    let wake_anim_timer = {
+        let timer_w = Rc::downgrade(&anim_timer);
+        let ctrl_w = ctrl.clone();
+        move || {
+            if let Some(t) = timer_w.upgrade() {
+                if t.interval() > Duration::from_millis(16) {
+                    if let Ok(mut c) = ctrl_w.try_borrow_mut() {
+                        c.last_frame = Instant::now();
+                    }
+                    t.set_interval(Duration::from_millis(16));
+                }
+            }
+        }
+    };
+
+    // Bind persistent VecModels once so zero ModelRc allocations occur per frame.
+    {
+        let c = ctrl.borrow();
+        ui.set_toasts(ModelRc::from(c.toasts_model.clone()));
+        ui.set_kasi_particles(ModelRc::from(c.kasi_particles_model.clone()));
+    }
 
     // Restore clamped window geometry from persisted preferences (desktop only).
     #[cfg(not(target_os = "android"))]
@@ -75,6 +132,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let (w, h) = clamp_window_size(c.prefs.window_width, c.prefs.window_height);
         ui.window()
             .set_size(slint::LogicalSize::new(w as f32, h as f32));
+        ui.set_inspector_open(w >= 1340);
     }
 
     // Save clamped window geometry when closing (desktop only).
@@ -186,8 +244,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_nav_selected(move |id| {
             ctrl.borrow_mut().kasi.wake();
+            wake();
             if let Some(ui) = ui_w.upgrade() {
                 match id {
                     4 => {
@@ -211,6 +271,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         }
                     }
                     7 => {
+                        if ui.get_is_desktop() && ui.get_inspector_mode() == "theme" {
+                            ui.set_inspector_open(false);
+                        }
                         ctrl.borrow().refresh_settings_ui(&ui);
                     }
                     _ => {}
@@ -221,7 +284,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_group_selected(move |gid| {
+            wake();
             if let Some(ui) = ui_w.upgrade() {
                 request_switch_group(&ctrl, &ui, gid.as_str(), false);
             }
@@ -230,7 +295,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_refresh_requested(move || {
+            wake();
             if let Some(ui) = ui_w.upgrade() {
                 let gid = ctrl.borrow().active_group_id.clone();
                 if gid.is_empty() {
@@ -255,22 +322,40 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_toggle_role_preview(move || {
             if let Some(ui) = ui_w.upgrade() {
-                let c = ctrl.borrow();
-                let next = if c.client.session_snapshot().admin_view_mode == "admin" {
+                let mut c = ctrl.borrow_mut();
+                let snap = c.client.session_snapshot();
+                let next = if snap.admin_view_mode == "admin" {
                     "anggota"
                 } else {
+                    if !snap.is_admin {
+                        return;
+                    }
                     "admin"
                 };
                 c.client.set_admin_view_mode(next);
                 c.sync_session_to_ui(&ui);
+                if next == "admin" && ui.get_is_desktop() {
+                    ui.set_inspector_mode("priorities".into());
+                    c.refresh_priority_members_ui(&ui);
+                } else if next != "admin" {
+                    c.pending_delete_trx_id.clear();
+                    c.pending_confirm = PendingConfirm::None;
+                    c.pending_clear_bulk_on_save = false;
+                    ui.set_confirm_open(false);
+                    ui.set_composer_modal_open(false);
+                    ui.set_quickpay_open(false);
+                }
                 c.refresh_palette_ui(&ui);
             }
         });
     }
     {
         let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
         ui.on_logout_requested(move || {
-            spawn_logout(&ctrl);
+            if let Some(ui) = ui_w.upgrade() {
+                handle_request_logout(&ctrl, &ui);
+            }
         });
     }
     {
@@ -278,7 +363,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_open_new_composer(move || {
             if let Some(ui) = ui_w.upgrade() {
-                open_composer_for_single(&ctrl, &ui, true, "", None, None);
+                if !ctrl.borrow().is_effective_admin() {
+                    return;
+                }
+                let tab = ui.get_composer_active_tab().clamp(0, 1);
+                open_composer_modal_tab(&ctrl, &ui, tab, true, false, "", None, None);
             }
         });
     }
@@ -409,6 +498,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_w.upgrade() {
                 let mut c = ctrl.borrow_mut();
                 c.dues_filter_mode = mode;
+                ui.set_dues_filter_mode(mode);
                 c.refresh_dues_ui(&ui);
             }
         });
@@ -460,6 +550,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_open_bulk_composer(move || {
             if let Some(ui) = ui_w.upgrade() {
+                if !ctrl.borrow().is_effective_admin() {
+                    return;
+                }
                 open_composer_for_bulk(&ctrl, &ui);
             }
         });
@@ -522,7 +615,107 @@ pub fn run() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_w.upgrade() {
                 let mut c = ctrl.borrow_mut();
                 c.history_flow_filter = mode;
+                ui.set_history_flow_filter(mode);
                 c.refresh_history_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_history_category_changed(move |cid| {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.history_category_filter = cid.to_string();
+                c.refresh_history_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_history_month_stepped(move |delta| {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                let next = if c.history_month_filter.is_empty() {
+                    c.report_month_key.clone()
+                } else {
+                    step_month_key(&c.history_month_filter, delta)
+                };
+                c.history_month_filter = next;
+                c.refresh_history_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_history_month_cleared(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.history_month_filter.clear();
+                c.refresh_history_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_history_toggle_row_check(move |id| {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.history_bulk_selection.toggle(id.as_str());
+                c.refresh_history_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_history_toggle_select_all(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                let (raw, _) = filter_history(
+                    &c.ledger,
+                    &c.history_search,
+                    c.history_flow_filter,
+                    &c.history_category_filter,
+                    &c.history_month_filter,
+                );
+                let visible_ids: Vec<String> =
+                    raw.into_iter().map(|t| t.id_transaksi).collect();
+                let all_checked = !visible_ids.is_empty()
+                    && visible_ids
+                        .iter()
+                        .all(|id| c.history_bulk_selection.contains(id));
+                if all_checked {
+                    for id in visible_ids {
+                        c.history_bulk_selection.set(&id, false);
+                    }
+                } else {
+                    c.history_bulk_selection.select_all(visible_ids);
+                }
+                c.refresh_history_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_history_bulk_clear(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.history_bulk_selection.clear();
+                c.refresh_history_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_history_bulk_delete_requested(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_history_bulk_delete_requested(&ctrl, &ui);
             }
         });
     }
@@ -681,6 +874,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.on_master_request_delete_category(move |id, nama| {
             if let Some(ui) = ui_w.upgrade() {
                 handle_master_request_delete_category(&ctrl, &ui, id.as_str(), nama.as_str());
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_master_save_monthly_fee(move |val| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_master_save_monthly_fee(&ctrl, &ui, val.as_str());
             }
         });
     }
@@ -917,6 +1119,63 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        ui.on_toggle_low_ram_mode(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                let mut c = ctrl.borrow_mut();
+                c.prefs.low_ram_mode = !c.prefs.low_ram_mode;
+                let enabled = c.prefs.low_ram_mode;
+                let needs_restart = enabled != c.boot_low_ram;
+                c.save_prefs();
+                ui.set_low_ram_mode(enabled);
+                ui.set_low_ram_restart_needed(needs_restart);
+                if needs_restart {
+                    let msg = if enabled {
+                        "Mode Hemat RAM disimpan — klik Mulai Ulang Sekarang untuk menerapkan."
+                    } else {
+                        "Akselerasi GPU 60 FPS disimpan — klik Mulai Ulang Sekarang untuk menerapkan."
+                    };
+                    c.push_toast(&ui, 0, "Perlu Mulai Ulang", msg, "");
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_restart_app_requested(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                let sf = ui.window().scale_factor().max(0.5);
+                let phys = ui.window().size();
+                let lw = (phys.width as f32 / sf).round() as u32;
+                let lh = (phys.height as f32 / sf).round() as u32;
+                let (cw, ch) = clamp_window_size(lw, lh);
+                let mut c = ctrl.borrow_mut();
+                c.prefs.window_width = cw;
+                c.prefs.window_height = ch;
+                c.save_prefs();
+            }
+            let spawned = std::env::current_exe().ok().and_then(|exe| {
+                let mut cmd = std::process::Command::new(exe);
+                cmd.env_remove("SLINT_BACKEND");
+                cmd.spawn().ok()
+            });
+            if spawned.is_some() {
+                let _ = slint::quit_event_loop();
+            } else if let Some(ui) = ui_w.upgrade() {
+                ctrl.borrow_mut().push_toast(
+                    &ui,
+                    3,
+                    "Gagal Mulai Ulang",
+                    "Tutup lalu buka kembali Finkas secara manual untuk menerapkan perubahan.",
+                    "",
+                );
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
         ui.on_settings_pick_backup_folder(move || {
             if let Some(ui) = ui_w.upgrade() {
                 handle_pick_backup_folder(&ctrl, &ui);
@@ -1005,8 +1264,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
     {
         let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
         ui.on_inspector_delete_attachment(move || {
-            spawn_delete_attachment(&ctrl);
+            if let Some(ui) = ui_w.upgrade() {
+                handle_request_delete_attachment(&ctrl, &ui);
+            }
         });
     }
     {
@@ -1014,6 +1276,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_inspector_begin_edit(move || {
             if let Some(ui) = ui_w.upgrade() {
+                if !ctrl.borrow().is_effective_admin() {
+                    return;
+                }
                 handle_begin_edit(&ctrl, &ui);
             }
         });
@@ -1050,10 +1315,41 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_inspector_quick_pay_member(move || {
             if let Some(ui) = ui_w.upgrade() {
-                let mid = ctrl.borrow().selected_member_id.clone();
-                if !mid.is_empty() {
-                    open_composer_for_single(&ctrl, &ui, true, &mid, None, None);
+                let (is_admin, mid, year) = {
+                    let c = ctrl.borrow();
+                    (
+                        c.is_effective_admin(),
+                        c.selected_member_id.clone(),
+                        c.dues_year,
+                    )
+                };
+                if !is_admin {
+                    return;
                 }
+                if !mid.is_empty() {
+                    open_quickpay_modal(&ctrl, &ui, &mid, None, year);
+                }
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_inspector_member_cell_clicked(move |mid, m_idx, year, sc| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_dues_cell_clicked(&ctrl, &ui, mid.as_str(), m_idx, year, sc);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_inspector_member_trx_clicked(move |tid| {
+            if let Some(ui) = ui_w.upgrade() {
+                ui.set_inspector_open(true);
+                ui.set_inspector_mode("receipt".into());
+                ctrl.borrow_mut()
+                    .populate_receipt_inspector(&ui, tid.as_str());
             }
         });
     }
@@ -1072,6 +1368,228 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.on_inspector_submit_edit(move || {
             if let Some(ui) = ui_w.upgrade() {
                 handle_submit_edit(&ctrl, &ui);
+            }
+        });
+    }
+
+    // ── Priorities & Stage 2 Frosted Modal Callbacks ──────────────────────────
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_priority_quickpay(move |mid, m_idx, year| {
+            if let Some(ui) = ui_w.upgrade() {
+                if !ctrl.borrow().is_effective_admin() {
+                    return;
+                }
+                open_quickpay_modal(&ctrl, &ui, mid.as_str(), Some(m_idx.clamp(0, 11) as usize), year);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_priority_open_composer_tab(move |tab, is_inc| {
+            if let Some(ui) = ui_w.upgrade() {
+                if !ctrl.borrow().is_effective_admin() {
+                    return;
+                }
+                open_composer_modal_tab(&ctrl, &ui, tab, is_inc, false, "", None, None);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_tab_changed(move |tab| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_tab_changed(&ctrl, &ui, tab);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
+        ui.on_composer_step_next(move || {
+            wake();
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_step_next(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_step_changed(move |step| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_step_changed(&ctrl, &ui, step);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_nominal_changed(move |_v| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_nominal_changed(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_category_selected(move |_id| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_option_changed(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_member_option_selected(move |_id| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_option_changed(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_toggle_member(move |id| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_toggle_member(&ctrl, &ui, id.as_str());
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_select_overdue(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_select_overdue(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_select_all(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_select_all(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_clear_members(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_clear_members(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        ui.on_composer_modal_closed(move || {
+            ctrl.borrow_mut().pending_clear_bulk_on_save = false;
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_member_search_changed(move |q| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_member_search_changed(&ctrl, &ui, q.as_str());
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_composer_flow_changed(move |is_inc| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_composer_flow_changed(&ctrl, &ui, is_inc);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
+        ui.on_composer_submit_iuran(move || {
+            wake();
+            if let Some(ui) = ui_w.upgrade() {
+                submit_iuran_modal(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
+        ui.on_composer_submit_ops(move || {
+            wake();
+            if let Some(ui) = ui_w.upgrade() {
+                submit_ops_modal(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
+        ui.on_composer_submit_edit(move || {
+            wake();
+            if let Some(ui) = ui_w.upgrade() {
+                submit_edit_trx(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_quickpay_toggle_month(move |m_idx| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_quickpay_toggle_month(&ctrl, &ui, m_idx);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_quickpay_select_all_overdue(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_quickpay_select_all_overdue(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_quickpay_select_single_next(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_quickpay_select_single_next(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_quickpay_nominal_changed(move |_v| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_quickpay_nominal_changed(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
+        ui.on_quickpay_submit(move || {
+            wake();
+            if let Some(ui) = ui_w.upgrade() {
+                submit_quickpay(&ctrl, &ui);
             }
         });
     }
@@ -1098,16 +1616,48 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_login_submit(move |email, password| {
+            wake();
             if let Some(ui) = ui_w.upgrade() {
-                spawn_admin_login(&ctrl, &ui, email.to_string(), password.to_string());
+                handle_request_admin_login(&ctrl, &ui, email.to_string(), password.to_string());
             }
         });
     }
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
+        ui.on_login_google_requested(move || {
+            wake();
+            if let Some(ui) = ui_w.upgrade() {
+                handle_request_google_login(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_login_google_cancelled(move || {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_cancel_google_login(&ctrl, &ui);
+            }
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        ui.on_pin_edited(move |raw| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_pin_edited(&ui, raw.as_str());
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_pin_submit(move |pin| {
+            wake();
             if let Some(ui) = ui_w.upgrade() {
                 spawn_verify_pin(&ctrl, &ui, pin.to_string());
             }
@@ -1116,10 +1666,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_confirm_accepted(move || {
+            wake();
             if let Some(ui) = ui_w.upgrade() {
                 handle_confirm_accepted(&ctrl, &ui);
             }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        ui.on_confirm_dismissed(move || {
+            let mut c = ctrl.borrow_mut();
+            c.pending_delete_trx_id.clear();
+            c.pending_confirm = PendingConfirm::None;
         });
     }
     {
@@ -1129,19 +1689,37 @@ pub fn run() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_w.upgrade() {
                 if ui.get_confirm_open() {
                     ui.set_confirm_open(false);
-                    ctrl.borrow_mut().pending_confirm = PendingConfirm::None;
+                    let mut c = ctrl.borrow_mut();
+                    c.pending_delete_trx_id.clear();
+                    c.pending_confirm = PendingConfirm::None;
+                } else if ui.get_attachment_lightbox_open() {
+                    ui.set_attachment_lightbox_open(false);
+                } else if ui.get_quickpay_open() {
+                    ui.set_quickpay_open(false);
+                } else if ui.get_composer_modal_open() {
+                    ui.set_composer_modal_open(false);
+                    ctrl.borrow_mut().pending_clear_bulk_on_save = false;
                 } else if ui.get_palette_open() {
                     ui.set_palette_open(false);
                 } else if ui.get_login_open() {
                     ui.set_login_open(false);
+                    handle_cancel_google_login(&ctrl, &ui);
                 } else if ui.get_pin_open() {
                     ui.set_pin_open(false);
                 } else if ui.get_group_picker_open() {
                     ui.set_group_picker_open(false);
                 } else if ui.get_mobile_more_open() {
                     ui.set_mobile_more_open(false);
+                } else if ui.get_workspace_gate_open() {
+                    ui.set_workspace_gate_open(false);
                 } else if ui.get_inspector_open() && ui.get_inspector_mode() != "theme" {
-                    ui.set_inspector_mode("theme".into());
+                    let is_admin_desk =
+                        ui.get_is_desktop() && ctrl.borrow().is_effective_admin();
+                    if is_admin_desk && ui.get_inspector_mode() != "priorities" {
+                        ui.set_inspector_mode("priorities".into());
+                    } else {
+                        ui.set_inspector_mode("theme".into());
+                    }
                 }
             }
         });
@@ -1155,9 +1733,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let mut c = ctrl.borrow_mut();
             c.toasts.dismiss(id);
             c.toast_paths.remove(&id);
-            if let Some(ui) = ui_w.upgrade() {
-                sync_toasts_to_ui(&ui, &c.toasts);
-            }
+            c.sync_toasts();
+            let _ = &ui_w;
         });
     }
     {
@@ -1179,77 +1756,157 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // ── Kasi Mascot & Pointer Callbacks ───────────────────────────────────────
     {
         let ctrl = ctrl.clone();
-        ui.on_kasi_booped(move || ctrl.borrow_mut().kasi.on_boop());
-    }
-    {
-        let ctrl = ctrl.clone();
-        ui.on_kasi_toggle_halo(move || {
-            let mut c = ctrl.borrow_mut();
-            c.kasi.halo_open = !c.kasi.halo_open;
+        let wake = wake_anim_timer.clone();
+        ui.on_kasi_booped(move || {
+            ctrl.borrow_mut().kasi.on_boop();
+            wake();
         });
     }
     {
         let ctrl = ctrl.clone();
-        ui.on_kasi_action_pet(move || ctrl.borrow_mut().kasi.action_pet());
+        let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
+        ui.on_kasi_toggle_halo(move || {
+            let mut c = ctrl.borrow_mut();
+            c.kasi.halo_open = !c.kasi.halo_open;
+            if let Some(ui) = ui_w.upgrade() {
+                c.kasi_ui_cache.halo_open = c.kasi.halo_open;
+                ui.set_kasi_halo_open(c.kasi.halo_open);
+            }
+            wake();
+        });
     }
     {
         let ctrl = ctrl.clone();
-        ui.on_kasi_action_coin(move || ctrl.borrow_mut().kasi.action_coin());
+        let wake = wake_anim_timer.clone();
+        ui.on_kasi_action_pet(move || {
+            ctrl.borrow_mut().kasi.action_pet();
+            wake();
+        });
     }
     {
         let ctrl = ctrl.clone();
-        ui.on_kasi_action_fish(move || ctrl.borrow_mut().kasi.action_fish());
+        let wake = wake_anim_timer.clone();
+        ui.on_kasi_action_coin(move || {
+            ctrl.borrow_mut().kasi.action_coin();
+            wake();
+        });
     }
     {
         let ctrl = ctrl.clone();
-        ui.on_kasi_action_flip(move || ctrl.borrow_mut().kasi.action_flip());
+        let wake = wake_anim_timer.clone();
+        ui.on_kasi_action_fish(move || {
+            ctrl.borrow_mut().kasi.action_fish();
+            wake();
+        });
     }
     {
         let ctrl = ctrl.clone();
-        ui.on_kasi_action_trick(move || ctrl.borrow_mut().kasi.action_trick());
+        let wake = wake_anim_timer.clone();
+        ui.on_kasi_action_flip(move || {
+            ctrl.borrow_mut().kasi.action_flip();
+            wake();
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let wake = wake_anim_timer.clone();
+        ui.on_kasi_action_trick(move || {
+            ctrl.borrow_mut().kasi.action_trick();
+            wake();
+        });
     }
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_kasi_action_hide(move || {
             let mut c = ctrl.borrow_mut();
             c.kasi.visible = !c.kasi.visible;
             c.kasi.halo_open = false;
             c.prefs.kasi_visible = c.kasi.visible;
+            c.kasi_ui_cache.visible = c.kasi.visible;
+            c.kasi_ui_cache.halo_open = false;
+            c.kasi_accum_ms = 0.0;
             c.save_prefs();
             if let Some(ui) = ui_w.upgrade() {
                 ui.set_kasi_visible(c.kasi.visible);
+                ui.set_kasi_halo_open(false);
+            }
+            wake();
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let wake = wake_anim_timer.clone();
+        ui.on_kasi_hover_changed(move |hovered| {
+            ctrl.borrow_mut().kasi.set_hovered(hovered);
+            if hovered {
+                wake();
             }
         });
     }
     {
         let ctrl = ctrl.clone();
-        ui.on_kasi_hover_changed(move |hovered| {
-            ctrl.borrow_mut().kasi.set_hovered(hovered);
-        });
-    }
-    {
-        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
         ui.on_pointer_moved(move |mx, my, w, h| {
+            let Some(ui) = ui_w.upgrade() else {
+                return;
+            };
+            let modal_open = ui.get_workspace_gate_open()
+                || ui.get_composer_modal_open()
+                || ui.get_quickpay_open()
+                || ui.get_login_open()
+                || ui.get_pin_open()
+                || ui.get_confirm_open()
+                || ui.get_palette_open()
+                || ui.get_attachment_lightbox_open();
+            if modal_open {
+                return;
+            }
             let mut c = ctrl.borrow_mut();
-            let kasi_cx = w - 320.0 + c.kasi.roam_x;
+            if !c.kasi.visible {
+                return;
+            }
+            let now = Instant::now();
+            if let Some(last) = c.last_pointer_instant {
+                if now.duration_since(last) < Duration::from_millis(40) {
+                    return;
+                }
+            }
+            if (mx - c.last_pointer_x).abs() < 6.0 && (my - c.last_pointer_y).abs() < 6.0 {
+                return;
+            }
+            c.last_pointer_instant = Some(now);
+            c.last_pointer_x = mx;
+            c.last_pointer_y = my;
+            let kasi_cx = if ui.get_is_desktop() && !ui.get_sidebar_collapsed() {
+                112.0
+            } else {
+                (w - 320.0).max(80.0) + c.kasi.roam_x
+            };
             let kasi_cy = h - 72.0;
             c.kasi.set_pupil_toward(mx, my, kasi_cx, kasi_cy);
+            c.sync_kasi_pupils_to_ui(&ui);
         });
     }
 
-    // ── 60 FPS Motion + Async Event Drain Timer ───────────────────────────────
-    let anim_timer = Timer::default();
+    // ── Adaptive Demand-Driven Motion + Async Event Drain Timer ───────────────
     {
         let ui_w = ui.as_weak();
         let ctrl = ctrl.clone();
+        let anim_timer_w = Rc::downgrade(&anim_timer);
+        let mut was_fast_tick = true;
+        let mut kasi_was_animating = false;
         anim_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             let Some(ui) = ui_w.upgrade() else {
                 return;
             };
 
             // Drain completed background tasks cleanly on the UI thread.
+            let mut received_event = false;
             while let Ok(ev) = rx.try_recv() {
+                received_event = true;
                 dispatch_ui_event(&ctrl, &ui, ev);
             }
 
@@ -1295,27 +1952,45 @@ pub fn run() -> Result<(), slint::PlatformError> {
             }
 
             let reduced = ui.global::<Theme>().get_reduced_motion();
+            let is_loading = ui.get_is_loading();
             let mut c = ctrl.borrow_mut();
 
             let now = Instant::now();
-            let dt_ms = ((now - c.last_frame).as_secs_f32() * 1000.0).clamp(0.0, 50.0);
+            let raw_dt_ms = (now - c.last_frame).as_secs_f32() * 1000.0;
+            let max_step = if was_fast_tick { 33.0 } else { 16.0 };
+            let dt_ms = raw_dt_ms.clamp(0.0, max_step);
+            let wall_dt_ms = raw_dt_ms.clamp(0.0, 250.0);
             c.last_frame = now;
 
-            let elapsed_s = (now - c.start_instant).as_secs_f32();
-            ui.global::<Theme>().set_anim_tick(elapsed_s);
+            // Demand-driven Theme.anim-tick (zero idle full-window repaints)
+            let needs_anim_tick = !reduced
+                && (c.medallion_stage == 1
+                    || is_loading
+                    || c.save_btn.phase == motion_engine::LiquidSavePhase::Saving);
+            if needs_anim_tick {
+                let elapsed_s = (now - c.start_instant).as_secs_f32();
+                ui.global::<Theme>().set_anim_tick(elapsed_s);
+            }
 
-            // KPI odometer rolls
-            let p1 = c.saldo_roll.tick(dt_ms, reduced);
-            let p2 = c.masuk_roll.tick(dt_ms, reduced);
-            let p3 = c.keluar_roll.tick(dt_ms, reduced);
-            ui.set_kpi_saldo_text(c.format_kpi_amount(c.saldo_roll.current).into());
-            ui.set_kpi_masuk_text(c.format_kpi_amount(c.masuk_roll.current).into());
-            ui.set_kpi_keluar_text(c.format_kpi_amount(c.keluar_roll.current).into());
-            ui.set_kpi_roll_phase(p1.max(p2).max(p3));
+            // Demand-driven KPI odometer rolls
+            let kpi_was_active = c.saldo_roll.active || c.masuk_roll.active || c.keluar_roll.active;
+            if kpi_was_active {
+                let p1 = c.saldo_roll.tick(dt_ms, reduced);
+                let p2 = c.masuk_roll.tick(dt_ms, reduced);
+                let p3 = c.keluar_roll.tick(dt_ms, reduced);
+                ui.set_kpi_saldo_text(c.format_kpi_amount(c.saldo_roll.current).into());
+                ui.set_kpi_masuk_text(c.format_kpi_amount(c.masuk_roll.current).into());
+                ui.set_kpi_keluar_text(c.format_kpi_amount(c.keluar_roll.current).into());
+                ui.set_kpi_roll_phase(p1.max(p2).max(p3));
+            }
 
-            // Liquid save button
-            if c.save_btn.tick(dt_ms) || ui.get_liquid_save_state() != c.save_btn.phase as i32 {
-                ui.set_liquid_save_state(c.save_btn.phase as i32);
+            // Demand-driven liquid save button
+            if c.save_btn.phase != motion_engine::LiquidSavePhase::Idle
+                || ui.get_liquid_save_state() != c.save_btn.phase as i32
+            {
+                if c.save_btn.tick(dt_ms) || ui.get_liquid_save_state() != c.save_btn.phase as i32 {
+                    ui.set_liquid_save_state(c.save_btn.phase as i32);
+                }
             }
 
             // Copy timer
@@ -1323,72 +1998,121 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 c.copy_ms = (c.copy_ms - dt_ms).max(0.0);
             }
 
-            // Verified medallion stage
-            if c.medallion_stage == 1 {
-                c.medallion_ms += dt_ms;
-                if c.medallion_ms >= 520.0 {
-                    c.medallion_stage = 2;
-                    c.medallion_ms = 0.0;
+            // Verified medallion stage (2-stage honest lifecycle)
+            if c.medallion_stage > 0 {
+                let cm = &mut *c;
+                let med_tick = tick_medallion_state(
+                    &mut cm.medallion_stage,
+                    &mut cm.medallion_ms,
+                    &mut cm.medallion_ready_to_settle,
+                    dt_ms,
+                );
+                if med_tick.entered_settled {
+                    let lbl = c.medallion_settled_label.clone();
+                    ui.set_medallion_label(lbl.into());
+                    if let Some(sub) = c.medallion_settled_sub.take() {
+                        ui.set_medallion_sub(sub.into());
+                    }
+                    ui.set_medallion_halo_progress(0.0);
+                    ui.set_medallion_stage(2);
+                } else if med_tick.stage_changed && c.medallion_stage == 0 {
+                    c.medallion_settled_label.clear();
+                    c.medallion_settled_sub = None;
+                    ui.set_medallion_halo_progress(0.0);
+                    ui.set_medallion_stage(0);
+                } else if c.medallion_stage == 2 {
+                    ui.set_medallion_halo_progress(med_tick.halo_progress);
                 }
-                ui.set_medallion_stage(c.medallion_stage);
-                ui.set_medallion_halo_progress(0.0);
-            } else if c.medallion_stage == 2 {
-                c.medallion_ms += dt_ms;
-                let hp = (c.medallion_ms / 540.0).clamp(0.0, 1.0);
-                ui.set_medallion_halo_progress(hp);
-                if c.medallion_ms >= 1150.0 {
-                    c.medallion_stage = 0;
-                    c.medallion_ms = 0.0;
-                }
-                ui.set_medallion_stage(c.medallion_stage);
             }
 
-            // Toast countdowns
-            c.toasts.tick(dt_ms);
-            sync_toasts_to_ui(&ui, &c.toasts);
+            // Demand-driven toast countdowns (persistent VecModel, zero churn when empty)
+            if !c.toasts.items.is_empty() || c.toasts_model.row_count() > 0 {
+                c.toasts.tick(dt_ms);
+                if !c.toast_paths.is_empty() {
+                    let active_ids: Vec<i32> = c.toasts.items.iter().map(|t| t.id).collect();
+                    c.toast_paths.retain(|id, _| active_ids.contains(id));
+                }
+                c.sync_toasts();
+            }
 
-            // Kasi Mascot 60 FPS rig
-            let pose = c.kasi.tick(dt_ms, reduced);
-            ui.set_kasi_mood(c.kasi.mood as i32);
-            ui.set_kasi_show_glasses(c.kasi.show_glasses);
-            ui.set_kasi_mouth_open(pose.mouth_open);
-            ui.set_kasi_blinking(pose.blinking);
-            ui.set_kasi_visible(c.kasi.visible);
-            ui.set_kasi_halo_open(c.kasi.halo_open);
-            ui.set_kasi_speech_text(c.kasi.speech_text.clone().into());
-            ui.set_kasi_speech_visible(c.kasi.speech_timer_ms > 0.0);
-            ui.set_kasi_affection(c.kasi.affection);
-            ui.set_kasi_pupil_x(c.kasi.pupil_x);
-            ui.set_kasi_pupil_y(c.kasi.pupil_y);
-            ui.set_kasi_body_y(pose.body_y);
-            ui.set_kasi_body_rot(pose.body_rot);
-            ui.set_kasi_body_scale_x(pose.body_scale_x);
-            ui.set_kasi_body_scale_y(pose.body_scale_y);
-            ui.set_kasi_head_rot(pose.head_rot);
-            ui.set_kasi_tail_rot(pose.tail_rot);
-            ui.set_kasi_ear_left_rot(pose.ear_left_rot);
-            ui.set_kasi_ear_right_rot(pose.ear_right_rot);
-            ui.set_kasi_bell_rot(pose.bell_rot);
-            ui.set_kasi_paw_left_y(pose.paw_left_y);
-            ui.set_kasi_paw_right_y(pose.paw_right_y);
-            ui.set_kasi_paw_right_rot(pose.paw_right_rot);
-            ui.set_kasi_zzz_phase(pose.zzz_phase);
-            ui.set_kasi_roam_x(c.kasi.roam_x);
+            // Living Kasi mascot sync (60 FPS interactive, smooth 24 FPS awake idle, 10 FPS sleepy Zzz, paused behind modals)
+            let modal_overlay_open = ui.get_workspace_gate_open()
+                || ui.get_composer_modal_open()
+                || ui.get_quickpay_open()
+                || ui.get_login_open()
+                || ui.get_pin_open()
+                || ui.get_confirm_open()
+                || ui.get_palette_open()
+                || ui.get_attachment_lightbox_open()
+                || ui.get_group_picker_open()
+                || ui.get_mobile_more_open();
+            if !c.kasi.visible {
+                c.kasi_accum_ms = 0.0;
+                kasi_was_animating = false;
+                if ui.get_kasi_visible() {
+                    ui.set_kasi_visible(false);
+                }
+                c.kasi_ui_cache.visible = false;
+            } else if !modal_overlay_open {
+                let kasi_active = c.kasi.has_active_animation()
+                    || c.kasi_particles_had_active
+                    || !c.kasi_ui_cache.initialized;
+                if kasi_active {
+                    c.kasi_accum_ms = 0.0;
+                    let pose = c.kasi.tick(dt_ms, reduced);
+                    c.sync_kasi_to_ui(&ui, &pose);
+                    c.sync_kasi_particles();
+                    kasi_was_animating = c.kasi.has_active_animation() || c.kasi_particles_had_active;
+                } else if c.kasi.is_sleeping_idle() {
+                    kasi_was_animating = false;
+                    c.kasi_accum_ms += wall_dt_ms;
+                    if c.kasi_accum_ms >= 100.0 {
+                        let step = c.kasi_accum_ms;
+                        c.kasi_accum_ms = 0.0;
+                        let pose = c.kasi.tick(step, reduced);
+                        c.sync_kasi_to_ui(&ui, &pose);
+                        c.sync_kasi_particles();
+                    }
+                } else {
+                    kasi_was_animating = false;
+                    c.kasi_accum_ms += wall_dt_ms;
+                    if c.kasi_accum_ms >= 42.0 {
+                        let step = c.kasi_accum_ms;
+                        c.kasi_accum_ms = 0.0;
+                        let pose = c.kasi.tick(step, reduced);
+                        c.sync_kasi_to_ui(&ui, &pose);
+                        c.sync_kasi_particles();
+                    }
+                }
+            }
 
-            let parts: Vec<KasiParticle> = c
-                .kasi
-                .particles
-                .iter()
-                .map(|p| KasiParticle {
-                    active: p.active,
-                    kind: p.kind as i32,
-                    x: p.x,
-                    y: p.y,
-                    opacity: p.opacity(),
-                    rotation: p.rot,
-                })
-                .collect();
-            ui.set_kasi_particles(ModelRc::new(VecModel::from(parts)));
+            // Adaptive timer interval: 16ms (60 FPS) when actively animating,
+            // 42ms (24 FPS) for living Kasi breathing/blinking, 100ms when sleeping/modal/hidden.
+            let kpi_active = c.saldo_roll.active || c.masuk_roll.active || c.keluar_roll.active;
+            let kasi_needs_fast = c.kasi.visible
+                && !modal_overlay_open
+                && (c.kasi.has_active_animation() || c.kasi_particles_had_active || kasi_was_animating);
+            let kasi_awake_idle = c.kasi.visible && !modal_overlay_open && !c.kasi.is_sleeping_idle();
+            let needs_fast = received_event
+                || kpi_active
+                || c.medallion_stage > 0
+                || c.save_btn.phase != motion_engine::LiquidSavePhase::Idle
+                || !c.toasts.items.is_empty()
+                || is_loading
+                || kasi_needs_fast;
+            was_fast_tick = needs_fast;
+            let desired = if needs_fast {
+                Duration::from_millis(16)
+            } else if kasi_awake_idle {
+                Duration::from_millis(42)
+            } else {
+                Duration::from_millis(100)
+            };
+            if let Some(t) = anim_timer_w.upgrade() {
+                if t.interval() != desired {
+                    t.set_interval(desired);
+                }
+            }
         });
     }
 

@@ -29,6 +29,48 @@ pub const NAMA_BULAN_SINGKAT: [&str; 12] = [
 
 /// Default monthly contribution amount (Rp).
 pub const DEFAULT_MONTHLY_FEE: i64 = 10_000;
+pub const MIN_MONTHLY_FEE: i64 = 1_000;
+pub const MAX_MONTHLY_FEE: i64 = 100_000_000;
+
+fn default_monthly_fee() -> i64 {
+    DEFAULT_MONTHLY_FEE
+}
+
+/// Safely normalize a stored monthly fee with legacy fallback to `DEFAULT_MONTHLY_FEE`.
+pub fn normalize_monthly_fee(raw: i64) -> i64 {
+    if (MIN_MONTHLY_FEE..=MAX_MONTHLY_FEE).contains(&raw) {
+        raw
+    } else {
+        DEFAULT_MONTHLY_FEE
+    }
+}
+
+/// Parse and strictly validate a user-supplied monthly fee string (`1.000` – `100.000.000`).
+/// Accepts plain digits (`"25000"`) or Indonesian thousands grouping (`"25.000"`), rejecting decimals like `"1000.5"`.
+pub fn parse_monthly_fee_input(raw: &str) -> Result<i64, &'static str> {
+    static GROUPED_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:\d+|\d{1,3}(?:\.\d{3})+)$").unwrap());
+    let mut s = raw.trim();
+    if let Some(rest) = s
+        .strip_prefix("Rp")
+        .or_else(|| s.strip_prefix("rp"))
+        .or_else(|| s.strip_prefix("RP"))
+    {
+        s = rest.trim_start_matches(['.', ' ']);
+    }
+    let cleaned: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if cleaned.is_empty() || !GROUPED_RE.is_match(&cleaned) {
+        return Err("Nominal iuran bulanan harus berupa angka bulat positif.");
+    }
+    let digits: String = cleaned.chars().filter(|c| *c != '.').collect();
+    let value = digits
+        .parse::<i64>()
+        .map_err(|_| "Nominal iuran bulanan harus antara Rp1.000 hingga Rp100.000.000.")?;
+    if !(MIN_MONTHLY_FEE..=MAX_MONTHLY_FEE).contains(&value) {
+        return Err("Nominal iuran bulanan harus antara Rp1.000 hingga Rp100.000.000.");
+    }
+    Ok(value)
+}
 
 /// Legacy fallback dues window start.
 pub const GROUP_START_YEAR: i32 = 2025;
@@ -265,15 +307,28 @@ pub fn validate_payment_account(account: &PaymentAccount) -> Result<(), &'static
     validate_payment_account_value(&serde_json::to_value(account).unwrap_or(Value::Null))
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GroupSettings {
     pub skipped_months: Vec<String>,
     pub kas_start: String,
+    #[serde(default = "default_monthly_fee")]
+    pub monthly_fee: i64,
     pub payment_account: Option<PaymentAccount>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl Default for GroupSettings {
+    fn default() -> Self {
+        Self {
+            skipped_months: Vec::new(),
+            kas_start: String::new(),
+            monthly_fee: DEFAULT_MONTHLY_FEE,
+            payment_account: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LedgerState {
     pub anggota: Vec<Anggota>,
@@ -281,10 +336,31 @@ pub struct LedgerState {
     pub transaksi: Vec<Transaksi>,
     pub skipped_months: Vec<String>,
     pub kas_start: String,
+    #[serde(default = "default_monthly_fee")]
+    pub monthly_fee: i64,
     pub payment_account: Option<PaymentAccount>,
 }
 
+impl Default for LedgerState {
+    fn default() -> Self {
+        Self {
+            anggota: Vec::new(),
+            kategori: Vec::new(),
+            transaksi: Vec::new(),
+            skipped_months: Vec::new(),
+            kas_start: String::new(),
+            monthly_fee: DEFAULT_MONTHLY_FEE,
+            payment_account: None,
+        }
+    }
+}
+
 impl LedgerState {
+    /// Effective monthly dues fee, safely falling back to `DEFAULT_MONTHLY_FEE` when invalid/legacy.
+    pub fn effective_monthly_fee(&self) -> i64 {
+        normalize_monthly_fee(self.monthly_fee)
+    }
+
     /// Convert to JSON matching the shape expected by `accounting::build_monthly_cash_report`.
     pub fn to_accounting_value(&self) -> Value {
         serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({ "transaksi": [] }))
@@ -504,5 +580,39 @@ mod tests {
         assert!(is_valid_group_id("utama"));
         assert!(!is_valid_group_id("ab"));
         assert_eq!(escape_html("<a&\"'>"), "&lt;a&amp;&quot;&#39;&gt;");
+    }
+
+    #[test]
+    fn monthly_fee_parsing_normalization_and_legacy_deserialization() {
+        assert_eq!(normalize_monthly_fee(0), DEFAULT_MONTHLY_FEE);
+        assert_eq!(normalize_monthly_fee(500), DEFAULT_MONTHLY_FEE);
+        assert_eq!(normalize_monthly_fee(25_000), 25_000);
+        assert_eq!(normalize_monthly_fee(200_000_000), DEFAULT_MONTHLY_FEE);
+
+        assert_eq!(parse_monthly_fee_input("Rp 25.000").unwrap(), 25_000);
+        assert_eq!(parse_monthly_fee_input("1000").unwrap(), 1_000);
+        assert_eq!(parse_monthly_fee_input("100000000").unwrap(), 100_000_000);
+        assert!(parse_monthly_fee_input("999").is_err());
+        assert!(parse_monthly_fee_input("0").is_err());
+        assert!(parse_monthly_fee_input("abc").is_err());
+        assert!(parse_monthly_fee_input("1000.5").is_err());
+        assert!(parse_monthly_fee_input("12.500,5").is_err());
+
+        // Legacy cached LedgerState JSON without monthlyFee must default to 10_000.
+        let legacy: LedgerState = serde_json::from_value(json!({
+            "anggota": [],
+            "kategori": [],
+            "transaksi": [],
+            "skippedMonths": [],
+            "kasStart": "11-2025"
+        }))
+        .unwrap();
+        assert_eq!(legacy.effective_monthly_fee(), DEFAULT_MONTHLY_FEE);
+
+        let custom: LedgerState = serde_json::from_value(json!({
+            "monthlyFee": 25000
+        }))
+        .unwrap();
+        assert_eq!(custom.effective_monthly_fee(), 25_000);
     }
 }

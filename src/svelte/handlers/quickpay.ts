@@ -450,7 +450,7 @@ export const openQuickPaySheet = (idAnggota: string, bulan: string, year = curre
   (document.getElementById("qp-nama") as HTMLElement).innerText = ang.Nama_Anggota;
   (document.getElementById("qp-periode") as HTMLElement).innerText = `Iuran ${bulan} ${year}`;
 
-  const defaultNominal = monthInfo.remaining > 0 ? monthInfo.remaining : DEFAULT_MONTHLY_FEE;
+  const defaultNominal = monthInfo.remaining > 0 ? monthInfo.remaining : (ledger.monthlyFee || DEFAULT_MONTHLY_FEE);
   requiredField("qp-nominal").value = new Intl.NumberFormat("id-ID").format(defaultNominal);
 
   const elTgl = getInput("qp-tanggal");

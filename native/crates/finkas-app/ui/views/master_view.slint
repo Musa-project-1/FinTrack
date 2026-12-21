@@ -1,7 +1,6 @@
-import { CheckBox, LineEdit } from "std-widgets.slint";
 import { Theme } from "../tokens.slint";
 import { Icon } from "../icons.slint";
-import { KineticCard, PillTabItem, SlidingPillBar } from "../motion.slint";
+import { FinkasInput, FinkasToggle, KineticCard, PillTabItem, SlidingPillBar } from "../motion.slint";
 import {
     GroupAdminItem,
     MasterCategoryItem,
@@ -12,36 +11,50 @@ import {
 
 component ActionChip inherits Rectangle {
     in property <string> label: "";
+    in property <string> done-label: "";
+    in property <bool> can-flash: true;
     in property <string> icon: "";
     in property <color> fg: Theme.text-main;
     in property <color> bg: Theme.surface-2;
-    in property <color> stroke: Theme.border;
+    in property <color> stroke: transparent;
+    in property <length> chip-height: 30px;
     in property <bool> enabled-btn: true;
     callback clicked();
 
-    height: 30px;
-    border-radius: Theme.r-md;
-    background: enabled-btn ? (ta.has-hover ? bg.darker(0.04) : bg) : Theme.surface-2;
-    border-width: 1px;
-    border-color: enabled-btn ? stroke : Theme.border;
+    property <bool> done-flash: false;
+    Timer {
+        interval: 1200ms;
+        running: root.done-flash;
+        triggered() => { root.done-flash = false; }
+    }
+
+    horizontal-stretch: 0;
+    height: root.chip-height;
+    border-radius: root.chip-height >= 34px ? 10px : 8px;
+    background: root.done-flash
+        ? Theme.income-bg
+        : (enabled-btn ? (ta.pressed ? bg.darker(0.10) : (ta.has-hover ? bg.darker(0.05) : bg)) : Theme.surface-2);
+    border-width: root.done-flash ? 1px : (root.stroke != transparent ? 1px : 0px);
+    border-color: root.done-flash ? Theme.income-border : root.stroke;
     opacity: enabled-btn ? 1.0 : 0.45;
+    animate background, border-color { duration: Theme.t-fast; }
 
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 9px;
-        spacing: 5px;
+        padding-left: root.chip-height >= 34px ? 14px : 10px;
+        padding-right: root.chip-height >= 34px ? 14px : 10px;
+        spacing: 6px;
         alignment: center;
-        if root.icon != "" : Icon {
+        if root.done-flash || root.icon != "" : Icon {
             y: (parent.height - self.height) / 2;
-            name: root.icon;
-            size: 13px;
-            tint: root.fg;
+            name: root.done-flash ? "check" : root.icon;
+            size: root.chip-height >= 34px ? 14px : 13px;
+            tint: root.done-flash ? Theme.income-strong : root.fg;
         }
-        if root.label != "" : Text {
-            text: root.label;
-            font-size: 11.5px;
-            font-weight: 700;
-            color: root.fg;
+        if root.label != "" || (root.done-flash && root.done-label != "") : Text {
+            text: root.done-flash && root.done-label != "" ? root.done-label : root.label;
+            font-size: root.chip-height >= 34px ? 12px : 11.5px;
+            font-weight: 600;
+            color: root.done-flash ? Theme.income-strong : root.fg;
             vertical-alignment: center;
         }
     }
@@ -49,12 +62,18 @@ component ActionChip inherits Rectangle {
     ta := TouchArea {
         enabled: root.enabled-btn;
         mouse-cursor: root.enabled-btn ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            if (root.done-label != "" && root.can-flash) {
+                root.done-flash = true;
+            }
+            root.clicked();
+        }
     }
 }
 
 export component MasterView inherits VerticalLayout {
     in property <bool> cascade-entered: true;
+    in property <bool> is-desktop: true;
     in property <bool> is-admin: false;
     in property <bool> is-super-admin: false;
     in property <string> active-group-id: "";
@@ -77,6 +96,7 @@ export component MasterView inherits VerticalLayout {
     in-out property <bool> new-cat-is-income: true;
 
     // Kas rules & payment account
+    in-out property <string> monthly-fee-input: "10000";
     in-out property <string> kas-start-input: "";
     in-out property <string> skipped-month-input: "";
     in property <[SkippedMonthItem]> skipped-months: [];
@@ -105,6 +125,7 @@ export component MasterView inherits VerticalLayout {
 
     // Callbacks
     callback open-login();
+    callback open-super-admin-login();
     callback tab-changed(int);
 
     // Members callbacks
@@ -121,6 +142,7 @@ export component MasterView inherits VerticalLayout {
     callback request-delete-category(string, string);
 
     // Kas rules callbacks
+    callback save-monthly-fee(string);
     callback save-kas-start(string);
     callback add-skipped-month(string);
     callback remove-skipped-month(string);
@@ -136,14 +158,14 @@ export component MasterView inherits VerticalLayout {
     callback add-super-admin(string);
     callback request-revoke-super-admin(string);
 
-    spacing: 14px;
+    spacing: 16px;
 
     // ── Non-Admin Lock Gate ───────────────────────────────────────────────────
     if !root.is-admin : KineticCard {
         entered: root.cascade-entered;
         stagger-index: 0;
         VerticalLayout {
-            padding: 32px;
+            padding: 36px;
             spacing: 14px;
             alignment: center;
             Rectangle {
@@ -151,8 +173,7 @@ export component MasterView inherits VerticalLayout {
                 height: 52px;
                 border-radius: 14px;
                 background: Theme.accent-tint;
-                border-width: 1px;
-                border-color: Theme.accent-border;
+                border-width: 0px;
                 x: (parent.width - self.width) / 2;
                 Icon {
                     x: 14px;
@@ -164,8 +185,10 @@ export component MasterView inherits VerticalLayout {
             }
             Text {
                 text: "Area Khusus Pengurus";
+                font-family: Theme.font-display;
                 font-size: 17px;
-                font-weight: 800;
+                font-weight: 700;
+                letter-spacing: -0.2px;
                 color: Theme.text-main;
                 horizontal-alignment: center;
             }
@@ -181,8 +204,9 @@ export component MasterView inherits VerticalLayout {
                 Rectangle {
                     height: 38px;
                     width: 180px;
-                    border-radius: Theme.r-lg;
+                    border-radius: 10px;
                     background: login-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                    animate background { duration: Theme.t-fast; }
                     HorizontalLayout {
                         alignment: center;
                         spacing: 7px;
@@ -195,7 +219,7 @@ export component MasterView inherits VerticalLayout {
                         Text {
                             text: "Masuk Pengurus";
                             font-size: 13px;
-                            font-weight: 700;
+                            font-weight: 600;
                             color: Theme.accent-ink;
                             vertical-alignment: center;
                         }
@@ -211,32 +235,43 @@ export component MasterView inherits VerticalLayout {
 
     // ── Admin Master Data Workspace ───────────────────────────────────────────
     if root.is-admin : VerticalLayout {
-        spacing: 14px;
+        spacing: 16px;
 
         // Header + Tabs
         KineticCard {
             entered: root.cascade-entered;
             stagger-index: 0;
             VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
+                padding: root.is-desktop ? 20px : 14px;
+                spacing: 14px;
 
                 HorizontalLayout {
                     spacing: 10px;
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 2px;
+                        spacing: 3px;
                         Text {
                             text: "Data Master — " + root.active-group-name;
-                            font-size: 17px;
-                            font-weight: 800;
+                            font-family: Theme.font-display;
+                            font-size: 18px;
+                            font-weight: 700;
+                            letter-spacing: -0.3px;
                             color: Theme.text-main;
+                            overflow: elide;
                         }
                         Text {
                             text: "Perubahan dikirim ke server dan otomatis masuk antrean offline jika jaringan terputus.";
                             font-size: 12px;
                             color: Theme.text-muted;
+                            wrap: word-wrap;
                         }
+                    }
+                    if !root.is-super-admin : ActionChip {
+                        label: root.is-desktop ? "Login Super Admin" : "Super Admin";
+                        icon: "crown";
+                        fg: Theme.warning;
+                        bg: Theme.warning-bg;
+                        clicked => { root.open-super-admin-login(); }
                     }
                     if root.is-super-admin && root.active-tab == 3 : ActionChip {
                         label: "Muat Ulang";
@@ -247,17 +282,27 @@ export component MasterView inherits VerticalLayout {
 
                 SlidingPillBar {
                     active-index <=> root.active-tab;
-                    item-min-width: 118px;
-                    items: root.is-super-admin ? [
+                    item-min-width: root.is-desktop ? 118px : 68px;
+                    bar-height: 36px;
+                    items: root.is-super-admin ? (root.is-desktop ? [
                         { label: "Anggota", icon: "users" },
                         { label: "Kategori", icon: "table" },
                         { label: "Aturan Kas & Rekening", icon: "settings" },
                         { label: "Grup & Super Admin", icon: "crown" },
                     ] : [
+                        { label: "Anggota", icon: "" },
+                        { label: "Kategori", icon: "" },
+                        { label: "Aturan", icon: "" },
+                        { label: "Grup", icon: "" },
+                    ]) : (root.is-desktop ? [
                         { label: "Anggota", icon: "users" },
                         { label: "Kategori", icon: "table" },
                         { label: "Aturan Kas & Rekening", icon: "settings" },
-                    ];
+                    ] : [
+                        { label: "Anggota", icon: "" },
+                        { label: "Kategori", icon: "" },
+                        { label: "Aturan", icon: "" },
+                    ]);
                     selected(idx) => { root.tab-changed(idx); }
                 }
             }
@@ -265,46 +310,75 @@ export component MasterView inherits VerticalLayout {
 
         // ── TAB 0: ANGGOTA ────────────────────────────────────────────────────
         if root.active-tab == 0 : VerticalLayout {
-            spacing: 12px;
+            spacing: 14px;
 
             KineticCard {
                 entered: root.cascade-entered;
                 stagger-index: 1;
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
+                    padding: root.is-desktop ? 20px : 14px;
+                    spacing: 12px;
                     Text {
                         text: "Tambah Anggota Baru";
                         font-size: 13.5px;
-                        font-weight: 800;
+                        font-weight: 700;
                         color: Theme.text-main;
                     }
-                    HorizontalLayout {
+                    if root.is-desktop : HorizontalLayout {
                         spacing: 8px;
-                        LineEdit {
+                        FinkasInput {
                             horizontal-stretch: 2;
-                            height: 36px;
+                            input-height: 36px;
+                            leading-icon: "users";
                             placeholder-text: "Nama lengkap anggota";
                             text <=> root.new-member-name;
                         }
-                        LineEdit {
+                        FinkasInput {
                             horizontal-stretch: 1;
-                            height: 36px;
+                            input-height: 36px;
+                            leading-icon: "whatsapp";
+                            font-family: Theme.font-mono;
+                            placeholder-text: "No. WA (contoh: 0812...)";
+                            text <=> root.new-member-wa;
+                        }
+                        ActionChip {
+                            chip-height: 36px;
+                            label: "Tambah Anggota";
+                            done-label: "Ditambahkan";
+                            can-flash: root.new-member-name != "";
+                            icon: "plus";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            clicked => {
+                                root.add-member(root.new-member-name, root.new-member-wa);
+                            }
+                        }
+                    }
+                    if !root.is-desktop : VerticalLayout {
+                        spacing: 8px;
+                        FinkasInput {
+                            input-height: 36px;
+                            placeholder-text: "Nama lengkap anggota";
+                            text <=> root.new-member-name;
+                        }
+                        FinkasInput {
+                            input-height: 36px;
+                            font-family: Theme.font-mono;
                             placeholder-text: "No. WA (contoh: 0812...)";
                             text <=> root.new-member-wa;
                         }
                         Rectangle {
                             height: 36px;
-                            width: 148px;
-                            border-radius: Theme.r-lg;
-                            background: addm-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            border-radius: 10px;
+                            background: maddm-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
                                 alignment: center;
                                 spacing: 6px;
                                 Icon { y: 10px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
-                                Text { text: "Tambah Anggota"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
+                                Text { text: "Tambah Anggota"; font-size: 12px; font-weight: 600; color: Theme.accent-ink; vertical-alignment: center; }
                             }
-                            addm-ta := TouchArea {
+                            maddm-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
                                     root.add-member(root.new-member-name, root.new-member-wa);
@@ -319,70 +393,140 @@ export component MasterView inherits VerticalLayout {
                 entered: root.cascade-entered;
                 stagger-index: 2;
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
+                    padding: 0px;
+                    spacing: 0px;
 
-                    HorizontalLayout {
+                    if root.is-desktop : HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 16px;
+                        padding-bottom: 12px;
                         spacing: 10px;
                         Text {
                             horizontal-stretch: 1;
                             text: "Daftar Anggota (" + root.members.length + ")";
                             font-size: 13.5px;
-                            font-weight: 800;
+                            font-weight: 700;
                             color: Theme.text-main;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
-                        LineEdit {
-                            width: 240px;
-                            height: 34px;
+                        FinkasInput {
+                            width: 244px;
+                            input-height: 34px;
+                            leading-icon: "search";
+                            clearable: true;
                             placeholder-text: "Cari nama atau WA...";
                             text <=> root.member-search;
                             edited(t) => { root.member-search-changed(t); }
                         }
                     }
 
-                    Rectangle { height: 1px; background: Theme.border; }
+                    if !root.is-desktop : VerticalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 12px;
+                        padding-bottom: 10px;
+                        spacing: 8px;
+                        Text {
+                            text: "Daftar Anggota (" + root.members.length + ")";
+                            font-size: 13.5px;
+                            font-weight: 700;
+                            color: Theme.text-main;
+                            overflow: elide;
+                        }
+                        FinkasInput {
+                            input-height: 34px;
+                            leading-icon: "search";
+                            clearable: true;
+                            placeholder-text: "Cari nama atau WA...";
+                            text <=> root.member-search;
+                            edited(t) => { root.member-search-changed(t); }
+                        }
+                    }
 
-                    if root.members.length == 0 : Text {
-                        text: "Belum ada anggota yang cocok dengan pencarian.";
-                        font-size: 12.5px;
-                        color: Theme.text-muted;
-                        horizontal-alignment: center;
+                    Rectangle { height: 1px; background: Theme.border.with-alpha(0.55); }
+
+                    if root.members.length == 0 : Rectangle {
+                        height: 88px;
+                        Text {
+                            text: "Belum ada anggota yang cocok dengan pencarian.";
+                            font-size: 12.5px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
 
                     for mem in root.members : Rectangle {
-                        border-radius: Theme.r-lg;
-                        background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: root.editing-member-id == mem.id ? Theme.accent-border : Theme.border;
+                        background: root.editing-member-id == mem.id
+                            ? transparent
+                            : (mrow-ta.has-hover ? Theme.surface-2.with-alpha(0.65) : transparent);
+                        animate background { duration: Theme.t-fast; }
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: Theme.border.with-alpha(0.45);
+                        }
+
+                        mrow-ta := TouchArea { /* hover tint only */ }
 
                         VerticalLayout {
-                            padding: 12px;
+                            padding-left: root.is-desktop ? 20px : 14px;
+                            padding-right: root.is-desktop ? 20px : 14px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
                             spacing: 8px;
 
-                            if root.editing-member-id != mem.id : HorizontalLayout {
-                                spacing: 10px;
+                            if root.editing-member-id != mem.id && root.is-desktop : HorizontalLayout {
+                                spacing: 12px;
+
+                                // Member squircle icon badge
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    horizontal-stretch: 0;
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: 10px;
+                                    background: mem.is-active ? Theme.accent-tint : Theme.surface-2;
+                                    border-width: 1px;
+                                    border-color: mem.is-active ? Theme.accent-border.with-alpha(0.45) : Theme.border.with-alpha(0.4);
+                                    Icon {
+                                        x: 9px;
+                                        y: 9px;
+                                        name: "users";
+                                        size: 16px;
+                                        tint: mem.is-active ? Theme.accent-strong : Theme.text-faint;
+                                    }
+                                }
 
                                 VerticalLayout {
                                     horizontal-stretch: 1;
+                                    alignment: center;
                                     spacing: 2px;
                                     HorizontalLayout {
+                                        alignment: start;
                                         spacing: 8px;
                                         Text {
                                             text: mem.nama;
                                             font-size: 13px;
-                                            font-weight: 700;
+                                            font-weight: 600;
                                             color: Theme.text-main;
                                             vertical-alignment: center;
+                                            overflow: elide;
                                         }
                                         Rectangle {
+                                            horizontal-stretch: 0;
                                             height: 20px;
                                             border-radius: Theme.r-pill;
-                                            background: mem.is-active ? Theme.income-bg : Theme.surface-3;
-                                            border-width: 1px;
-                                            border-color: mem.is-active ? Theme.income-border : Theme.border;
+                                            background: mem.is-active
+                                                ? (mst-ta.has-hover ? Theme.income-bg.darker(0.06) : Theme.income-bg)
+                                                : (mst-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                            animate background { duration: Theme.t-fast; }
                                             HorizontalLayout {
-                                                padding-left: 7px; padding-right: 7px;
+                                                padding-left: 8px; padding-right: 8px;
                                                 Text {
                                                     text: mem.status-aktif;
                                                     font-size: 10.5px;
@@ -391,6 +535,10 @@ export component MasterView inherits VerticalLayout {
                                                     vertical-alignment: center;
                                                 }
                                             }
+                                            mst-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.toggle-member-status(mem.id, mem.status-aktif); }
+                                            }
                                         }
                                     }
                                     Text {
@@ -398,77 +546,256 @@ export component MasterView inherits VerticalLayout {
                                         font-family: Theme.font-mono;
                                         font-size: 11px;
                                         color: Theme.text-faint;
+                                        overflow: elide;
                                     }
                                 }
 
                                 HorizontalLayout {
-                                    spacing: 6px;
-                                    alignment: end;
-                                    if mem.nomor-wa != "" : ActionChip {
-                                        label: "WA";
-                                        icon: "whatsapp";
-                                        fg: Theme.income-strong;
-                                        bg: Theme.income-bg;
-                                        stroke: Theme.income-border;
-                                        clicked => { root.open-member-wa(mem.nomor-wa); }
-                                    }
-                                    ActionChip {
-                                        label: "Buku";
-                                        icon: "report";
-                                        clicked => { root.open-member-book(mem.id); }
-                                    }
-                                    ActionChip {
-                                        label: mem.is-active ? "Nonaktifkan" : "Aktifkan";
-                                        clicked => { root.toggle-member-status(mem.id, mem.status-aktif); }
-                                    }
-                                    ActionChip {
-                                        label: "Edit";
-                                        icon: "edit";
-                                        clicked => {
-                                            root.editing-member-id = mem.id;
-                                            root.edit-member-name = mem.nama;
-                                            root.edit-member-wa = mem.nomor-wa;
+                                    horizontal-stretch: 0;
+                                    spacing: 5px;
+                                    alignment: center;
+
+                                    if mem.nomor-wa != "" : Rectangle {
+                                        width: 30px; height: 30px;
+                                        y: (parent.height - self.height) / 2 + (mwa-ta.pressed ? 1px : 0px);
+                                        border-radius: 8px;
+                                        background: mwa-ta.has-hover ? Theme.income-bg : Theme.surface-2;
+                                        animate background { duration: Theme.t-fast; }
+                                        Icon { x: 7.5px; y: 7.5px; name: "whatsapp"; size: 15px; tint: Theme.income; }
+                                        mwa-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-member-wa(mem.nomor-wa); }
                                         }
                                     }
-                                    ActionChip {
-                                        label: "Hapus";
-                                        icon: "trash";
-                                        fg: Theme.danger;
-                                        bg: Theme.danger-bg;
-                                        stroke: Theme.danger-border;
-                                        clicked => { root.request-delete-member(mem.id, mem.nama); }
+
+                                    Rectangle {
+                                        width: 30px; height: 30px;
+                                        y: (parent.height - self.height) / 2 + (mbk-ta.pressed ? 1px : 0px);
+                                        border-radius: 8px;
+                                        background: mbk-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                        animate background { duration: Theme.t-fast; }
+                                        Icon { x: 7.5px; y: 7.5px; name: "report"; size: 15px; tint: mbk-ta.has-hover ? Theme.text-main : Theme.text-muted; }
+                                        mbk-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-member-book(mem.id); }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        width: 30px; height: 30px;
+                                        y: (parent.height - self.height) / 2 + (med-ta.pressed ? 1px : 0px);
+                                        border-radius: 8px;
+                                        background: med-ta.has-hover ? Theme.accent-tint : Theme.surface-2;
+                                        animate background { duration: Theme.t-fast; }
+                                        Icon { x: 7.5px; y: 7.5px; name: "edit"; size: 15px; tint: med-ta.has-hover ? Theme.accent-strong : Theme.text-muted; }
+                                        med-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.editing-member-id = mem.id;
+                                                root.edit-member-name = mem.nama;
+                                                root.edit-member-wa = mem.nomor-wa;
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        width: 30px; height: 30px;
+                                        y: (parent.height - self.height) / 2 + (mdl-ta.pressed ? 1px : 0px);
+                                        border-radius: 8px;
+                                        background: mdl-ta.has-hover ? Theme.danger-bg : Theme.surface-2;
+                                        animate background { duration: Theme.t-fast; }
+                                        Icon { x: 7.5px; y: 7.5px; name: "trash"; size: 15px; tint: mdl-ta.has-hover ? Theme.danger : Theme.text-muted; }
+                                        mdl-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.request-delete-member(mem.id, mem.nama); }
+                                        }
                                     }
                                 }
                             }
 
-                            if root.editing-member-id == mem.id : HorizontalLayout {
+                            if root.editing-member-id != mem.id && !root.is-desktop : VerticalLayout {
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text {
+                                            text: mem.nama;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Theme.text-main;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: mem.wa-display + " · " + mem.trx-count + " trx · " + mem.id;
+                                            font-family: Theme.font-mono;
+                                            font-size: 10.5px;
+                                            color: Theme.text-faint;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 0;
+                                        y: 2px;
+                                        height: 22px;
+                                        border-radius: Theme.r-pill;
+                                        background: mem.is-active ? Theme.income-bg : Theme.surface-2;
+                                        HorizontalLayout {
+                                            padding-left: 8px; padding-right: 8px;
+                                            Text {
+                                                text: mem.status-aktif;
+                                                font-size: 10.5px;
+                                                font-weight: 700;
+                                                color: mem.is-active ? Theme.income-strong : Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.toggle-member-status(mem.id, mem.status-aktif); }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    if mem.nomor-wa != "" : Rectangle {
+                                        width: 36px; height: 36px;
+                                        border-radius: 8px;
+                                        background: mmwa-ta.has-hover ? Theme.income-bg : Theme.surface-2;
+                                        Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "whatsapp"; size: 15px; tint: Theme.income; }
+                                        mmwa-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-member-wa(mem.nomor-wa); }
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 36px; height: 36px;
+                                        border-radius: 8px;
+                                        background: mmbk-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                        Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "report"; size: 15px; tint: Theme.text-muted; }
+                                        mmbk-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-member-book(mem.id); }
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 36px; height: 36px;
+                                        border-radius: 8px;
+                                        background: mmed-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                                        Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "edit"; size: 15px; tint: Theme.text-muted; }
+                                        mmed-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.editing-member-id = mem.id;
+                                                root.edit-member-name = mem.nama;
+                                                root.edit-member-wa = mem.nomor-wa;
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 36px; height: 36px;
+                                        border-radius: 8px;
+                                        background: mmdl-ta.has-hover ? Theme.danger-bg : Theme.surface-2;
+                                        Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; name: "trash"; size: 15px; tint: Theme.danger; }
+                                        mmdl-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.request-delete-member(mem.id, mem.nama); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.editing-member-id == mem.id && root.is-desktop : Rectangle {
+                                border-radius: 12px;
+                                background: Theme.accent-tint.with-alpha(Theme.dark-mode ? 0.32 : 0.48);
+                                border-width: 1px;
+                                border-color: Theme.accent-border.with-alpha(0.75);
+
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: "Ubah Data Anggota · " + mem.id;
+                                        font-family: Theme.font-mono;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: Theme.accent-strong;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        FinkasInput {
+                                            horizontal-stretch: 2;
+                                            input-height: 36px;
+                                            leading-icon: "users";
+                                            placeholder-text: "Nama anggota";
+                                            text <=> root.edit-member-name;
+                                        }
+                                        FinkasInput {
+                                            horizontal-stretch: 1;
+                                            input-height: 36px;
+                                            leading-icon: "whatsapp";
+                                            font-family: Theme.font-mono;
+                                            placeholder-text: "Nomor WA";
+                                            text <=> root.edit-member-wa;
+                                        }
+                                        ActionChip {
+                                            chip-height: 36px;
+                                            label: "Simpan";
+                                            done-label: "Tersimpan";
+                                            can-flash: root.edit-member-name != "";
+                                            icon: "check";
+                                            fg: Theme.accent-ink;
+                                            bg: Theme.accent;
+                                            clicked => {
+                                                root.save-member-edit(mem.id, root.edit-member-name, root.edit-member-wa);
+                                                if (root.edit-member-name != "" && root.edit-member-name != " ") { root.editing-member-id = ""; }
+                                            }
+                                        }
+                                        ActionChip {
+                                            chip-height: 36px;
+                                            label: "Batal";
+                                            bg: Theme.surface;
+                                            stroke: Theme.border.with-alpha(0.6);
+                                            clicked => { root.editing-member-id = ""; }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.editing-member-id == mem.id && !root.is-desktop : VerticalLayout {
                                 spacing: 8px;
-                                LineEdit {
-                                    horizontal-stretch: 2;
-                                    height: 34px;
+                                FinkasInput {
+                                    input-height: 34px;
                                     placeholder-text: "Nama anggota";
                                     text <=> root.edit-member-name;
                                 }
-                                LineEdit {
-                                    horizontal-stretch: 1;
-                                    height: 34px;
+                                FinkasInput {
+                                    input-height: 34px;
+                                    font-family: Theme.font-mono;
                                     placeholder-text: "Nomor WA";
                                     text <=> root.edit-member-wa;
                                 }
-                                ActionChip {
-                                    label: "Simpan";
-                                    icon: "check";
-                                    fg: Theme.accent-ink;
-                                    bg: Theme.accent;
-                                    stroke: Theme.accent;
-                                    clicked => {
-                                        root.save-member-edit(mem.id, root.edit-member-name, root.edit-member-wa);
-                                        root.editing-member-id = "";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ActionChip {
+                                        label: "Simpan";
+                                        icon: "check";
+                                        fg: Theme.accent-ink;
+                                        bg: Theme.accent;
+                                        clicked => {
+                                            root.save-member-edit(mem.id, root.edit-member-name, root.edit-member-wa);
+                                            if (root.edit-member-name != "" && root.edit-member-name != " ") { root.editing-member-id = ""; }
+                                        }
                                     }
-                                }
-                                ActionChip {
-                                    label: "Batal";
-                                    clicked => { root.editing-member-id = ""; }
+                                    ActionChip {
+                                        label: "Batal";
+                                        bg: Theme.surface;
+                                        clicked => { root.editing-member-id = ""; }
+                                    }
                                 }
                             }
                         }
@@ -479,57 +806,130 @@ export component MasterView inherits VerticalLayout {
 
         // ── TAB 1: KATEGORI ───────────────────────────────────────────────────
         if root.active-tab == 1 : VerticalLayout {
-            spacing: 12px;
+            spacing: 14px;
 
             KineticCard {
                 entered: root.cascade-entered;
                 stagger-index: 1;
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
+                    padding: root.is-desktop ? 20px : 14px;
+                    spacing: 12px;
                     Text {
                         text: "Tambah Kategori Baru";
                         font-size: 13.5px;
-                        font-weight: 800;
+                        font-weight: 700;
                         color: Theme.text-main;
                     }
-                    HorizontalLayout {
+                    if root.is-desktop : HorizontalLayout {
                         spacing: 8px;
-                        LineEdit {
+                        FinkasInput {
                             horizontal-stretch: 1;
-                            height: 36px;
+                            input-height: 36px;
                             placeholder-text: "Nama kategori (mis. Iuran Bulanan, Konsumsi)";
                             text <=> root.new-cat-name;
                         }
-                        ActionChip {
-                            label: "Masuk";
-                            fg: root.new-cat-is-income ? Theme.income-strong : Theme.text-muted;
-                            bg: root.new-cat-is-income ? Theme.income-bg : Theme.surface-2;
-                            stroke: root.new-cat-is-income ? Theme.income-border : Theme.border;
-                            clicked => { root.new-cat-is-income = true; }
-                        }
-                        ActionChip {
-                            label: "Keluar";
-                            fg: !root.new-cat-is-income ? Theme.text-main : Theme.text-muted;
-                            bg: !root.new-cat-is-income ? Theme.surface-3 : Theme.surface-2;
-                            stroke: !root.new-cat-is-income ? Theme.border-strong : Theme.border;
-                            clicked => { root.new-cat-is-income = false; }
-                        }
+                        // Segmented Masuk / Keluar track flush with 36px controls
                         Rectangle {
+                            horizontal-stretch: 0;
                             height: 36px;
-                            width: 148px;
-                            border-radius: Theme.r-lg;
-                            background: addc-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            border-radius: 10px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.45);
                             HorizontalLayout {
-                                alignment: center;
-                                spacing: 6px;
-                                Icon { y: 10px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
-                                Text { text: "Tambah Kategori"; font-size: 12px; font-weight: 700; color: Theme.accent-ink; vertical-alignment: center; }
+                                padding: 3px;
+                                spacing: 3px;
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 7px;
+                                    background: root.new-cat-is-income ? Theme.income-bg : transparent;
+                                    border-width: root.new-cat-is-income ? 1px : 0px;
+                                    border-color: Theme.income-border;
+                                    animate background { duration: Theme.t-fast; }
+                                    HorizontalLayout {
+                                        padding-left: 11px; padding-right: 11px;
+                                        Text {
+                                            text: "Masuk";
+                                            font-size: 11.5px;
+                                            font-weight: root.new-cat-is-income ? 700 : 500;
+                                            color: root.new-cat-is-income ? Theme.income-strong : Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.new-cat-is-income = true; } }
+                                }
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 7px;
+                                    background: !root.new-cat-is-income ? Theme.surface : transparent;
+                                    border-width: !root.new-cat-is-income ? 1px : 0px;
+                                    border-color: Theme.border-strong.with-alpha(0.5);
+                                    animate background { duration: Theme.t-fast; }
+                                    HorizontalLayout {
+                                        padding-left: 11px; padding-right: 11px;
+                                        Text {
+                                            text: "Keluar";
+                                            font-size: 11.5px;
+                                            font-weight: !root.new-cat-is-income ? 700 : 500;
+                                            color: !root.new-cat-is-income ? Theme.text-main : Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.new-cat-is-income = false; } }
+                                }
                             }
-                            addc-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.add-category(root.new-cat-name, root.new-cat-is-income);
+                        }
+                        ActionChip {
+                            chip-height: 36px;
+                            label: "Tambah Kategori";
+                            done-label: "Ditambahkan";
+                            can-flash: root.new-cat-name != "";
+                            icon: "plus";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            clicked => {
+                                root.add-category(root.new-cat-name, root.new-cat-is-income);
+                            }
+                        }
+                    }
+                    if !root.is-desktop : VerticalLayout {
+                        spacing: 8px;
+                        FinkasInput {
+                            input-height: 36px;
+                            placeholder-text: "Nama kategori (mis. Iuran Bulanan, Konsumsi)";
+                            text <=> root.new-cat-name;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ActionChip {
+                                label: "Masuk";
+                                fg: root.new-cat-is-income ? Theme.income-strong : Theme.text-muted;
+                                bg: root.new-cat-is-income ? Theme.income-bg : Theme.surface-2;
+                                clicked => { root.new-cat-is-income = true; }
+                            }
+                            ActionChip {
+                                label: "Keluar";
+                                fg: !root.new-cat-is-income ? Theme.text-main : Theme.text-muted;
+                                bg: !root.new-cat-is-income ? Theme.surface-3 : Theme.surface-2;
+                                clicked => { root.new-cat-is-income = false; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 34px;
+                                border-radius: 10px;
+                                background: maddc-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                                animate background { duration: Theme.t-fast; }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 6px;
+                                    Icon { y: 9px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
+                                    Text { text: "Tambah"; font-size: 12px; font-weight: 600; color: Theme.accent-ink; vertical-alignment: center; }
+                                }
+                                maddc-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.add-category(root.new-cat-name, root.new-cat-is-income);
+                                    }
                                 }
                             }
                         }
@@ -541,15 +941,15 @@ export component MasterView inherits VerticalLayout {
                 entered: root.cascade-entered;
                 stagger-index: 2;
                 VerticalLayout {
-                    padding: 16px;
+                    padding: root.is-desktop ? 20px : 14px;
                     spacing: 8px;
                     Text {
                         text: "Daftar Kategori (" + root.categories.length + ")";
                         font-size: 13.5px;
-                        font-weight: 800;
+                        font-weight: 700;
                         color: Theme.text-main;
                     }
-                    Rectangle { height: 1px; background: Theme.border; }
+                    Rectangle { height: 1px; background: Theme.border.with-alpha(0.5); }
 
                     if root.categories.length == 0 : Text {
                         text: "Belum ada kategori tercatat.";
@@ -558,33 +958,58 @@ export component MasterView inherits VerticalLayout {
                     }
 
                     for cat in root.categories : Rectangle {
-                        border-radius: Theme.r-lg;
-                        background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: Theme.border;
+                        border-radius: 12px;
+                        background: crow-ta.has-hover ? Theme.surface-3.with-alpha(0.45) : Theme.surface-2;
+                        border-width: 0px;
+                        animate background { duration: Theme.t-fast; }
+
+                        crow-ta := TouchArea { /* hover tint only */ }
+
                         HorizontalLayout {
-                            padding: 11px;
-                            spacing: 10px;
+                            padding: 12px;
+                            spacing: 12px;
+
+                            // Flow icon badge
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                horizontal-stretch: 0;
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 9px;
+                                background: cat.is-income ? Theme.income-bg : Theme.surface;
+                                border-width: 1px;
+                                border-color: cat.is-income ? Theme.income-border.with-alpha(0.7) : Theme.border.with-alpha(0.5);
+                                Icon {
+                                    x: 8px;
+                                    y: 8px;
+                                    name: cat.is-income ? "arrow-down-left" : "arrow-up-right";
+                                    size: 16px;
+                                    tint: cat.is-income ? Theme.income-strong : Theme.text-main;
+                                }
+                            }
+
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 2px;
+                                alignment: center;
+                                spacing: 3px;
                                 HorizontalLayout {
+                                    alignment: start;
                                     spacing: 8px;
                                     Text {
                                         text: cat.nama;
                                         font-size: 13px;
-                                        font-weight: 700;
+                                        font-weight: 600;
                                         color: Theme.text-main;
                                         vertical-alignment: center;
                                     }
                                     Rectangle {
+                                        horizontal-stretch: 0;
                                         height: 20px;
                                         border-radius: Theme.r-pill;
                                         background: cat.is-income ? Theme.income-bg : Theme.surface-3;
-                                        border-width: 1px;
-                                        border-color: cat.is-income ? Theme.income-border : Theme.border;
+                                        border-width: 0px;
                                         HorizontalLayout {
-                                            padding-left: 7px; padding-right: 7px;
+                                            padding-left: 8px; padding-right: 8px;
                                             Text {
                                                 text: cat.tipe;
                                                 font-size: 10.5px;
@@ -603,11 +1028,11 @@ export component MasterView inherits VerticalLayout {
                                 }
                             }
                             ActionChip {
+                                y: (parent.height - self.height) / 2;
                                 label: "Hapus";
                                 icon: "trash";
                                 fg: Theme.danger;
                                 bg: Theme.danger-bg;
-                                stroke: Theme.danger-border;
                                 clicked => { root.request-delete-category(cat.id, cat.nama); }
                             }
                         }
@@ -616,90 +1041,353 @@ export component MasterView inherits VerticalLayout {
             }
         }
 
-        // ── TAB 2: ATURAN KAS & REKENING ──────────────────────────────────────
+        // ── TAB 2: ATURAN KAS & REKENING (Compact Desktop Layout) ─────────────
         if root.active-tab == 2 : VerticalLayout {
             spacing: 12px;
 
-            KineticCard {
-                entered: root.cascade-entered;
-                stagger-index: 1;
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    Text {
-                        text: "Awal Periode Kas (kasStart)";
-                        font-size: 13.5px;
-                        font-weight: 800;
-                        color: Theme.text-main;
+            // Row 1: Compact 2-column Kas Rules (Nominal Uang Kas + Awal Periode Kas)
+            if root.is-desktop : HorizontalLayout {
+                spacing: 12px;
+
+                // Left Card: Nominal Uang Kas / Bulan
+                KineticCard {
+                    horizontal-stretch: 1;
+                    entered: root.cascade-entered;
+                    stagger-index: 1;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                width: 30px; height: 30px;
+                                border-radius: 8px;
+                                background: Theme.income-bg;
+                                Icon { x: 7px; y: 7px; name: "coin"; size: 16px; tint: Theme.income-strong; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: "Nominal Uang Kas / Bulan";
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.text-main;
+                                }
+                                Text {
+                                    text: "Tarif wajib iuran per anggota (Rp1.000 – Rp100 jt).";
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FinkasInput {
+                                horizontal-stretch: 1;
+                                input-height: 36px;
+                                leading-text: "Rp";
+                                font-family: Theme.font-mono;
+                                placeholder-text: "10000";
+                                text <=> root.monthly-fee-input;
+                            }
+                            ActionChip {
+                                chip-height: 36px;
+                                label: "Simpan";
+                                done-label: "Tersimpan";
+                                can-flash: root.monthly-fee-input != "";
+                                icon: "check";
+                                fg: Theme.accent-ink;
+                                bg: Theme.accent;
+                                clicked => { root.save-monthly-fee(root.monthly-fee-input); }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            for preset in [
+                                { label: "10rb", val: "10000" },
+                                { label: "20rb", val: "20000" },
+                                { label: "25rb", val: "25000" },
+                                { label: "50rb", val: "50000" },
+                            ] : Rectangle {
+                                horizontal-stretch: 0;
+                                height: 24px;
+                                border-radius: Theme.r-pill;
+                                background: root.monthly-fee-input == preset.val
+                                    ? Theme.accent-tint
+                                    : (pf-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                border-width: 1px;
+                                border-color: root.monthly-fee-input == preset.val
+                                    ? Theme.accent-border
+                                    : Theme.border.with-alpha(0.45);
+                                animate background, border-color { duration: Theme.t-fast; }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: preset.label;
+                                        font-family: Theme.font-mono;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: root.monthly-fee-input == preset.val ? Theme.accent-strong : Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                pf-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.monthly-fee-input = preset.val; }
+                                }
+                            }
+                        }
                     }
-                    Text {
-                        text: "Menentukan bulan awal kewajiban iuran anggota. Format: MM-YYYY (contoh: 11-2025).";
-                        font-size: 12px;
-                        color: Theme.text-muted;
+                }
+
+                // Right Card: Awal Periode Kas (kasStart)
+                KineticCard {
+                    horizontal-stretch: 1;
+                    entered: root.cascade-entered;
+                    stagger-index: 2;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                width: 30px; height: 30px;
+                                border-radius: 8px;
+                                background: Theme.accent-tint;
+                                Icon { x: 7px; y: 7px; name: "calendar"; size: 16px; tint: Theme.accent-strong; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: "Awal Periode Kas (kasStart)";
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.text-main;
+                                }
+                                Text {
+                                    text: "Bulan mulai tagihan (format MM-YYYY, mis. 11-2025).";
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FinkasInput {
+                                horizontal-stretch: 1;
+                                input-height: 36px;
+                                leading-icon: "calendar";
+                                font-family: Theme.font-mono;
+                                placeholder-text: "MM-YYYY";
+                                text <=> root.kas-start-input;
+                            }
+                            ActionChip {
+                                chip-height: 36px;
+                                label: "Simpan";
+                                done-label: "Tersimpan";
+                                can-flash: root.kas-start-input != "";
+                                icon: "check";
+                                fg: Theme.accent-ink;
+                                bg: Theme.accent;
+                                clicked => { root.save-kas-start(root.kas-start-input); }
+                            }
+                        }
+                        Text {
+                            text: "Bulan sebelum awal kas tidak dihitung sebagai tunggakan.";
+                            font-size: 11px;
+                            color: Theme.text-faint;
+                            overflow: elide;
+                        }
                     }
-                    HorizontalLayout {
+                }
+            }
+
+            // Mobile stacked rules
+            if !root.is-desktop : VerticalLayout {
+                spacing: 12px;
+                KineticCard {
+                    entered: root.cascade-entered;
+                    stagger-index: 1;
+                    VerticalLayout {
+                        padding: 14px;
                         spacing: 8px;
-                        LineEdit {
-                            width: 180px;
-                            height: 36px;
+                        Text { text: "Nominal Uang Kas / Bulan"; font-size: 13px; font-weight: 700; color: Theme.text-main; }
+                        Text { text: "Tarif iuran bulanan per anggota (Rp1.000 – Rp100.000.000)."; font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap; }
+                        FinkasInput {
+                            input-height: 36px;
+                            leading-text: "Rp";
+                            font-family: Theme.font-mono;
+                            placeholder-text: "10000";
+                            text <=> root.monthly-fee-input;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for preset in [
+                                { label: "10rb", val: "10000" },
+                                { label: "20rb", val: "20000" },
+                                { label: "25rb", val: "25000" },
+                                { label: "50rb", val: "50000" },
+                            ] : Rectangle {
+                                horizontal-stretch: 1;
+                                height: 26px;
+                                border-radius: Theme.r-pill;
+                                background: root.monthly-fee-input == preset.val
+                                    ? Theme.accent-tint
+                                    : (pfm-ta.has-hover ? Theme.surface-3 : Theme.surface-2);
+                                border-width: 1px;
+                                border-color: root.monthly-fee-input == preset.val
+                                    ? Theme.accent-border
+                                    : Theme.border.with-alpha(0.45);
+                                animate background, border-color { duration: Theme.t-fast; }
+                                Text {
+                                    text: preset.label;
+                                    font-family: Theme.font-mono;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    color: root.monthly-fee-input == preset.val ? Theme.accent-strong : Theme.text-muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                pfm-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.monthly-fee-input = preset.val; }
+                                }
+                            }
+                        }
+                        ActionChip {
+                            chip-height: 36px;
+                            label: "Simpan Nominal Kas";
+                            done-label: "Tersimpan";
+                            can-flash: root.monthly-fee-input != "";
+                            icon: "check";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            clicked => { root.save-monthly-fee(root.monthly-fee-input); }
+                        }
+                    }
+                }
+                KineticCard {
+                    entered: root.cascade-entered;
+                    stagger-index: 2;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
+                        Text { text: "Awal Periode Kas (kasStart)"; font-size: 13px; font-weight: 700; color: Theme.text-main; }
+                        Text { text: "Format: MM-YYYY (contoh: 11-2025)."; font-size: 11.5px; color: Theme.text-muted; }
+                        FinkasInput {
+                            input-height: 36px;
+                            leading-icon: "calendar";
+                            font-family: Theme.font-mono;
                             placeholder-text: "MM-YYYY";
                             text <=> root.kas-start-input;
                         }
                         ActionChip {
+                            chip-height: 36px;
                             label: "Simpan Mulai Kas";
+                            done-label: "Tersimpan";
+                            can-flash: root.kas-start-input != "";
                             icon: "check";
                             fg: Theme.accent-ink;
                             bg: Theme.accent;
-                            stroke: Theme.accent;
                             clicked => { root.save-kas-start(root.kas-start-input); }
                         }
                     }
                 }
             }
 
+            // Row 2: Compact Bulan Libur Iuran
             KineticCard {
                 entered: root.cascade-entered;
-                stagger-index: 2;
+                stagger-index: 3;
                 VerticalLayout {
-                    padding: 16px;
+                    padding: root.is-desktop ? 16px : 14px;
                     spacing: 10px;
-                    Text {
-                        text: "Bulan Libur Iuran (Skipped Months)";
-                        font-size: 13.5px;
-                        font-weight: 800;
-                        color: Theme.text-main;
+                    if root.is-desktop : HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "Bulan Libur Iuran (Skipped Months)";
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                            }
+                            Text {
+                                text: root.skipped-months.length == 0
+                                    ? "Belum ada bulan libur. Bulan libur dibebaskan dari tagihan."
+                                    : (root.skipped-months.length + " bulan libur aktif — klik × pada chip untuk mencabut.");
+                                font-size: 11.5px;
+                                color: Theme.text-muted;
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: 8px;
+                            FinkasInput {
+                                width: 160px;
+                                input-height: 36px;
+                                leading-icon: "calendar";
+                                font-family: Theme.font-mono;
+                                placeholder-text: "MM-YYYY";
+                                text <=> root.skipped-month-input;
+                            }
+                            ActionChip {
+                                chip-height: 36px;
+                                label: "Tambah Libur";
+                                done-label: "Ditambahkan";
+                                can-flash: root.skipped-month-input != "";
+                                icon: "plus";
+                                fg: Theme.accent-ink;
+                                bg: Theme.accent;
+                                clicked => { root.add-skipped-month(root.skipped-month-input); }
+                            }
+                        }
                     }
-                    HorizontalLayout {
+                    if !root.is-desktop : VerticalLayout {
                         spacing: 8px;
-                        LineEdit {
-                            width: 180px;
-                            height: 36px;
+                        Text { text: "Bulan Libur Iuran (Skipped Months)"; font-size: 13px; font-weight: 700; color: Theme.text-main; }
+                        FinkasInput {
+                            input-height: 36px;
+                            leading-icon: "calendar";
+                            font-family: Theme.font-mono;
                             placeholder-text: "MM-YYYY";
                             text <=> root.skipped-month-input;
                         }
                         ActionChip {
+                            chip-height: 36px;
                             label: "Tambah Bulan Libur";
+                            done-label: "Ditambahkan";
+                            can-flash: root.skipped-month-input != "";
                             icon: "plus";
                             fg: Theme.accent-ink;
                             bg: Theme.accent;
-                            stroke: Theme.accent;
                             clicked => { root.add-skipped-month(root.skipped-month-input); }
                         }
-                    }
-                    if root.skipped-months.length == 0 : Text {
-                        text: "Tidak ada bulan libur yang dikonfigurasi.";
-                        font-size: 12px;
-                        color: Theme.text-faint;
+                        if root.skipped-months.length == 0 : Text {
+                            text: "Tidak ada bulan libur yang dikonfigurasi.";
+                            font-size: 11.5px;
+                            color: Theme.text-faint;
+                        }
                     }
                     if root.skipped-months.length > 0 : HorizontalLayout {
                         spacing: 6px;
                         alignment: start;
                         for sm in root.skipped-months : Rectangle {
+                            horizontal-stretch: 0;
                             height: 28px;
                             border-radius: Theme.r-pill;
                             background: Theme.warning-bg;
-                            border-width: 1px;
-                            border-color: Theme.warning-border;
+                            border-width: 0px;
                             HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 6px;
@@ -718,7 +1406,7 @@ export component MasterView inherits VerticalLayout {
                                     clicked => { root.remove-skipped-month(sm.code); }
                                     Icon {
                                         x: 2px;
-                                        y: 7px;
+                                        y: 8px;
                                         name: "close";
                                         size: 12px;
                                         tint: Theme.warning;
@@ -730,61 +1418,134 @@ export component MasterView inherits VerticalLayout {
                 }
             }
 
+            // Row 3: Compact Rekening Pembayaran Bendahara
             KineticCard {
                 entered: root.cascade-entered;
-                stagger-index: 3;
+                stagger-index: 4;
                 VerticalLayout {
-                    padding: 16px;
+                    padding: root.is-desktop ? 16px : 14px;
                     spacing: 10px;
-                    Text {
-                        text: "Rekening Pembayaran Bendahara";
-                        font-size: 13.5px;
-                        font-weight: 800;
-                        color: Theme.text-main;
-                    }
-                    Text {
-                        text: "Tampil pada draf pesan transfer mandiri WhatsApp anggota.";
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                    }
                     HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit {
+                        spacing: 10px;
+                        VerticalLayout {
                             horizontal-stretch: 1;
-                            height: 36px;
-                            placeholder-text: "Bank / E-Wallet (contoh: BCA, Dana)";
-                            text <=> root.pay-bank;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "Rekening Pembayaran Bendahara";
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                            }
+                            Text {
+                                text: "Tampil pada draf pesan transfer mandiri WhatsApp anggota.";
+                                font-size: 11.5px;
+                                color: Theme.text-muted;
+                            }
                         }
-                        LineEdit {
-                            horizontal-stretch: 1;
-                            height: 36px;
-                            placeholder-text: "Nomor Rekening (angka saja)";
-                            text <=> root.pay-number;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit {
-                            horizontal-stretch: 1;
-                            height: 36px;
-                            placeholder-text: "Atas Nama Pemilik Rekening";
-                            text <=> root.pay-holder;
-                        }
-                        LineEdit {
-                            horizontal-stretch: 1;
-                            height: 36px;
-                            placeholder-text: "WhatsApp Bendahara (0812...)";
-                            text <=> root.pay-whatsapp;
-                        }
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        ActionChip {
+                        if root.is-desktop : ActionChip {
+                            chip-height: 36px;
                             label: "Simpan Rekening";
+                            done-label: "Tersimpan";
+                            can-flash: root.pay-bank != "" || root.pay-number != "" || root.pay-holder != "" || root.pay-whatsapp != "";
                             icon: "check";
                             fg: Theme.accent-ink;
                             bg: Theme.accent;
-                            stroke: Theme.accent;
+                            clicked => {
+                                root.save-payment-account(
+                                    root.pay-bank,
+                                    root.pay-number,
+                                    root.pay-holder,
+                                    root.pay-whatsapp,
+                                );
+                            }
+                        }
+                    }
+                    if root.is-desktop : VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text { text: "Bank / E-Wallet"; font-size: 11px; font-weight: 600; color: Theme.text-muted; }
+                                FinkasInput {
+                                    input-height: 34px;
+                                    leading-icon: "wallet";
+                                    placeholder-text: "Contoh: BCA, BRI, Dana";
+                                    text <=> root.pay-bank;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text { text: "Nomor Rekening"; font-size: 11px; font-weight: 600; color: Theme.text-muted; }
+                                FinkasInput {
+                                    input-height: 34px;
+                                    font-family: Theme.font-mono;
+                                    placeholder-text: "Angka saja";
+                                    text <=> root.pay-number;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text { text: "Atas Nama Pemilik"; font-size: 11px; font-weight: 600; color: Theme.text-muted; }
+                                FinkasInput {
+                                    input-height: 34px;
+                                    placeholder-text: "Nama sesuai buku rekening";
+                                    text <=> root.pay-holder;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text { text: "WhatsApp Bendahara"; font-size: 11px; font-weight: 600; color: Theme.text-muted; }
+                                FinkasInput {
+                                    input-height: 34px;
+                                    leading-icon: "whatsapp";
+                                    font-family: Theme.font-mono;
+                                    placeholder-text: "0812...";
+                                    text <=> root.pay-whatsapp;
+                                }
+                            }
+                        }
+                    }
+                    if !root.is-desktop : VerticalLayout {
+                        spacing: 8px;
+                        FinkasInput {
+                            input-height: 36px;
+                            placeholder-text: "Bank / E-Wallet (contoh: BCA, Dana)";
+                            text <=> root.pay-bank;
+                        }
+                        FinkasInput {
+                            input-height: 36px;
+                            font-family: Theme.font-mono;
+                            placeholder-text: "Nomor Rekening (angka saja)";
+                            text <=> root.pay-number;
+                        }
+                        FinkasInput {
+                            input-height: 36px;
+                            placeholder-text: "Atas Nama Pemilik Rekening";
+                            text <=> root.pay-holder;
+                        }
+                        FinkasInput {
+                            input-height: 36px;
+                            font-family: Theme.font-mono;
+                            placeholder-text: "WhatsApp Bendahara (0812...)";
+                            text <=> root.pay-whatsapp;
+                        }
+                        ActionChip {
+                            chip-height: 36px;
+                            label: "Simpan Rekening";
+                            done-label: "Tersimpan";
+                            can-flash: root.pay-bank != "" || root.pay-number != "" || root.pay-holder != "" || root.pay-whatsapp != "";
+                            icon: "check";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
                             clicked => {
                                 root.save-payment-account(
                                     root.pay-bank,
@@ -801,52 +1562,54 @@ export component MasterView inherits VerticalLayout {
 
         // ── TAB 3: GRUP & SUPER ADMIN ─────────────────────────────────────────
         if root.active-tab == 3 && root.is-super-admin : VerticalLayout {
-            spacing: 12px;
+            spacing: 14px;
 
             // Create group
             KineticCard {
                 entered: root.cascade-entered;
                 stagger-index: 1;
                 VerticalLayout {
-                    padding: 16px;
+                    padding: root.is-desktop ? 20px : 14px;
                     spacing: 10px;
                     Text {
                         text: "Buat Grup Kas Baru";
                         font-size: 13.5px;
-                        font-weight: 800;
+                        font-weight: 700;
                         color: Theme.text-main;
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        LineEdit {
+                        FinkasInput {
                             horizontal-stretch: 2;
-                            height: 36px;
+                            input-height: 36px;
                             placeholder-text: "Nama grup baru";
                             text <=> root.new-group-name;
                         }
-                        LineEdit {
+                        FinkasInput {
                             horizontal-stretch: 1;
-                            height: 36px;
+                            input-height: 36px;
+                            input-type: InputType.password;
+                            font-family: Theme.font-mono;
                             placeholder-text: "PIN 4 digit (opsional)";
                             text <=> root.new-group-pin;
                         }
                     }
-                    CheckBox {
+                    FinkasToggle {
                         text: "Lewati pembuatan akun admin grup (hanya Super Admin)";
                         checked <=> root.new-group-skip-admin;
                     }
                     if !root.new-group-skip-admin : HorizontalLayout {
                         spacing: 8px;
-                        LineEdit {
+                        FinkasInput {
                             horizontal-stretch: 1;
-                            height: 36px;
+                            input-height: 36px;
                             placeholder-text: "Email admin grup";
                             text <=> root.new-group-email;
                         }
-                        LineEdit {
+                        FinkasInput {
                             horizontal-stretch: 1;
-                            height: 36px;
-                            input-type: password;
+                            input-height: 36px;
+                            input-type: InputType.password;
                             placeholder-text: "Kata sandi admin grup";
                             text <=> root.new-group-password;
                         }
@@ -858,7 +1621,6 @@ export component MasterView inherits VerticalLayout {
                             icon: "plus";
                             fg: Theme.accent-ink;
                             bg: Theme.accent;
-                            stroke: Theme.accent;
                             clicked => {
                                 root.create-group(
                                     root.new-group-name,
@@ -878,58 +1640,63 @@ export component MasterView inherits VerticalLayout {
                 entered: root.cascade-entered;
                 stagger-index: 2;
                 VerticalLayout {
-                    padding: 16px;
+                    padding: root.is-desktop ? 20px : 14px;
                     spacing: 8px;
                     Text {
                         text: "Kelola Grup (" + root.group-admin-rows.length + ")";
                         font-size: 13.5px;
-                        font-weight: 800;
+                        font-weight: 700;
                         color: Theme.text-main;
                     }
-                    Rectangle { height: 1px; background: Theme.border; }
+                    Rectangle { height: 1px; background: Theme.border.with-alpha(0.5); }
 
                     for grp in root.group-admin-rows : Rectangle {
-                        border-radius: Theme.r-lg;
-                        background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: grp.is-active ? Theme.accent-border : Theme.border;
+                        border-radius: 12px;
+                        background: grp.is-active ? Theme.accent-tint.with-alpha(0.45) : (grow-ta.has-hover ? Theme.surface-3.with-alpha(0.45) : Theme.surface-2);
+                        border-width: grp.is-active ? 1px : 0px;
+                        border-color: Theme.accent.with-alpha(0.38);
+                        animate background { duration: Theme.t-fast; }
+
+                        grow-ta := TouchArea { /* hover tint only */ }
+
                         VerticalLayout {
-                            padding: 11px;
+                            padding: 12px;
                             spacing: 8px;
 
-                            HorizontalLayout {
+                            if root.is-desktop : HorizontalLayout {
                                 spacing: 10px;
                                 VerticalLayout {
                                     horizontal-stretch: 1;
-                                    spacing: 2px;
+                                    spacing: 3px;
                                     HorizontalLayout {
+                                        alignment: start;
                                         spacing: 8px;
                                         Text {
                                             text: grp.nama;
                                             font-size: 13px;
-                                            font-weight: 700;
+                                            font-weight: 600;
                                             color: Theme.text-main;
                                         }
                                         if grp.is-default : Rectangle {
+                                            horizontal-stretch: 0;
                                             height: 19px;
                                             border-radius: Theme.r-pill;
                                             background: Theme.accent-tint;
-                                            border-width: 1px;
-                                            border-color: Theme.accent-border;
+                                            border-width: 0px;
                                             HorizontalLayout {
-                                                padding-left: 7px; padding-right: 7px;
-                                                Text { text: "Utama"; font-size: 10px; font-weight: 700; color: Theme.nav-brand-ink; vertical-alignment: center; }
+                                                padding-left: 8px; padding-right: 8px;
+                                                Text { text: "Utama"; font-size: 10.5px; font-weight: 600; color: Theme.accent-strong; vertical-alignment: center; }
                                             }
                                         }
                                         if grp.is-active : Rectangle {
+                                            horizontal-stretch: 0;
                                             height: 19px;
                                             border-radius: Theme.r-pill;
                                             background: Theme.income-bg;
-                                            border-width: 1px;
-                                            border-color: Theme.income-border;
+                                            border-width: 0px;
                                             HorizontalLayout {
-                                                padding-left: 7px; padding-right: 7px;
-                                                Text { text: "Aktif"; font-size: 10px; font-weight: 700; color: Theme.income-strong; vertical-alignment: center; }
+                                                padding-left: 8px; padding-right: 8px;
+                                                Text { text: "Aktif"; font-size: 10.5px; font-weight: 600; color: Theme.income-strong; vertical-alignment: center; }
                                             }
                                         }
                                     }
@@ -944,6 +1711,7 @@ export component MasterView inherits VerticalLayout {
                                     spacing: 6px;
                                     ActionChip {
                                         label: "Ganti Nama";
+                                        bg: Theme.surface;
                                         clicked => {
                                             root.selected-group-admin-id = grp.id;
                                             root.selected-group-action = "rename";
@@ -953,6 +1721,7 @@ export component MasterView inherits VerticalLayout {
                                     ActionChip {
                                         label: "Atur PIN";
                                         icon: "lock";
+                                        bg: Theme.surface;
                                         clicked => {
                                             root.selected-group-admin-id = grp.id;
                                             root.selected-group-action = "pin";
@@ -962,6 +1731,7 @@ export component MasterView inherits VerticalLayout {
                                     ActionChip {
                                         label: "Kredensial";
                                         icon: "shield";
+                                        bg: Theme.surface;
                                         clicked => {
                                             root.selected-group-admin-id = grp.id;
                                             root.selected-group-action = "cred";
@@ -975,17 +1745,114 @@ export component MasterView inherits VerticalLayout {
                                         enabled-btn: !grp.is-default;
                                         fg: Theme.danger;
                                         bg: Theme.danger-bg;
-                                        stroke: Theme.danger-border;
                                         clicked => { root.request-delete-group(grp.id, grp.nama); }
+                                    }
+                                }
+                            }
+
+                            if !root.is-desktop : VerticalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 8px;
+                                        Text {
+                                            text: grp.nama;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Theme.text-main;
+                                            overflow: elide;
+                                        }
+                                        if grp.is-default : Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 19px;
+                                            border-radius: Theme.r-pill;
+                                            background: Theme.accent-tint;
+                                            border-width: 0px;
+                                            HorizontalLayout {
+                                                padding-left: 8px; padding-right: 8px;
+                                                Text { text: "Utama"; font-size: 10.5px; font-weight: 600; color: Theme.accent-strong; vertical-alignment: center; }
+                                            }
+                                        }
+                                        if grp.is-active : Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 19px;
+                                            border-radius: Theme.r-pill;
+                                            background: Theme.income-bg;
+                                            border-width: 0px;
+                                            HorizontalLayout {
+                                                padding-left: 8px; padding-right: 8px;
+                                                Text { text: "Aktif"; font-size: 10.5px; font-weight: 600; color: Theme.income-strong; vertical-alignment: center; }
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: "ID: " + grp.id + (grp.dibuat != "" ? (" · " + grp.dibuat) : "");
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        color: Theme.text-faint;
+                                        overflow: elide;
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        ActionChip {
+                                            horizontal-stretch: 1;
+                                            label: "Ganti Nama";
+                                            bg: Theme.surface;
+                                            clicked => {
+                                                root.selected-group-admin-id = grp.id;
+                                                root.selected-group-action = "rename";
+                                                root.group-edit-name = grp.nama;
+                                            }
+                                        }
+                                        ActionChip {
+                                            horizontal-stretch: 1;
+                                            label: "Atur PIN";
+                                            icon: "lock";
+                                            bg: Theme.surface;
+                                            clicked => {
+                                                root.selected-group-admin-id = grp.id;
+                                                root.selected-group-action = "pin";
+                                                root.group-edit-pin = "";
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        ActionChip {
+                                            horizontal-stretch: 1;
+                                            label: "Kredensial";
+                                            icon: "shield";
+                                            bg: Theme.surface;
+                                            clicked => {
+                                                root.selected-group-admin-id = grp.id;
+                                                root.selected-group-action = "cred";
+                                                root.group-edit-email = "";
+                                                root.group-edit-password = "";
+                                            }
+                                        }
+                                        ActionChip {
+                                            horizontal-stretch: 1;
+                                            label: "Hapus";
+                                            icon: "trash";
+                                            enabled-btn: !grp.is-default;
+                                            fg: Theme.danger;
+                                            bg: Theme.danger-bg;
+                                            clicked => { root.request-delete-group(grp.id, grp.nama); }
+                                        }
                                     }
                                 }
                             }
 
                             if root.selected-group-admin-id == grp.id && root.selected-group-action == "rename" : HorizontalLayout {
                                 spacing: 8px;
-                                LineEdit {
+                                FinkasInput {
                                     horizontal-stretch: 1;
-                                    height: 34px;
+                                    input-height: 34px;
                                     placeholder-text: "Nama grup baru";
                                     text <=> root.group-edit-name;
                                 }
@@ -993,20 +1860,21 @@ export component MasterView inherits VerticalLayout {
                                     label: "Simpan";
                                     fg: Theme.accent-ink;
                                     bg: Theme.accent;
-                                    stroke: Theme.accent;
                                     clicked => {
                                         root.rename-group(grp.id, root.group-edit-name);
                                         root.selected-group-admin-id = "";
                                     }
                                 }
-                                ActionChip { label: "Batal"; clicked => { root.selected-group-admin-id = ""; } }
+                                ActionChip { label: "Batal"; bg: Theme.surface; clicked => { root.selected-group-admin-id = ""; } }
                             }
 
                             if root.selected-group-admin-id == grp.id && root.selected-group-action == "pin" : HorizontalLayout {
                                 spacing: 8px;
-                                LineEdit {
+                                FinkasInput {
                                     horizontal-stretch: 1;
-                                    height: 34px;
+                                    input-height: 34px;
+                                    input-type: InputType.password;
+                                    font-family: Theme.font-mono;
                                     placeholder-text: "PIN baru (kosongkan untuk hapus PIN)";
                                     text <=> root.group-edit-pin;
                                 }
@@ -1014,27 +1882,26 @@ export component MasterView inherits VerticalLayout {
                                     label: "Simpan PIN";
                                     fg: Theme.accent-ink;
                                     bg: Theme.accent;
-                                    stroke: Theme.accent;
                                     clicked => {
                                         root.set-group-pin(grp.id, root.group-edit-pin);
                                         root.selected-group-admin-id = "";
                                     }
                                 }
-                                ActionChip { label: "Batal"; clicked => { root.selected-group-admin-id = ""; } }
+                                ActionChip { label: "Batal"; bg: Theme.surface; clicked => { root.selected-group-admin-id = ""; } }
                             }
 
-                            if root.selected-group-admin-id == grp.id && root.selected-group-action == "cred" : HorizontalLayout {
+                            if root.selected-group-admin-id == grp.id && root.selected-group-action == "cred" && root.is-desktop : HorizontalLayout {
                                 spacing: 8px;
-                                LineEdit {
+                                FinkasInput {
                                     horizontal-stretch: 1;
-                                    height: 34px;
+                                    input-height: 34px;
                                     placeholder-text: "Email admin grup baru";
                                     text <=> root.group-edit-email;
                                 }
-                                LineEdit {
+                                FinkasInput {
                                     horizontal-stretch: 1;
-                                    height: 34px;
-                                    input-type: password;
+                                    input-height: 34px;
+                                    input-type: InputType.password;
                                     placeholder-text: "Kata sandi baru";
                                     text <=> root.group-edit-password;
                                 }
@@ -1042,13 +1909,46 @@ export component MasterView inherits VerticalLayout {
                                     label: "Simpan";
                                     fg: Theme.accent-ink;
                                     bg: Theme.accent;
-                                    stroke: Theme.accent;
                                     clicked => {
                                         root.set-group-credentials(grp.id, root.group-edit-email, root.group-edit-password);
                                         root.selected-group-admin-id = "";
                                     }
                                 }
-                                ActionChip { label: "Batal"; clicked => { root.selected-group-admin-id = ""; } }
+                                ActionChip { label: "Batal"; bg: Theme.surface; clicked => { root.selected-group-admin-id = ""; } }
+                            }
+
+                            if root.selected-group-admin-id == grp.id && root.selected-group-action == "cred" && !root.is-desktop : VerticalLayout {
+                                spacing: 8px;
+                                FinkasInput {
+                                    input-height: 34px;
+                                    placeholder-text: "Email admin grup baru";
+                                    text <=> root.group-edit-email;
+                                }
+                                FinkasInput {
+                                    input-height: 34px;
+                                    input-type: InputType.password;
+                                    placeholder-text: "Kata sandi baru";
+                                    text <=> root.group-edit-password;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ActionChip {
+                                        horizontal-stretch: 1;
+                                        label: "Simpan";
+                                        fg: Theme.accent-ink;
+                                        bg: Theme.accent;
+                                        clicked => {
+                                            root.set-group-credentials(grp.id, root.group-edit-email, root.group-edit-password);
+                                            root.selected-group-admin-id = "";
+                                        }
+                                    }
+                                    ActionChip {
+                                        horizontal-stretch: 1;
+                                        label: "Batal";
+                                        bg: Theme.surface;
+                                        clicked => { root.selected-group-admin-id = ""; }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1060,19 +1960,19 @@ export component MasterView inherits VerticalLayout {
                 entered: root.cascade-entered;
                 stagger-index: 3;
                 VerticalLayout {
-                    padding: 16px;
+                    padding: root.is-desktop ? 20px : 14px;
                     spacing: 10px;
                     Text {
                         text: "Daftar Putih Super Admin";
                         font-size: 13.5px;
-                        font-weight: 800;
+                        font-weight: 700;
                         color: Theme.text-main;
                     }
-                    HorizontalLayout {
+                    if root.is-desktop : HorizontalLayout {
                         spacing: 8px;
-                        LineEdit {
+                        FinkasInput {
                             horizontal-stretch: 1;
-                            height: 36px;
+                            input-height: 36px;
                             placeholder-text: "Email Super Admin baru";
                             text <=> root.new-super-admin-email;
                         }
@@ -1081,20 +1981,33 @@ export component MasterView inherits VerticalLayout {
                             icon: "plus";
                             fg: Theme.accent-ink;
                             bg: Theme.accent;
-                            stroke: Theme.accent;
                             clicked => { root.add-super-admin(root.new-super-admin-email); }
                         }
                     }
-                    Rectangle { height: 1px; background: Theme.border; }
+                    if !root.is-desktop : VerticalLayout {
+                        spacing: 8px;
+                        FinkasInput {
+                            input-height: 36px;
+                            placeholder-text: "Email Super Admin baru";
+                            text <=> root.new-super-admin-email;
+                        }
+                        ActionChip {
+                            label: "Tambah Super Admin";
+                            icon: "plus";
+                            fg: Theme.accent-ink;
+                            bg: Theme.accent;
+                            clicked => { root.add-super-admin(root.new-super-admin-email); }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border.with-alpha(0.5); }
                     for sa in root.super-admins : Rectangle {
-                        border-radius: Theme.r-lg;
+                        border-radius: 12px;
                         background: Theme.surface-2;
-                        border-width: 1px;
-                        border-color: Theme.border;
+                        border-width: 0px;
                         HorizontalLayout {
-                            padding: 10px;
+                            padding: 11px;
                             spacing: 10px;
-                            Icon { y: 4px; name: "crown"; size: 15px; tint: sa.is-primary ? Theme.warning : Theme.text-muted; }
+                            Icon { y: (parent.height - self.height) / 2; name: "crown"; size: 15px; tint: sa.is-primary ? Theme.warning : Theme.text-muted; }
                             Text {
                                 horizontal-stretch: 1;
                                 text: sa.email;
@@ -1102,13 +2015,15 @@ export component MasterView inherits VerticalLayout {
                                 font-size: 12px;
                                 color: Theme.text-main;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                             if sa.is-primary : Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                horizontal-stretch: 0;
                                 height: 22px;
                                 border-radius: Theme.r-pill;
                                 background: Theme.warning-bg;
-                                border-width: 1px;
-                                border-color: Theme.warning-border;
+                                border-width: 0px;
                                 HorizontalLayout {
                                     padding-left: 8px; padding-right: 8px;
                                     Text { text: "Utama"; font-size: 10.5px; font-weight: 700; color: Theme.warning; vertical-alignment: center; }
@@ -1120,7 +2035,6 @@ export component MasterView inherits VerticalLayout {
                                 enabled-btn: !sa.is-primary;
                                 fg: Theme.danger;
                                 bg: Theme.danger-bg;
-                                stroke: Theme.danger-border;
                                 clicked => { root.request-revoke-super-admin(sa.email); }
                             }
                         }

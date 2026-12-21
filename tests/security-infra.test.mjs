@@ -252,3 +252,31 @@ test('offline.js binds click handler on .btn-retry without throwing and triggers
     dom.window.close();
   }
 });
+
+test('native-auth route uses scoped loopback form-action CSP and zero inline scripts', () => {
+  const vercel = JSON.parse(read('vercel.json'));
+  for (const route of ['/native-auth', '/native-auth.html']) {
+    const rule = vercel.headers.find((h) => h.source === route);
+    assert.ok(rule, `expected header rule for ${route}`);
+    const byKey = new Map(rule.headers.map((h) => [h.key.toLowerCase(), h.value]));
+    const csp = parseCspDirectives(byKey.get('content-security-policy') || '');
+    assert.deepEqual(csp.get('form-action'), ["'self'", 'http://127.0.0.1:*']);
+    assert.deepEqual(csp.get('frame-ancestors'), ["'none'"]);
+    assert.deepEqual(csp.get('object-src'), ["'none'"]);
+    assert.ok(!csp.has('upgrade-insecure-requests'));
+    assert.match(byKey.get('cache-control') || '', /\bno-store\b/);
+  }
+
+  const html = read('src/pages/native-auth.html');
+  const dom = new JSDOM(html);
+  const doc = dom.window.document;
+  assert.equal(doc.querySelectorAll('script:not([src])').length, 0);
+  assert.equal(doc.querySelectorAll('script[src]').length, 1);
+  assert.equal(doc.querySelector('script[src]')?.getAttribute('src'), 'src/pages/native-auth.js');
+  for (const el of doc.querySelectorAll('*')) {
+    for (const attr of el.attributes) {
+      assert.ok(!attr.name.toLowerCase().startsWith('on'), `inline handler ${attr.name} not allowed`);
+    }
+  }
+  dom.window.close();
+});

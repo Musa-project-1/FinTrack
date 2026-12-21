@@ -9,6 +9,7 @@ import type { AppState, GroupSettings, MutationData } from '../../types/finkas';
  * server-side; this module only shapes requests and normalizes responses.
  */
 
+import { DEFAULT_MONTHLY_FEE, resolveMonthlyFee } from './config';
 import { getActiveGroupId } from './state';
 import { dataRequest, logAuditEvent, resolveGroupId, type ApiResponse } from './api-client';
 
@@ -26,7 +27,7 @@ export {
 type GroupData = Pick<AppState, 'anggota'|'kategori'|'transaksi'> & {settings: GroupSettings, updatedAt?: string|null, readMarker?: string};
 type ResponseFor<T> = ApiResponse<T>|null;
 
-const EMPTY_DATA = { anggota: [], kategori: [], transaksi: [], settings: { skippedMonths: [], kasStart: '' } };
+const EMPTY_DATA = { anggota: [], kategori: [], transaksi: [], settings: { skippedMonths: [], kasStart: '', monthlyFee: DEFAULT_MONTHLY_FEE } };
 
 /** Back-off window after the database reports a quota error. */
 let quotaCooldownUntil = 0;
@@ -107,6 +108,7 @@ export const fetchInitialData = async (targetGroupId: string): Promise<{status: 
         settings: {
           skippedMonths: data.settings?.skippedMonths || [],
           kasStart: data.settings?.kasStart || '',
+          monthlyFee: resolveMonthlyFee(data.settings?.monthlyFee),
           ...(data.settings?.paymentAccount ? { paymentAccount: data.settings.paymentAccount } : {})
         },
         updatedAt: data.updatedAt || null,

@@ -8,6 +8,7 @@
     hapusMasterKategoriAction,
     renderAuditLogList,
     saveKasStart,
+    saveMonthlyFee,
   } from '../../handlers/master';
   import { renderOfflineQueueList } from '../../handlers/offlineQueue';
   import { bukaProfilAnggota } from '../../handlers/profile';
@@ -19,6 +20,7 @@
   };
   const onRefreshAudit = (e: MouseEvent) => { e.stopPropagation(); renderAuditLogList(); };
   const onSaveKasStart = (e: MouseEvent) => { e.stopPropagation(); saveKasStart(); };
+  const onSaveMonthlyFee = (e: MouseEvent) => { e.stopPropagation(); saveMonthlyFee(); };
   const onAddSkip = (e: MouseEvent) => { e.stopPropagation(); addSkippedMonth(); };
   const onViewProfil = (e: MouseEvent) => {
     e.stopPropagation();
@@ -220,9 +222,20 @@
           </div>
         </div>
 
-        <!-- Tab 3: Bulan Libur -->
+        <!-- Tab 3: Aturan Kas & Bulan Libur -->
         <div id="tab-master-skipped" class="tab-content" role="tabpanel" aria-labelledby="btn-master-tab-skipped">
           <div class="master-period-grid">
+            <div class="master-form-card master-period-card skip-month-body">
+              <div class="master-period-head">
+                <i class="ph-fill ph-coins" aria-hidden="true"></i>
+                <h3>Nominal Uang Kas / Bulan</h3>
+              </div>
+              <p class="master-skip-hint">Menentukan tarif iuran wajib bulanan per anggota (Rp1.000 – Rp100.000.000).</p>
+              <div class="skip-month-input-row">
+                <input type="text" inputmode="numeric" id="input-monthly-fee" name="input-monthly-fee" class="form-control flex-1" placeholder="Contoh: 10000" aria-label="Nominal Iuran Bulanan (Rp)" autocomplete="off" />
+                <button type="button" class="btn btn-primary admin-only" data-action="save-monthly-fee" onclick={onSaveMonthlyFee}><i class="ph-bold ph-check" aria-hidden="true"></i><span>Simpan</span></button>
+              </div>
+            </div>
             <div class="master-form-card master-period-card skip-month-body">
               <div class="master-period-head">
                 <i class="ph-fill ph-calendar-check" aria-hidden="true"></i>

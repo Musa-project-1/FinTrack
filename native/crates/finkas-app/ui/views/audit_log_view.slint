@@ -1,11 +1,11 @@
-import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../tokens.slint";
 import { Icon } from "../icons.slint";
-import { KineticCard, SlidingPillBar } from "../motion.slint";
+import { FinkasInput, KineticCard, SlidingPillBar } from "../motion.slint";
 import { AuditLogItem } from "types.slint";
 
 export component AuditLogView inherits VerticalLayout {
     in property <bool> cascade-entered: true;
+    in property <bool> is-desktop: true;
     in property <bool> is-super-admin: false;
     in property <bool> is-loading: false;
     in property <string> active-group-name: "";
@@ -17,13 +17,14 @@ export component AuditLogView inherits VerticalLayout {
     callback category-changed(int);
     callback search-changed(string);
 
-    spacing: 14px;
+    spacing: 16px;
+    alignment: start;
 
     if !root.is-super-admin : KineticCard {
         entered: root.cascade-entered;
         stagger-index: 0;
         VerticalLayout {
-            padding: 32px;
+            padding: root.is-desktop ? 36px : 24px;
             spacing: 12px;
             alignment: center;
             Rectangle {
@@ -32,8 +33,7 @@ export component AuditLogView inherits VerticalLayout {
                 height: 52px;
                 border-radius: 14px;
                 background: Theme.warning-bg;
-                border-width: 1px;
-                border-color: Theme.warning-border;
+                border-width: 0px;
                 Icon {
                     x: 14px;
                     y: 14px;
@@ -44,8 +44,10 @@ export component AuditLogView inherits VerticalLayout {
             }
             Text {
                 text: "Khusus Super Admin";
+                font-family: Theme.font-display;
                 font-size: 17px;
-                font-weight: 800;
+                font-weight: 700;
+                letter-spacing: -0.2px;
                 color: Theme.text-main;
                 horizontal-alignment: center;
             }
@@ -60,25 +62,28 @@ export component AuditLogView inherits VerticalLayout {
     }
 
     if root.is-super-admin : VerticalLayout {
-        spacing: 14px;
+        spacing: 16px;
 
         KineticCard {
             entered: root.cascade-entered;
             stagger-index: 0;
             VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
+                padding: root.is-desktop ? 20px : 14px;
+                spacing: 14px;
 
-                HorizontalLayout {
+                if root.is-desktop : HorizontalLayout {
                     spacing: 10px;
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 2px;
+                        spacing: 3px;
                         Text {
                             text: "Log Audit — " + root.active-group-name;
-                            font-size: 17px;
-                            font-weight: 800;
+                            font-family: Theme.font-display;
+                            font-size: 18px;
+                            font-weight: 700;
+                            letter-spacing: -0.3px;
                             color: Theme.text-main;
+                            overflow: elide;
                         }
                         Text {
                             text: root.rows.length + " entri ditampilkan · Waktu tercatat dalam zona WIB";
@@ -87,27 +92,31 @@ export component AuditLogView inherits VerticalLayout {
                         }
                     }
 
-                    LineEdit {
-                        width: 220px;
-                        height: 34px;
+                    FinkasInput {
+                        horizontal-stretch: 0;
+                        width: 232px;
+                        input-height: 34px;
+                        leading-icon: "search";
+                        clearable: true;
                         placeholder-text: "Cari aksi atau detail...";
                         text <=> root.search-query;
                         edited(t) => { root.search-changed(t); }
                     }
 
                     Rectangle {
+                        horizontal-stretch: 0;
                         height: 34px;
-                        border-radius: Theme.r-lg;
+                        border-radius: 10px;
                         background: r-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
-                        border-width: 1px;
-                        border-color: Theme.border;
+                        border-width: 0px;
+                        animate background { duration: Theme.t-fast; }
                         HorizontalLayout {
                             padding-left: 12px; padding-right: 12px; spacing: 6px;
                             Icon { y: 10px; name: "sync"; size: 14px; tint: Theme.text-main; }
                             Text {
                                 text: root.is-loading ? "Memuat..." : "Muat Ulang";
                                 font-size: 12px;
-                                font-weight: 700;
+                                font-weight: 600;
                                 color: Theme.text-main;
                                 vertical-alignment: center;
                             }
@@ -119,15 +128,64 @@ export component AuditLogView inherits VerticalLayout {
                     }
                 }
 
+                if !root.is-desktop : VerticalLayout {
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                text: "Log Audit";
+                                font-family: Theme.font-display;
+                                font-size: 15px;
+                                font-weight: 700;
+                                letter-spacing: -0.2px;
+                                color: Theme.text-main;
+                            }
+                            Text {
+                                text: root.rows.length + " entri · zona WIB";
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 34px;
+                            width: 34px;
+                            border-radius: 10px;
+                            background: mr-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                            border-width: 0px;
+                            Icon { x: 10px; y: 10px; name: "sync"; size: 14px; tint: Theme.text-main; }
+                            mr-ta := TouchArea { mouse-cursor: pointer; clicked => { root.refresh-audit(); } }
+                        }
+                    }
+                    FinkasInput {
+                        input-height: 36px;
+                        leading-icon: "search";
+                        clearable: true;
+                        placeholder-text: "Cari aksi atau detail...";
+                        text <=> root.search-query;
+                        edited(t) => { root.search-changed(t); }
+                    }
+                }
+
                 SlidingPillBar {
                     active-index <=> root.category-filter;
-                    item-min-width: 96px;
-                    items: [
+                    item-min-width: root.is-desktop ? 96px : 54px;
+                    bar-height: 34px;
+                    items: root.is-desktop ? [
                         { label: "Semua", icon: "" },
                         { label: "Transaksi", icon: "history" },
                         { label: "Data Master", icon: "users" },
                         { label: "Keamanan & Akses", icon: "shield" },
                         { label: "Grup & Backup", icon: "cloud" },
+                    ] : [
+                        { label: "Semua", icon: "" },
+                        { label: "Trx", icon: "" },
+                        { label: "Master", icon: "" },
+                        { label: "Akses", icon: "" },
+                        { label: "Grup", icon: "" },
                     ];
                     selected(idx) => { root.category-changed(idx); }
                 }
@@ -138,69 +196,137 @@ export component AuditLogView inherits VerticalLayout {
             entered: root.cascade-entered;
             stagger-index: 1;
             VerticalLayout {
-                padding: 16px;
+                padding: root.is-desktop ? 20px : 14px;
                 spacing: 8px;
 
                 if root.rows.length == 0 : VerticalLayout {
-                    padding: 20px;
-                    spacing: 6px;
+                    padding: 28px;
+                    spacing: 10px;
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 46px;
+                            height: 46px;
+                            border-radius: 14px;
+                            background: Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.6);
+                            Icon {
+                                x: 12px;
+                                y: 12px;
+                                name: "shield";
+                                size: 22px;
+                                tint: Theme.text-muted;
+                            }
+                        }
+                    }
                     Text {
-                        text: root.is-loading ? "Memuat catatan audit dari server..." : "Tidak ada entri log audit yang cocok.";
-                        font-size: 13px;
-                        font-weight: 600;
+                        text: root.is-loading ? "Memuat catatan audit..." : "Tidak ada entri log audit yang cocok";
+                        font-family: Theme.font-display;
+                        font-size: 14.5px;
+                        font-weight: 700;
+                        color: Theme.text-main;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.is-loading
+                            ? "Sedang mengambil riwayat aktivitas keamanan dari server."
+                            : "Ubah filter kategori atau muat ulang untuk memeriksa catatan terbaru.";
+                        font-size: 12px;
                         color: Theme.text-muted;
                         horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if !root.is-loading : HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 8px;
+                            background: au-rf.has-hover ? Theme.surface-3 : Theme.surface-2;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.6);
+                            animate background { duration: Theme.t-fast; }
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 6px;
+                                alignment: center;
+                                Icon { y: 9px; name: "sync"; size: 13px; tint: Theme.text-main; }
+                                Text {
+                                    text: "Muat Ulang";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-main;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            au-rf := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.refresh-audit(); }
+                            }
+                        }
                     }
                 }
 
                 for row in root.rows : Rectangle {
-                    border-radius: Theme.r-lg;
-                    background: Theme.surface-2;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                    border-radius: 12px;
+                    background: row-ta.has-hover ? Theme.surface-3.with-alpha(0.5) : Theme.surface-2;
+                    border-width: 0px;
+                    animate background { duration: Theme.t-fast; }
+
+                    row-ta := TouchArea { /* hover tint only */ }
+
                     VerticalLayout {
-                        padding: 12px;
+                        padding: 13px;
                         spacing: 5px;
                         HorizontalLayout {
                             spacing: 8px;
                             Rectangle {
+                                horizontal-stretch: 0;
                                 height: 21px;
                                 border-radius: Theme.r-pill;
                                 background: row.category == 3 ? Theme.warning-bg
                                     : row.category == 4 ? Theme.accent-tint
                                     : Theme.income-bg;
-                                border-width: 1px;
-                                border-color: row.category == 3 ? Theme.warning-border
-                                    : row.category == 4 ? Theme.accent-border
-                                    : Theme.income-border;
+                                border-width: 0px;
                                 HorizontalLayout {
                                     padding-left: 8px; padding-right: 8px;
                                     Text {
                                         text: row.badge-label;
                                         font-size: 10.5px;
-                                        font-weight: 700;
+                                        font-weight: 600;
                                         color: row.category == 3 ? Theme.warning
-                                            : row.category == 4 ? Theme.nav-brand-ink
+                                            : row.category == 4 ? Theme.accent-strong
                                             : Theme.income-strong;
                                         vertical-alignment: center;
                                     }
                                 }
                             }
                             Text {
+                                horizontal-stretch: 1;
                                 text: row.aksi;
                                 font-size: 12.5px;
-                                font-weight: 700;
+                                font-weight: 600;
                                 color: Theme.text-main;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
-                            Rectangle { horizontal-stretch: 1; }
-                            Text {
+                            if root.is-desktop : Text {
+                                horizontal-stretch: 0;
                                 text: row.timestamp;
                                 font-family: Theme.font-mono;
-                                font-size: 11px;
+                                font-size: 11.5px;
                                 color: Theme.text-faint;
                                 vertical-alignment: center;
                             }
+                        }
+                        if !root.is-desktop : Text {
+                            text: row.timestamp;
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            color: Theme.text-faint;
                         }
                         if row.detail != "" : Text {
                             text: row.detail;

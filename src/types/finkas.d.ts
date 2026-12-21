@@ -57,6 +57,7 @@ export interface PaymentAccount {
 export interface GroupSettings {
   skippedMonths: string[];
   kasStart: string;
+  monthlyFee?: number;
   paymentAccount?: PaymentAccount | null;
 }
 
@@ -143,6 +144,7 @@ export interface MutationFields {
   idTransaksi?: string;
   skippedMonths?: string[];
   kasStart?: string;
+  monthlyFee?: number;
 }
 
 export type MutationData = MutationFields & (Transaksi | { ID_Transaksi?: undefined });

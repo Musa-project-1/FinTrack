@@ -123,6 +123,7 @@ pub struct AppPreferences {
     pub reduced_motion: bool,
     pub ambient_enabled: bool,
     pub kasi_visible: bool,
+    pub low_ram_mode: bool,
     pub last_group_id: String,
     pub sidebar_collapsed: bool,
     pub window_width: u32,
@@ -141,6 +142,7 @@ impl Default for AppPreferences {
             reduced_motion: false,
             ambient_enabled: true,
             kasi_visible: true,
+            low_ram_mode: false,
             last_group_id: String::new(),
             sidebar_collapsed: false,
             window_width: DEFAULT_WINDOW_WIDTH,
@@ -715,6 +717,7 @@ mod tests {
             reduced_motion: false,
             ambient_enabled: false,
             kasi_visible: false,
+            low_ram_mode: true,
             last_group_id: "rt_04".to_owned(),
             sidebar_collapsed: true,
             window_width: 200,
@@ -730,6 +733,7 @@ mod tests {
         assert!(loaded.auto_privacy_blur);
         assert!(!loaded.ambient_enabled);
         assert!(!loaded.kasi_visible);
+        assert!(loaded.low_ram_mode);
         assert_eq!(loaded.last_group_id, "rt_04");
         assert!(loaded.sidebar_collapsed);
         assert_eq!(loaded.window_width, WINDOW_MIN_WIDTH);

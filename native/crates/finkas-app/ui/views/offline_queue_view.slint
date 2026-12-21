@@ -5,6 +5,7 @@ import { OfflineQueueItem } from "types.slint";
 
 export component OfflineQueueView inherits VerticalLayout {
     in property <bool> cascade-entered: true;
+    in property <bool> is-desktop: true;
     in property <bool> is-online: true;
     in property <bool> is-admin: false;
     in property <bool> is-syncing: false;
@@ -17,46 +18,52 @@ export component OfflineQueueView inherits VerticalLayout {
     callback sync-now();
     callback delete-item(int);
 
-    spacing: 14px;
+    spacing: 16px;
+    alignment: start;
 
     // ── Header & Isolation Summary ────────────────────────────────────────────
     KineticCard {
         entered: root.cascade-entered;
         stagger-index: 0;
         VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
+            padding: root.is-desktop ? 20px : 14px;
+            spacing: 14px;
 
-            HorizontalLayout {
+            if root.is-desktop : HorizontalLayout {
                 spacing: 10px;
                 VerticalLayout {
                     horizontal-stretch: 1;
-                    spacing: 2px;
+                    spacing: 3px;
                     HorizontalLayout {
                         spacing: 8px;
+                        alignment: start;
                         Text {
                             text: "Antrean Offline — " + root.active-group-name;
-                            font-size: 17px;
-                            font-weight: 800;
+                            font-family: Theme.font-display;
+                            font-size: 18px;
+                            font-weight: 700;
+                            letter-spacing: -0.3px;
                             color: Theme.text-main;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
                         Rectangle {
+                            horizontal-stretch: 0;
                             height: 22px;
+                            y: 1px;
                             border-radius: Theme.r-pill;
                             background: root.is-online ? Theme.income-bg : Theme.warning-bg;
-                            border-width: 1px;
-                            border-color: root.is-online ? Theme.income-border : Theme.warning-border;
+                            border-width: 0px;
                             HorizontalLayout {
-                                padding-left: 8px; padding-right: 8px; spacing: 5px;
+                                padding-left: 9px; padding-right: 9px; spacing: 5px;
                                 Rectangle {
-                                    y: 7px; width: 6px; height: 6px; border-radius: 3px;
+                                    y: 8px; width: 6px; height: 6px; border-radius: 3px;
                                     background: root.is-online ? Theme.income : Theme.warning;
                                 }
                                 Text {
                                     text: root.is-online ? "Online" : "Offline";
                                     font-size: 10.5px;
-                                    font-weight: 700;
+                                    font-weight: 600;
                                     color: root.is-online ? Theme.income-strong : Theme.warning;
                                     vertical-alignment: center;
                                 }
@@ -71,15 +78,16 @@ export component OfflineQueueView inherits VerticalLayout {
                 }
 
                 Rectangle {
+                    horizontal-stretch: 0;
                     height: 34px;
-                    border-radius: Theme.r-lg;
+                    border-radius: 10px;
                     background: ref-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                    border-width: 0px;
+                    animate background { duration: Theme.t-fast; }
                     HorizontalLayout {
                         padding-left: 12px; padding-right: 12px; spacing: 6px;
                         Icon { y: 10px; name: "sync"; size: 14px; tint: Theme.text-main; }
-                        Text { text: "Muat Ulang"; font-size: 12px; font-weight: 700; color: Theme.text-main; vertical-alignment: center; }
+                        Text { text: "Muat Ulang"; font-size: 12px; font-weight: 600; color: Theme.text-main; vertical-alignment: center; }
                     }
                     ref-ta := TouchArea {
                         mouse-cursor: pointer;
@@ -88,16 +96,15 @@ export component OfflineQueueView inherits VerticalLayout {
                 }
 
                 Rectangle {
+                    horizontal-stretch: 0;
                     height: 34px;
-                    border-radius: Theme.r-lg;
+                    border-radius: 10px;
                     background: (root.is-admin && !root.is-syncing && root.items.length > 0)
                         ? (sync-ta.has-hover ? Theme.accent-strong : Theme.accent)
                         : Theme.surface-2;
-                    border-width: 1px;
-                    border-color: (root.is-admin && !root.is-syncing && root.items.length > 0)
-                        ? Theme.accent
-                        : Theme.border;
-                    opacity: (root.is-admin && !root.is-syncing && root.items.length > 0) ? 1.0 : 0.5;
+                    border-width: 0px;
+                    opacity: (root.is-admin && !root.is-syncing && root.items.length > 0) ? 1.0 : 0.48;
+                    animate background { duration: Theme.t-fast; }
                     HorizontalLayout {
                         padding-left: 13px; padding-right: 13px; spacing: 6px;
                         Icon {
@@ -109,7 +116,7 @@ export component OfflineQueueView inherits VerticalLayout {
                         Text {
                             text: root.is-syncing ? "Menyinkronkan..." : "Sinkronkan Sekarang";
                             font-size: 12px;
-                            font-weight: 700;
+                            font-weight: 600;
                             color: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent-ink : Theme.text-muted;
                             vertical-alignment: center;
                         }
@@ -122,59 +129,146 @@ export component OfflineQueueView inherits VerticalLayout {
                 }
             }
 
-            // Anonymous count chips for other groups & unscoped rows
+            if !root.is-desktop : VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Antrean Offline";
+                        font-family: Theme.font-display;
+                        font-size: 15px;
+                        font-weight: 700;
+                        letter-spacing: -0.2px;
+                        color: Theme.text-main;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        border-radius: Theme.r-pill;
+                        background: root.is-online ? Theme.income-bg : Theme.warning-bg;
+                        border-width: 0px;
+                        HorizontalLayout {
+                            padding-left: 9px; padding-right: 9px; spacing: 5px;
+                            Rectangle {
+                                y: 8px; width: 6px; height: 6px; border-radius: 3px;
+                                background: root.is-online ? Theme.income : Theme.warning;
+                            }
+                            Text {
+                                text: root.is-online ? "Online" : "Offline";
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                color: root.is-online ? Theme.income-strong : Theme.warning;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: "Mutasi terisolasi khusus untuk grup " + root.active-group-name + ".";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        height: 34px;
+                        border-radius: 10px;
+                        background: mref-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                        border-width: 0px;
+                        HorizontalLayout {
+                            padding-left: 11px; padding-right: 11px; spacing: 6px;
+                            Icon { y: 10px; name: "sync"; size: 14px; tint: Theme.text-main; }
+                            Text { text: "Muat Ulang"; font-size: 11.5px; font-weight: 600; color: Theme.text-main; vertical-alignment: center; }
+                        }
+                        mref-ta := TouchArea { mouse-cursor: pointer; clicked => { root.refresh-queue(); } }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        border-radius: 10px;
+                        background: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent : Theme.surface-2;
+                        border-width: 0px;
+                        opacity: (root.is-admin && !root.is-syncing && root.items.length > 0) ? 1.0 : 0.48;
+                        HorizontalLayout {
+                            alignment: center;
+                            padding-left: 10px; padding-right: 10px; spacing: 6px;
+                            Icon {
+                                y: 10px; name: "cloud"; size: 14px;
+                                tint: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent-ink : Theme.text-muted;
+                            }
+                            Text {
+                                text: root.is-syncing ? "Sinkronisasi..." : "Sinkronkan";
+                                font-size: 11.5px; font-weight: 600;
+                                color: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent-ink : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            enabled: root.is-admin && !root.is-syncing && root.items.length > 0;
+                            mouse-cursor: self.enabled ? pointer : default;
+                            clicked => { root.sync-now(); }
+                        }
+                    }
+                }
+            }
+
+            // Soft borderless anonymous count chips
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
                 Rectangle {
+                    horizontal-stretch: 0;
                     height: 26px;
                     border-radius: Theme.r-pill;
                     background: Theme.accent-tint;
-                    border-width: 1px;
-                    border-color: Theme.accent-border;
+                    border-width: 0px;
                     HorizontalLayout {
                         padding-left: 10px; padding-right: 10px;
                         Text {
                             text: "Grup aktif: " + root.items.length;
                             font-family: Theme.font-mono;
                             font-size: 11px;
-                            font-weight: 700;
-                            color: Theme.nav-brand-ink;
+                            font-weight: 600;
+                            color: Theme.accent-strong;
                             vertical-alignment: center;
                         }
                     }
                 }
                 Rectangle {
+                    horizontal-stretch: 0;
                     height: 26px;
                     border-radius: Theme.r-pill;
                     background: Theme.surface-2;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                    border-width: 0px;
                     HorizontalLayout {
                         padding-left: 10px; padding-right: 10px;
                         Text {
                             text: "Grup lain: " + root.other-group-count;
                             font-family: Theme.font-mono;
                             font-size: 11px;
-                            font-weight: 700;
+                            font-weight: 600;
                             color: Theme.text-muted;
                             vertical-alignment: center;
                         }
                     }
                 }
                 if root.unscoped-count > 0 : Rectangle {
+                    horizontal-stretch: 0;
                     height: 26px;
                     border-radius: Theme.r-pill;
                     background: Theme.warning-bg;
-                    border-width: 1px;
-                    border-color: Theme.warning-border;
+                    border-width: 0px;
                     HorizontalLayout {
                         padding-left: 10px; padding-right: 10px;
                         Text {
                             text: "Tanpa grup: " + root.unscoped-count;
                             font-family: Theme.font-mono;
                             font-size: 11px;
-                            font-weight: 700;
+                            font-weight: 600;
                             color: Theme.warning;
                             vertical-alignment: center;
                         }
@@ -189,55 +283,103 @@ export component OfflineQueueView inherits VerticalLayout {
         entered: root.cascade-entered;
         stagger-index: 1;
         VerticalLayout {
-            padding: 16px;
-            spacing: 10px;
+            padding: root.is-desktop ? 20px : 14px;
+            spacing: 8px;
 
             if root.items.length == 0 : VerticalLayout {
-                padding: 24px;
-                spacing: 8px;
+                padding: 28px;
+                spacing: 10px;
                 alignment: center;
-                Icon {
-                    x: (parent.width - self.width) / 2;
-                    name: "check";
-                    size: 28px;
-                    tint: Theme.income;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 46px;
+                        height: 46px;
+                        border-radius: 14px;
+                        background: Theme.income-bg;
+                        border-width: 1px;
+                        border-color: Theme.income-border;
+                        Icon {
+                            x: 12px;
+                            y: 12px;
+                            name: "check";
+                            size: 22px;
+                            tint: Theme.income-strong;
+                        }
+                    }
                 }
                 Text {
                     text: "Tidak ada antrean tertunda untuk grup ini";
-                    font-size: 14px;
+                    font-family: Theme.font-display;
+                    font-size: 14.5px;
                     font-weight: 700;
                     color: Theme.text-main;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
                 Text {
                     text: "Seluruh mutasi pada grup aktif sudah tersinkronisasi dengan server.";
                     font-size: 12px;
                     color: Theme.text-muted;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 8px;
+                        background: oq-rf.has-hover ? Theme.surface-3 : Theme.surface-2;
+                        border-width: 1px;
+                        border-color: Theme.border.with-alpha(0.6);
+                        animate background { duration: Theme.t-fast; }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+                            Icon { y: 9px; name: "sync"; size: 13px; tint: Theme.text-main; }
+                            Text {
+                                text: "Sinkronkan / Muat Ulang";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: Theme.text-main;
+                                vertical-alignment: center;
+                            }
+                        }
+                        oq-rf := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.refresh-queue(); }
+                        }
+                    }
                 }
             }
 
             for item in root.items : Rectangle {
-                border-radius: Theme.r-lg;
-                background: Theme.surface-2;
-                border-width: 1px;
-                border-color: Theme.border;
+                border-radius: 12px;
+                background: row-ta.has-hover ? Theme.surface-3.with-alpha(0.5) : Theme.surface-2;
+                border-width: 0px;
+                animate background { duration: Theme.t-fast; }
+
+                row-ta := TouchArea { /* hover tint only */ }
+
                 HorizontalLayout {
-                    padding: 12px;
+                    padding: 13px;
                     spacing: 12px;
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 3px;
+                        spacing: 4px;
                         HorizontalLayout {
                             spacing: 8px;
+                            alignment: start;
                             Rectangle {
+                                horizontal-stretch: 0;
                                 height: 21px;
-                                border-radius: Theme.r-sm;
+                                border-radius: 6px;
                                 background: Theme.warning-bg;
-                                border-width: 1px;
-                                border-color: Theme.warning-border;
+                                border-width: 0px;
                                 HorizontalLayout {
-                                    padding-left: 7px; padding-right: 7px;
+                                    padding-left: 8px; padding-right: 8px;
                                     Text {
                                         text: item.action-label;
                                         font-size: 10.5px;
@@ -254,7 +396,7 @@ export component OfflineQueueView inherits VerticalLayout {
                                 color: Theme.text-faint;
                                 vertical-alignment: center;
                             }
-                            if item.operation-tag != "" : Text {
+                            if root.is-desktop && item.operation-tag != "" : Text {
                                 text: "#" + item.operation-tag;
                                 font-family: Theme.font-mono;
                                 font-size: 10.5px;
@@ -272,16 +414,17 @@ export component OfflineQueueView inherits VerticalLayout {
                     }
 
                     if root.is-admin : Rectangle {
+                        horizontal-stretch: 0;
                         y: (parent.height - self.height) / 2;
                         height: 30px;
-                        border-radius: Theme.r-md;
-                        background: del-ta.has-hover ? Theme.danger-bg.darker(0.05) : Theme.danger-bg;
-                        border-width: 1px;
-                        border-color: Theme.danger-border;
+                        border-radius: 8px;
+                        background: del-ta.has-hover ? Theme.danger-bg.darker(0.06) : Theme.danger-bg;
+                        border-width: 0px;
+                        animate background { duration: Theme.t-fast; }
                         HorizontalLayout {
                             padding-left: 10px; padding-right: 10px; spacing: 5px;
                             Icon { y: 8px; name: "trash"; size: 13px; tint: Theme.danger; }
-                            Text { text: "Hapus"; font-size: 11.5px; font-weight: 700; color: Theme.danger; vertical-alignment: center; }
+                            if root.is-desktop : Text { text: "Hapus"; font-size: 11.5px; font-weight: 600; color: Theme.danger; vertical-alignment: center; }
                         }
                         del-ta := TouchArea {
                             mouse-cursor: pointer;

@@ -30,6 +30,34 @@ export const OFFLINE_STORE_NAME = 'offline-transactions';
 
 /** Default monthly contribution amount (Rp) */
 export const DEFAULT_MONTHLY_FEE = 10000;
+export const MIN_MONTHLY_FEE = 1000;
+export const MAX_MONTHLY_FEE = 100_000_000;
+
+/** Safely normalize a stored monthly fee with legacy fallback to DEFAULT_MONTHLY_FEE. */
+export const resolveMonthlyFee = (raw: unknown): number => {
+  const n = typeof raw === 'number' ? raw : (typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN);
+  return Number.isSafeInteger(n) && n >= MIN_MONTHLY_FEE && n <= MAX_MONTHLY_FEE ? n : DEFAULT_MONTHLY_FEE;
+};
+
+/** Strictly validate an integer monthly fee for writes (`1.000` – `100.000.000`). */
+export const parseMonthlyFeeInput = (raw: unknown): { value: number } | { error: string } => {
+  let n: number;
+  if (typeof raw === 'number') {
+    n = raw;
+  } else if (typeof raw === 'string') {
+    const cleaned = raw.trim().replace(/^rp\.?\s*/i, '').replace(/\s+/g, '');
+    if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(cleaned)) {
+      return { error: 'Nominal iuran bulanan harus berupa angka bulat positif.' };
+    }
+    n = Number(cleaned.replace(/\./g, ''));
+  } else {
+    return { error: 'Nominal iuran bulanan harus berupa angka bulat positif.' };
+  }
+  if (!Number.isSafeInteger(n) || n < MIN_MONTHLY_FEE || n > MAX_MONTHLY_FEE) {
+    return { error: 'Nominal iuran bulanan harus antara Rp1.000 hingga Rp100.000.000.' };
+  }
+  return { value: n };
+};
 
 /** Newest ledger row first. Invalid timestamps sort last, never to the top. */
 export const byNewestTimestamp = (a: {Timestamp?: string}, b: {Timestamp?: string}) => {

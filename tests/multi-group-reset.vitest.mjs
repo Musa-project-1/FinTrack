@@ -15,9 +15,9 @@ const member = { ID_Anggota: 'A1', Nama_Anggota: 'From A', Status_Aktif: 'Aktif'
 const ledger = {
   anggota: [member], kategori: [{ ID_Kategori: 'K1', Nama_Kategori: 'A' }],
   transaksi: [{ ID_Transaksi: 'T1', ID_Anggota: 'A1', Nominal: 500, Tipe_Arus: 'Masuk', Timestamp: '2025-01-02' }],
-  skippedMonths: ['02-2025'], kasStart: '01-2025', paymentAccount: { bankName: 'A' }
+  skippedMonths: ['02-2025'], kasStart: '01-2025', monthlyFee: 10000, paymentAccount: { bankName: 'A' }
 };
-const emptyLedger = { anggota: [], kategori: [], transaksi: [], skippedMonths: [], kasStart: '', paymentAccount: null };
+const emptyLedger = { anggota: [], kategori: [], transaksi: [], skippedMonths: [], kasStart: '', monthlyFee: 10000, paymentAccount: null };
 const byId = id => document.getElementById(id);
 function installDom(t, html = '') {
   const dom = new JSDOM(html, { url: 'https://example.test' });

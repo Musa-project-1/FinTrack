@@ -1,9 +1,19 @@
-import "../assets/fonts/PlusJakartaSans.ttf";
-import "../assets/fonts/JetBrainsMono.ttf";
+import "../assets/fonts/BricolageGrotesque-Regular.otf";
+import "../assets/fonts/BricolageGrotesque-Medium.otf";
+import "../assets/fonts/BricolageGrotesque-SemiBold.otf";
+import "../assets/fonts/BricolageGrotesque-Bold.otf";
+import "../assets/fonts/IBMPlexSans-Regular.otf";
+import "../assets/fonts/IBMPlexSans-Medium.otf";
+import "../assets/fonts/IBMPlexSans-SemiBold.otf";
+import "../assets/fonts/IBMPlexSans-Bold.otf";
+import "../assets/fonts/GeistMono-Regular.otf";
+import "../assets/fonts/GeistMono-Medium.otf";
+import "../assets/fonts/GeistMono-SemiBold.otf";
+import "../assets/fonts/GeistMono-Bold.otf";
 
 export global Theme {
     // ── Reactive inputs ───────────────────────────────────────────────────────
-    // 0 = cobalt (default), 1 = terracotta, 2 = charcoal, 3 = indigo
+    // 0 = Cobalt Anchor (default), 1 = Warm Emerald, 2 = Obsidian Card, 3 = Indigo Pulse
     in-out property <int> palette-index: 0;
     in-out property <bool> dark-mode: false;
     in-out property <bool> privacy-mode: false;
@@ -14,11 +24,12 @@ export global Theme {
     in-out property <float> anim-tick: 0.0;
 
     // ── Typography families ───────────────────────────────────────────────────
-    out property <string> font-sans: "Plus Jakarta Sans";
-    out property <string> font-mono: "JetBrains Mono";
+    out property <string> font-display: "Bricolage Grotesque";
+    out property <string> font-sans: "IBM Plex Sans";
+    out property <string> font-mono: "Geist Mono";
 
     // ── Typography scale ──────────────────────────────────────────────────────
-    out property <length> text-hero: 32px;
+    out property <length> text-hero: 34px;
     out property <length> text-title: 22px;
     out property <length> text-heading: 18px;
     out property <length> text-body: 14px;
@@ -48,90 +59,186 @@ export global Theme {
     out property <length> sp-18: 72px;
 
     // ── Transition durations (respect reduced-motion) ─────────────────────────
-    out property <duration> t-fast: reduced-motion ? 0ms : 150ms;
-    out property <duration> t-color: reduced-motion ? 0ms : 220ms;
-    out property <duration> t-tab: reduced-motion ? 0ms : 280ms;
-    out property <duration> t-base: reduced-motion ? 0ms : 320ms;
-    out property <duration> t-glider: reduced-motion ? 0ms : 420ms;
-    out property <duration> t-enter: reduced-motion ? 0ms : 440ms;
-    out property <duration> t-odo: reduced-motion ? 0ms : 680ms;
+    out property <duration> t-fast: reduced-motion ? 0ms : 110ms;
+    out property <duration> t-color: reduced-motion ? 0ms : 150ms;
+    out property <duration> t-tab: reduced-motion ? 0ms : 210ms;
+    out property <duration> t-base: reduced-motion ? 0ms : 240ms;
+    out property <duration> t-glider: reduced-motion ? 0ms : 300ms;
+    out property <duration> t-enter: reduced-motion ? 0ms : 260ms;
+    out property <duration> t-odo: reduced-motion ? 0ms : 420ms;
 
     // ── Core palette colors (4 palettes × Light / Dark) ───────────────────────
     out property <color> bg: dark-mode
-        ? (palette-index == 1 ? #100E0D : palette-index == 2 ? #0B0C10 : palette-index == 3 ? #0C0B14 : #080D16)
-        : (palette-index == 1 ? #FAF8F6 : palette-index == 2 ? #F7F7F9 : palette-index == 3 ? #F6F6FB : #F4F7FB);
+        ? (palette-index == 1 ? #101512 : palette-index == 2 ? #0D0F15 : palette-index == 3 ? #0C0C1A : #0B111E)
+        : (palette-index == 1 ? #F5F2EB : palette-index == 2 ? #E7ECF3 : palette-index == 3 ? #EEEFF7 : #EAEFF5);
 
     out property <color> surface: dark-mode
-        ? (palette-index == 1 ? #181514 : palette-index == 2 ? #13151C : palette-index == 3 ? #141222 : #101726)
-        : (palette-index == 1 ? #FEFDFB : palette-index == 2 ? #FCFCFD : palette-index == 3 ? #FCFCFE : #FAFCFE);
+        ? (palette-index == 1 ? #171F1B : palette-index == 2 ? #151822 : palette-index == 3 ? #141429 : #11192B)
+        : #FFFFFF;
 
     out property <color> surface-translucent: dark-mode
-        ? (palette-index == 1 ? rgba(24, 21, 20, 0.92) : palette-index == 2 ? rgba(19, 21, 28, 0.92) : palette-index == 3 ? rgba(20, 18, 34, 0.92) : rgba(16, 23, 38, 0.92))
-        : (palette-index == 1 ? rgba(254, 253, 251, 0.94) : palette-index == 2 ? rgba(252, 252, 253, 0.94) : palette-index == 3 ? rgba(252, 252, 254, 0.94) : rgba(250, 252, 254, 0.94));
+        ? (palette-index == 1 ? rgba(18, 24, 21, 0.94) : palette-index == 2 ? rgba(17, 20, 28, 0.94) : palette-index == 3 ? rgba(16, 16, 34, 0.94) : rgba(13, 20, 36, 0.94))
+        : (palette-index == 1 ? rgba(250, 248, 243, 0.95) : palette-index == 2 ? rgba(248, 250, 252, 0.95) : palette-index == 3 ? rgba(252, 252, 255, 0.95) : rgba(255, 255, 255, 0.94));
 
     out property <color> surface-2: dark-mode
-        ? (palette-index == 1 ? #211D1B : palette-index == 2 ? #1B1E28 : palette-index == 3 ? #1D1A30 : #172136)
-        : (palette-index == 1 ? #F3EFEA : palette-index == 2 ? #EFEFF3 : palette-index == 3 ? #ECECFA : #EBF1F8);
+        ? (palette-index == 1 ? #1F2A24 : palette-index == 2 ? #1D212F : palette-index == 3 ? #1D1A36 : #172136)
+        : (palette-index == 1 ? #EFECE5 : palette-index == 2 ? #EDF1F7 : palette-index == 3 ? #EBEBF7 : #EDF2F7);
 
     out property <color> surface-3: dark-mode
-        ? (palette-index == 1 ? #2B2522 : palette-index == 2 ? #252937 : palette-index == 3 ? #282442 : #202E4A)
-        : (palette-index == 1 ? #E8E2DA : palette-index == 2 ? #E4E4EA : palette-index == 3 ? #E0E0F5 : #DCE6F2);
+        ? (palette-index == 1 ? #2A3830 : palette-index == 2 ? #272D3F : palette-index == 3 ? #29254A : #202E4A)
+        : (palette-index == 1 ? #E3DDD2 : palette-index == 2 ? #DCE3EE : palette-index == 3 ? #DDDDF2 : #DDE5F0);
 
     out property <color> border: dark-mode
-        ? (palette-index == 1 ? #2E2825 : palette-index == 2 ? #262A38 : palette-index == 3 ? #2A2644 : #22304D)
-        : (palette-index == 1 ? #E4DDD4 : palette-index == 2 ? #DFDFE6 : palette-index == 3 ? #DCDCEE : #D5E0EE);
+        ? (palette-index == 1 ? #25332C : palette-index == 2 ? #242938 : palette-index == 3 ? #272448 : #1E2C47)
+        : (palette-index == 1 ? #E3DDD2 : palette-index == 2 ? #DCE3EE : palette-index == 3 ? #DDDDF0 : #DDE5F0);
 
     out property <color> border-strong: dark-mode
-        ? (palette-index == 1 ? #423934 : palette-index == 2 ? #393F54 : palette-index == 3 ? #3E3863 : #334770)
-        : (palette-index == 1 ? #CBC2B6 : palette-index == 2 ? #C4C4D0 : palette-index == 3 ? #BEBFE0 : #B4C6DF);
+        ? (palette-index == 1 ? #384D42 : palette-index == 2 ? #373E54 : palette-index == 3 ? #3C376B : #32466E)
+        : (palette-index == 1 ? #C8BFB0 : palette-index == 2 ? #B9C4D6 : palette-index == 3 ? #BEBFE0 : #BAC9DC);
 
     out property <color> text-main: dark-mode
-        ? (palette-index == 1 ? #F5F1EE : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #F3F1FC : #EEF4FC)
-        : (palette-index == 1 ? #181412 : palette-index == 2 ? #14151A : palette-index == 3 ? #141229 : #0B1526);
+        ? (palette-index == 1 ? #EFF5F1 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #F3F1FC : #EEF4FC)
+        : (palette-index == 1 ? #1C1917 : palette-index == 2 ? #0F172A : palette-index == 3 ? #141229 : #0F172A);
 
     out property <color> text-muted: dark-mode
-        ? (palette-index == 1 ? #A89E97 : palette-index == 2 ? #9BA0B5 : palette-index == 3 ? #A19CC2 : #93A6C4)
-        : (palette-index == 1 ? #635A54 : palette-index == 2 ? #5A5D6C : palette-index == 3 ? #565375 : #4B5C74);
+        ? (palette-index == 1 ? #99ABA1 : palette-index == 2 ? #9BA0B5 : palette-index == 3 ? #A19CC2 : #93A6C4)
+        : (palette-index == 1 ? #524B42 : palette-index == 2 ? #465166 : palette-index == 3 ? #565375 : #475569);
 
     out property <color> text-faint: dark-mode
-        ? (palette-index == 1 ? #8C817A : palette-index == 2 ? #7D839A : palette-index == 3 ? #847EA8 : #788CAE)
-        : (palette-index == 1 ? #766B64 : palette-index == 2 ? #707486 : palette-index == 3 ? #6D6A8E : #52637A);
+        ? (palette-index == 1 ? #8BA094 : palette-index == 2 ? #9096AE : palette-index == 3 ? #9791BE : #899DBF)
+        : (palette-index == 1 ? #625A50 : palette-index == 2 ? #556175 : palette-index == 3 ? #5B587A : #55647B);
 
     out property <color> accent: dark-mode
-        ? (palette-index == 1 ? #F97352 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #818CF8 : #60A5FA)
-        : (palette-index == 1 ? #C84628 : palette-index == 2 ? #181A20 : palette-index == 3 ? #4338CA : #0047E0);
+        ? (palette-index == 1 ? #34D399 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #818CF8 : #60A5FA)
+        : (palette-index == 1 ? #0B5D42 : palette-index == 2 ? #111827 : palette-index == 3 ? #4338CA : #1D4ED8);
 
     out property <color> accent-strong: dark-mode
-        ? (palette-index == 1 ? #FB8A6E : palette-index == 2 ? #DCE0EC : palette-index == 3 ? #A5B4FC : #93C5FD)
-        : (palette-index == 1 ? #AE3A1F : palette-index == 2 ? #2A2D37 : palette-index == 3 ? #3730A3 : #0039B8);
+        ? (palette-index == 1 ? #6EE7B7 : palette-index == 2 ? #DCE0EC : palette-index == 3 ? #A5B4FC : #93C5FD)
+        : (palette-index == 1 ? #064E3B : palette-index == 2 ? #0B0F19 : palette-index == 3 ? #3730A3 : #1E40AF);
 
     out property <color> accent-ink: dark-mode
-        ? (palette-index == 1 ? #1B0904 : palette-index == 2 ? #0E1016 : palette-index == 3 ? #100E24 : #051229)
-        : (palette-index == 1 ? #FEFBF9 : palette-index == 2 ? #F8F8FA : palette-index == 3 ? #F9F9FE : #F8FAFE);
+        ? (palette-index == 1 ? #042117 : palette-index == 2 ? #0D0F15 : palette-index == 3 ? #0E0D24 : #051229)
+        : #FFFFFF;
 
     out property <color> accent-tint: dark-mode
-        ? (palette-index == 1 ? rgba(249, 115, 82, 0.16) : palette-index == 2 ? rgba(242, 243, 248, 0.14) : palette-index == 3 ? rgba(129, 140, 248, 0.16) : rgba(59, 130, 246, 0.16))
-        : (palette-index == 1 ? #FDECE7 : palette-index == 2 ? #EBEBEF : palette-index == 3 ? #EAE8FF : #E6EEFF);
+        ? (palette-index == 1 ? rgba(16, 185, 129, 0.16) : palette-index == 2 ? rgba(242, 243, 248, 0.14) : palette-index == 3 ? rgba(129, 140, 248, 0.16) : rgba(59, 130, 246, 0.16))
+        : (palette-index == 1 ? #DDF5EA : palette-index == 2 ? #E8EDF4 : palette-index == 3 ? #EAE8FF : #E5EEFF);
 
     out property <color> accent-border: dark-mode
-        ? (palette-index == 1 ? rgba(251, 146, 120, 0.36) : palette-index == 2 ? rgba(242, 243, 248, 0.30) : palette-index == 3 ? rgba(129, 140, 248, 0.36) : rgba(96, 165, 250, 0.36))
-        : (palette-index == 1 ? #F5B7A6 : palette-index == 2 ? #C8C9D4 : palette-index == 3 ? #BCB8FF : #A8C5FF);
+        ? (palette-index == 1 ? rgba(52, 211, 153, 0.36) : palette-index == 2 ? rgba(242, 243, 248, 0.30) : palette-index == 3 ? rgba(129, 140, 248, 0.36) : rgba(96, 165, 250, 0.36))
+        : (palette-index == 1 ? #86D9B8 : palette-index == 2 ? #B9C4D6 : palette-index == 3 ? #BCB8FF : #A5C4FF);
 
+    // Semantic emerald income (separated from blue accent so Pemasukan & Lunas pop)
     out property <color> income: dark-mode
-        ? (palette-index == 1 ? #60A5FA : palette-index == 2 ? #60A5FA : palette-index == 3 ? #38BDF8 : #38BDF8)
-        : (palette-index == 1 ? #1D63DC : palette-index == 2 ? #2563EB : palette-index == 3 ? #0284C7 : #0284C7);
+        ? #34D399
+        : (palette-index == 1 ? #065F46 : #047857);
 
     out property <color> income-strong: dark-mode
-        ? (palette-index == 1 ? #93C5FD : palette-index == 2 ? #93C5FD : palette-index == 3 ? #7DD3FC : #7DD3FC)
-        : (palette-index == 1 ? #154EB4 : palette-index == 2 ? #1D4ED8 : palette-index == 3 ? #0369A1 : #0369A1);
+        ? #6EE7B7
+        : (palette-index == 1 ? #054E3A : #065F46);
 
     out property <color> income-bg: dark-mode
-        ? (palette-index == 1 ? rgba(59, 130, 246, 0.17) : palette-index == 2 ? rgba(96, 165, 250, 0.16) : palette-index == 3 ? rgba(56, 189, 248, 0.16) : rgba(56, 189, 248, 0.16))
-        : (palette-index == 1 ? #E8F1FF : palette-index == 2 ? #E6EEFF : palette-index == 3 ? #E0F2FE : #E0F2FE);
+        ? rgba(52, 211, 153, 0.16)
+        : (palette-index == 1 ? #D1FAE5 : #DCFCE7);
 
     out property <color> income-border: dark-mode
-        ? (palette-index == 1 ? rgba(96, 165, 250, 0.36) : palette-index == 2 ? rgba(96, 165, 250, 0.36) : palette-index == 3 ? rgba(56, 189, 248, 0.36) : rgba(56, 189, 248, 0.36))
-        : (palette-index == 1 ? #ACC8FA : palette-index == 2 ? #B2CCFF : palette-index == 3 ? #99D5FB : #93D5FD);
+        ? rgba(52, 211, 153, 0.36)
+        : (palette-index == 1 ? #6EE7B7 : #86EFAC);
+
+    // ── Dedicated Sidebar Tokens ──────────────────────────────────────────────
+    out property <color> sidebar-bg: dark-mode
+        ? (palette-index == 1 ? #0B0F0D : palette-index == 2 ? #08090D : palette-index == 3 ? #080814 : #080C15)
+        : (palette-index == 1 ? #EBE6DD : palette-index == 2 ? #F6F8FB : palette-index == 3 ? #111026 : #0C1424);
+
+    out property <color> sidebar-border: dark-mode
+        ? (palette-index == 1 ? #1E2822 : palette-index == 2 ? #1E2230 : palette-index == 3 ? #1F1D3D : #1A2438)
+        : (palette-index == 1 ? #DDD6C9 : palette-index == 2 ? #DCE3EE : palette-index == 3 ? #232146 : #1A2742);
+
+    out property <color> sidebar-text: dark-mode
+        ? (palette-index == 1 ? #EFF5F1 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #F3F1FC : #EEF4FC)
+        : (palette-index == 1 ? #1C1917 : palette-index == 2 ? #111827 : palette-index == 3 ? #F1F0FB : #F1F5F9);
+
+    out property <color> sidebar-muted: dark-mode
+        ? (palette-index == 1 ? #96A69D : palette-index == 2 ? #9BA0B5 : palette-index == 3 ? #A19CC2 : #8FA3C2)
+        : (palette-index == 1 ? #4F483F : palette-index == 2 ? #445066 : palette-index == 3 ? #A5A1CE : #9BB0CE);
+
+    out property <color> sidebar-faint: dark-mode
+        ? (palette-index == 1 ? #879C90 : palette-index == 2 ? #9096AE : palette-index == 3 ? #9893C2 : #859BBD)
+        : (palette-index == 1 ? #5A5248 : palette-index == 2 ? #525E73 : palette-index == 3 ? #9A95CA : #90A6C8);
+
+    out property <color> sidebar-hover: dark-mode
+        ? rgba(255, 255, 255, 0.07)
+        : (palette-index == 1 ? rgba(28, 25, 23, 0.06) : palette-index == 2 ? #EAEFF6 : palette-index == 3 ? rgba(255, 255, 255, 0.08) : rgba(255, 255, 255, 0.08));
+
+    out property <color> sidebar-active-bg: dark-mode
+        ? (palette-index == 1 ? rgba(16, 185, 129, 0.20) : palette-index == 2 ? rgba(242, 243, 248, 0.14) : palette-index == 3 ? rgba(129, 140, 248, 0.22) : rgba(59, 130, 246, 0.20))
+        : (palette-index == 1 ? #FFFFFF : palette-index == 2 ? #111827 : palette-index == 3 ? rgba(129, 140, 248, 0.24) : rgba(59, 130, 246, 0.22));
+
+    out property <color> sidebar-active-text: dark-mode
+        ? (palette-index == 1 ? #6EE7B7 : palette-index == 2 ? #FFFFFF : palette-index == 3 ? #C7D2FE : #93C5FD)
+        : (palette-index == 1 ? #0B5D42 : palette-index == 2 ? #FFFFFF : palette-index == 3 ? #C7D2FE : #93C5FD);
+
+    out property <color> sidebar-logo-bg: dark-mode
+        ? (palette-index == 1 ? rgba(16, 185, 129, 0.18) : palette-index == 2 ? rgba(242, 243, 248, 0.14) : palette-index == 3 ? rgba(129, 140, 248, 0.20) : rgba(59, 130, 246, 0.18))
+        : (palette-index == 1 ? #DFD8CB : palette-index == 2 ? #E7ECF3 : palette-index == 3 ? rgba(129, 140, 248, 0.24) : rgba(59, 130, 246, 0.22));
+
+    out property <color> sidebar-group-active-bg: dark-mode
+        ? (palette-index == 1 ? #16201B : palette-index == 2 ? #151822 : palette-index == 3 ? #15152E : #11192B)
+        : (palette-index == 1 ? #FFFFFF : palette-index == 2 ? #E4EAF3 : palette-index == 3 ? #1C1A3B : #131F36);
+
+    out property <color> sidebar-group-active-accent: dark-mode
+        ? sidebar-active-text
+        : (palette-index == 2 ? #111827 : sidebar-active-text);
+
+    out property <color> sidebar-badge-bg: dark-mode
+        ? warning-bg
+        : (palette-index == 1 ? #FFEDD5 : palette-index == 2 ? #FEF3C7 : palette-index == 3 ? rgba(251, 146, 60, 0.18) : rgba(251, 191, 36, 0.18));
+
+    out property <color> sidebar-badge-text: dark-mode
+        ? warning
+        : (palette-index == 1 ? #9A3412 : palette-index == 2 ? #92400E : palette-index == 3 ? #FDBA74 : #FBBF24);
+
+    // ── Dedicated Hero Treasury Card Tokens ───────────────────────────────────
+    out property <color> hero-grad-start: dark-mode
+        ? (palette-index == 1 ? #053326 : palette-index == 2 ? #151A28 : palette-index == 3 ? #1A2C6B : #10244D)
+        : (palette-index == 1 ? #052E22 : palette-index == 2 ? #0F121B : palette-index == 3 ? #162863 : #0D1B36);
+
+    out property <color> hero-grad-end: dark-mode
+        ? (palette-index == 1 ? #0A543B : palette-index == 2 ? #222B40 : palette-index == 3 ? #33299A : #1944B8)
+        : (palette-index == 1 ? #0A4E37 : palette-index == 2 ? #1B2233 : palette-index == 3 ? #372CA8 : #1740B0);
+
+    out property <color> hero-border: dark-mode
+        ? (palette-index == 1 ? rgba(52, 211, 153, 0.30) : palette-index == 2 ? rgba(148, 163, 184, 0.26) : palette-index == 3 ? rgba(129, 140, 248, 0.36) : rgba(96, 165, 250, 0.32))
+        : (palette-index == 1 ? rgba(255, 255, 255, 0.14) : palette-index == 2 ? rgba(96, 165, 250, 0.34) : palette-index == 3 ? rgba(165, 180, 252, 0.24) : rgba(255, 255, 255, 0.14));
+
+    out property <color> hero-glow: palette-index == 1 ? rgba(110, 231, 183, 0.18)
+        : palette-index == 2 ? rgba(56, 189, 248, 0.18)
+        : palette-index == 3 ? rgba(165, 180, 252, 0.20)
+        : rgba(96, 165, 250, 0.22);
+
+    out property <color> hero-shadow: dark-mode
+        ? (palette-index == 1 ? rgba(6, 78, 59, 0.32) : palette-index == 2 ? rgba(0, 0, 0, 0.45) : palette-index == 3 ? rgba(55, 48, 163, 0.36) : rgba(29, 78, 216, 0.32))
+        : (palette-index == 1 ? rgba(6, 55, 41, 0.24) : palette-index == 2 ? rgba(15, 23, 42, 0.26) : palette-index == 3 ? rgba(67, 56, 202, 0.26) : rgba(29, 78, 216, 0.24));
+
+    out property <color> hero-text: palette-index == 1 ? #FAF8F3 : #FFFFFF;
+
+    out property <color> hero-muted: palette-index == 1 ? rgba(214, 245, 227, 0.92)
+        : palette-index == 2 ? rgba(216, 226, 239, 0.92)
+        : palette-index == 3 ? rgba(224, 231, 255, 0.92)
+        : rgba(224, 236, 255, 0.92);
+
+    out property <color> hero-chip-bg: rgba(4, 12, 28, 0.36);
+
+    out property <color> hero-chip-text: palette-index == 1 ? #FEF08A
+        : palette-index == 2 ? #BAE6FD
+        : #86EFAC;
+
+    out property <color> hero-track: rgba(255, 255, 255, 0.18);
+
+    out property <color> hero-fill: palette-index == 1 ? #6EE7B7
+        : palette-index == 2 ? #38BDF8
+        : palette-index == 3 ? #34D399
+        : #34D399;
 
     out property <color> secondary: dark-mode
         ? (palette-index == 1 ? #22D3EE : palette-index == 2 ? #F472B6 : palette-index == 3 ? #E879F9 : #818CF8)
@@ -152,19 +259,19 @@ export global Theme {
 
     // Danger tokens (destructive actions & errors ONLY — NEVER outflow!)
     out property <color> danger: dark-mode ? #fb7185 : #be123c;
-    out property <color> danger-strong: dark-mode ? #fda4af : #be123c;
+    out property <color> danger-strong: dark-mode ? #fda4af : #9f1239;
     out property <color> danger-bg: dark-mode ? rgba(251, 113, 133, 0.14) : rgba(225, 29, 72, 0.10);
     out property <color> danger-border: dark-mode ? rgba(251, 113, 133, 0.32) : rgba(225, 29, 72, 0.28);
     out property <color> danger-ink: dark-mode ? #2b0a11 : #ffffff;
 
     // ── Hybrid Kinetic & Kasi Mascot accents ──────────────────────────────────
     out property <color> hybrid-brand: dark-mode
-        ? (palette-index == 1 ? #F97352 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #818CF8 : #3B82F6)
-        : (palette-index == 1 ? #E05A3A : palette-index == 2 ? #181A20 : palette-index == 3 ? #4338CA : #0052FF);
+        ? (palette-index == 1 ? #34D399 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #818CF8 : #3B82F6)
+        : (palette-index == 1 ? #0B5D42 : palette-index == 2 ? #111827 : palette-index == 3 ? #4338CA : #1D4ED8);
 
     out property <color> hybrid-paid: dark-mode
-        ? (palette-index == 1 ? #60A5FA : palette-index == 2 ? #60A5FA : palette-index == 3 ? #38BDF8 : #38BDF8)
-        : (palette-index == 1 ? #1D63DC : palette-index == 2 ? #2563EB : palette-index == 3 ? #0284C7 : #0284C7);
+        ? #34D399
+        : (palette-index == 1 ? #0B5D42 : #059669);
 
     out property <color> hybrid-spot: dark-mode
         ? (palette-index == 1 ? #22D3EE : palette-index == 2 ? #F472B6 : palette-index == 3 ? #E879F9 : #818CF8)
@@ -178,8 +285,8 @@ export global Theme {
 
     // ── Nav / Role-switcher brand ink ─────────────────────────────────────────
     out property <color> nav-brand-ink: dark-mode
-        ? (palette-index == 1 ? #FCA58E : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #A5B4FC : #93C5FD)
-        : (palette-index == 1 ? #A9351B : palette-index == 2 ? #181A20 : palette-index == 3 ? #3730A3 : #0040C9);
+        ? (palette-index == 1 ? #6EE7B7 : palette-index == 2 ? #F2F3F8 : palette-index == 3 ? #A5B4FC : #93C5FD)
+        : (palette-index == 1 ? #064E3B : palette-index == 2 ? #111827 : palette-index == 3 ? #3730A3 : #1E40AF);
 
     // ── Elevation shadows ─────────────────────────────────────────────────────
     out property <color> card-shadow: dark-mode ? rgba(0, 0, 0, 0.55) : rgba(11, 21, 38, 0.08);
@@ -194,9 +301,9 @@ export global Theme {
 
     // Helper: palette name in Indonesian/English
     pure public function palette-name(idx: int) -> string {
-        if (idx == 1) { return "Terracotta"; }
-        if (idx == 2) { return "Charcoal"; }
-        if (idx == 3) { return "Indigo"; }
-        return "Cobalt";
+        if (idx == 1) { return "Warm Emerald"; }
+        if (idx == 2) { return "Obsidian Card"; }
+        if (idx == 3) { return "Indigo Pulse"; }
+        return "Cobalt Anchor";
     }
 }

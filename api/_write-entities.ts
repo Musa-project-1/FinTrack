@@ -7,6 +7,7 @@
  * rejections and throw for infrastructure failures.
  */
 import type { FirestoreHeaders } from '../src/types/finkas.d.ts';
+import { parseMonthlyFeeInput } from '../src/svelte/core/config.ts';
 import { normalizePaymentAccount, validatePaymentAccount } from '../src/svelte/core/payment-account.ts';
 import { fsGet, fsPatch } from './_sa.ts';
 import {
@@ -89,6 +90,19 @@ export async function setKasStart(gid: string, payload: Payload, headers: Firest
   await fsPatch(settingsDoc(gid), { kasStart: raw }, headers, ['kasStart']);
   await writeAuditLog(gid, 'UBAH_AWAL_KAS', raw || '(dikosongkan)', headers);
   return ok('Awal mulai kas diperbarui.', { kasStart: raw });
+}
+
+/**
+ * Set the per-group monthly dues fee (in Rupiah, integer `1.000` – `100.000.000`).
+ * Stored on the settings document as `monthlyFee` so readGroupData returns it with zero extra read.
+ */
+export async function setMonthlyFee(gid: string, payload: Payload, headers: FirestoreHeaders) {
+  const parsed = parseMonthlyFeeInput(payload?.monthlyFee);
+  if ('error' in parsed) return fail(parsed.error);
+  const monthlyFee = parsed.value;
+  await fsPatch(settingsDoc(gid), { monthlyFee }, headers, ['monthlyFee']);
+  await writeAuditLog(gid, 'UBAH_NOMINAL_KAS', `Rp${monthlyFee.toLocaleString('id-ID')}/bulan`, headers);
+  return ok('Nominal iuran bulanan diperbarui.', { monthlyFee });
 }
 
 export async function setPaymentAccount(gid: string, payload: Payload, headers: FirestoreHeaders) {

@@ -17,6 +17,7 @@ const QUEUE_SPECS: Record<string, [label: string, tone: string, icon: string]> =
   addSkippedMonth: ['Bulan Libur +', 'warning', 'ph-calendar-x'],
   removeSkippedMonth: ['Bulan Libur -', 'warning', 'ph-calendar-check'],
   setKasStart: ['Mulai Kas', 'warning', 'ph-calendar'],
+  setMonthlyFee: ['Nominal Kas', 'warning', 'ph-coins'],
   catatAktivitas: ['Catat Aktivitas', 'neutral', 'ph-activity']
 };
 

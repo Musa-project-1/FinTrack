@@ -8,6 +8,7 @@ const LOCAL_ASSETS = [
   '404.html',
   'privacy.html',
   'offline.html',
+  'native-auth.html',
   'css/onboarding-scoped.css',
   'style.css',
   'src/workspace-boot-theme.js',
@@ -43,7 +44,8 @@ const LOCAL_ASSETS = [
   'fonts/phosphor/thin/Phosphor-Thin.woff2',
   'src/sw-register.js',
   'src/pages/onboarding-boot-theme.js',
-  'src/pages/offline.js'
+  'src/pages/offline.js',
+  'src/pages/native-auth.js'
 ];
 
 const OPTIONAL_ASSETS = [
@@ -136,6 +138,7 @@ function cacheNetworkResponse(event, cacheKey, network) {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (isApiRequest(url)) return;
+  if (url.origin === location.origin && /^\/+(?:native-auth(?:\.html)?|src\/pages\/native-auth\.js)$/i.test(url.pathname)) return;
   if (event.request.method !== 'GET') return;
 
   if (url.origin === location.origin) {

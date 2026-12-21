@@ -173,7 +173,7 @@ test('SEC-08: exitGroup and logoutAdminAction purge finkas_cache*/finkas_spotlig
   assert.equal(localStorage.getItem('finkas_spotlight:grp-a'), null);
   assert.equal(sdk.getActiveGroupId(), '');
   assert.deepEqual(sdk.getState(), {
-    anggota: [], kategori: [], transaksi: [], skippedMonths: [], kasStart: '', paymentAccount: null
+    anggota: [], kategori: [], transaksi: [], skippedMonths: [], kasStart: '', monthlyFee: 10000, paymentAccount: null
   });
   assert.equal(byId('cred-disp-pwd').textContent, '-');
   assert.equal(byId('cred-disp-pin').textContent, '-');
@@ -201,7 +201,7 @@ test('SEC-08: exitGroup and logoutAdminAction purge finkas_cache*/finkas_spotlig
   assert.equal(sdk.getIsAdminSession(), false);
   assert.equal(sdk.getActiveGroupId(), '');
   assert.deepEqual(sdk.getState(), {
-    anggota: [], kategori: [], transaksi: [], skippedMonths: [], kasStart: '', paymentAccount: null
+    anggota: [], kategori: [], transaksi: [], skippedMonths: [], kasStart: '', monthlyFee: 10000, paymentAccount: null
   });
   for (const k of [
     'finkas_cache', 'finkas_cache:default', 'finkas_cache:grp-a', 'finkas_cache:grp-b',

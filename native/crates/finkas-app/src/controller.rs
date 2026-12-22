@@ -20,19 +20,20 @@ use finkas_core::exports::{
     format_monthly_report_html, format_receipt_html, format_receipt_text,
 };
 use finkas_core::models::{
-    format_wib_datetime_long, is_unsynced_temp_id, normalize_monthly_fee,
-    normalize_payment_account, parse_monthly_fee_input, Anggota, AuditEntry, BuktiMeta, Group,
-    Kategori, LedgerState, PaymentAccount, SuperAdminEntry, Transaksi, NAMA_BULAN,
+    format_wib_datetime_long, is_unsynced_temp_id, is_valid_group_id, normalize_payment_account,
+    parse_monthly_fee_input, AuditEntry, BuktiMeta, Group, LedgerState, PaymentAccount,
+    SuperAdminEntry, Transaksi, NAMA_BULAN,
 };
 use finkas_core::mutations::{
     build_add_bulk_transactions, build_add_category, build_add_member, build_add_skipped_month,
     build_add_transaction, build_delete_transaction, build_edit_transaction,
     build_remove_skipped_month, build_set_kas_start, build_set_monthly_fee,
-    build_set_payment_account, build_update_member_status, delete_group_queue_item,
-    deliver_mutation, list_group_queue, sync_offline_queue, MutationDelivery, SyncReport,
+    build_set_payment_account, build_update_member_status, compute_initiator_scope,
+    delete_group_queue_item, deliver_mutation, dismiss_rejected, list_group_queue, retry_rejected,
+    sync_offline_queue_guarded, MutationDelivery, ReplayMode, SyncReport,
 };
 use finkas_core::offline_queue::OfflineQueue;
-use finkas_core::session::{ApiResult, FinkasClient, GroupDataResponse};
+use finkas_core::session::{ApiResult, FinkasClient, GroupDataResponse, PreparedLogin};
 use finkas_core::updater::{check_github_release, UpdateCheckResult};
 use finkas_core::vault::platform_vault;
 use serde_json::{json, Value};
@@ -66,7 +67,11 @@ use crate::{
     ToastItem,
 };
 
-pub const APP_VERSION: &str = "2.1.3";
+use crate::group_lifecycle::{EventContext, LedgerAvailability};
+pub use crate::queue_reconciliation::apply_optimistic_mutation;
+use crate::queue_reconciliation::{owned_item, reconcile_pending, signed_delta};
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const MAX_BULK_TRANSACTIONS: usize = 300;
 
 pub(crate) fn validate_bulk_transaction_count(count: usize) -> Result<(), String> {
@@ -126,8 +131,76 @@ pub(crate) fn allocate_quickpay_amounts(
     Ok(allocations)
 }
 
+pub struct UiMessage {
+    context: EventContext,
+    generation: u64,
+    event: UiEvent,
+}
+
+struct EventSender {
+    tx: Sender<UiMessage>,
+    context: EventContext,
+    generation: u64,
+    group_epoch: Arc<AtomicU64>,
+    auth_epoch: Arc<AtomicU64>,
+}
+
+impl EventSender {
+    fn current(&self, client: &FinkasClient) -> bool {
+        self.context.group_epoch == self.group_epoch.load(Ordering::SeqCst)
+            && self.context.auth_epoch == self.auth_epoch.load(Ordering::SeqCst)
+            && self.generation == client.credential_generation()
+    }
+
+    fn send(&self, event: UiEvent) {
+        let _ = self.tx.send(UiMessage {
+            context: self.context.clone(),
+            generation: self.generation,
+            event,
+        });
+    }
+}
+
+type ReplayKey = (String, String);
+
+#[derive(Default)]
+struct ReplayGate {
+    active: Option<u64>,
+    failures: u32,
+    retry_at: Option<Instant>,
+}
+
+impl ReplayGate {
+    fn begin(&mut self, run: u64, mode: ReplayMode, now: Instant) -> bool {
+        if self.active.is_some()
+            || (mode == ReplayMode::Automatic && self.retry_at.is_some_and(|t| t > now))
+        {
+            return false;
+        }
+        self.active = Some(run);
+        true
+    }
+
+    fn finish(&mut self, run: u64, transient: bool, now: Instant) -> bool {
+        if self.active != Some(run) {
+            return false;
+        }
+        self.active = None;
+        if transient {
+            let secs = (35_u64 << self.failures.min(4)).min(300);
+            self.retry_at = Some(now + std::time::Duration::from_secs(secs));
+            self.failures = self.failures.saturating_add(1);
+        } else {
+            self.retry_at = None;
+            self.failures = 0;
+        }
+        true
+    }
+}
+
 pub enum UiEvent {
     BootFinished {
+        seq: u64,
         groups_res: ApiResult<Vec<Group>>,
         update_res: Option<UpdateCheckResult>,
     },
@@ -139,12 +212,14 @@ pub enum UiEvent {
     },
     PinVerified {
         group_id: String,
-        ok: bool,
+        seq: u64,
+        prepared: Option<PreparedLogin>,
         message: String,
     },
     AdminLoginFinished {
         group_id: String,
-        ok: bool,
+        seq: u64,
+        prepared: Option<PreparedLogin>,
         message: String,
     },
     GoogleLoginExchanging {
@@ -153,12 +228,10 @@ pub enum UiEvent {
     GoogleLoginFinished {
         seq: u64,
         group_id: String,
-        ok: bool,
+        prepared: Option<PreparedLogin>,
         cancelled: bool,
-        email: String,
         message: String,
     },
-    LogoutFinished,
     MutationDelivered {
         group_id: String,
         epoch_val: u64,
@@ -169,19 +242,23 @@ pub enum UiEvent {
         delivery: Result<MutationDelivery, String>,
     },
     AttachmentUploaded {
+        trx_id: String,
         group_id: String,
         epoch_val: u64,
         res: ApiResult<Option<BuktiMeta>>,
     },
     AttachmentDownloaded {
+        trx_id: String,
         res: ApiResult<DownloadedAttachment>,
     },
     AttachmentDeleted {
+        trx_id: String,
         group_id: String,
         epoch_val: u64,
         res: ApiResult<()>,
     },
     AttachmentPreviewReady {
+        unauthorized: bool,
         group_id: String,
         epoch_val: u64,
         req_id: u64,
@@ -189,17 +266,23 @@ pub enum UiEvent {
         preview: Option<(u32, u32, Vec<u8>)>,
     },
     BulkTransactionsDeleted {
+        unauthorized: bool,
         group_id: String,
         epoch_val: u64,
         deleted_ids: Vec<String>,
-        offline_count: usize,
+        queued_ids: Vec<String>,
         failed_count: usize,
     },
     HeartbeatUpdate {
+        online: bool,
+        has_update: bool,
         group_id: String,
     },
     // Phase 3B events
     QueueSynced {
+        scope: String,
+        run: u64,
+        mode: ReplayMode,
         group_id: String,
         res: Result<SyncReport, String>,
     },
@@ -260,7 +343,12 @@ pub enum PendingConfirm {
         epoch_val: u64,
     },
     SubmitMutation(ConfirmedMutationPlan),
+    ReplayQueue {
+        group_id: String,
+        epoch_val: u64,
+    },
     DeleteQueueItem {
+        rejected: bool,
         group_id: String,
         epoch_val: u64,
         id: i32,
@@ -369,7 +457,11 @@ pub(crate) fn confirm_plan_is_valid(
             }
             Ok(())
         }
-        PendingConfirm::DeleteQueueItem {
+        PendingConfirm::ReplayQueue {
+            group_id,
+            epoch_val,
+        }
+        | PendingConfirm::DeleteQueueItem {
             group_id,
             epoch_val,
             ..
@@ -476,7 +568,7 @@ pub struct KasiUiCache {
 
 pub struct AppController {
     pub rt: Arc<tokio::runtime::Runtime>,
-    pub tx: Sender<UiEvent>,
+    tx: Sender<UiMessage>,
     pub client: Arc<FinkasClient>,
     pub vault_mode: String,
     pub prefs: AppPreferences,
@@ -490,6 +582,16 @@ pub struct AppController {
     pub toast_paths: HashMap<i32, PathBuf>,
     pub load_seq: Arc<AtomicU64>,
     pub group_epoch: Arc<AtomicU64>,
+    pub auth_epoch: Arc<AtomicU64>,
+    generation: u64,
+    boot_seq: u64,
+    login_seq: u64,
+    replay_seq: u64,
+    replays: HashMap<ReplayKey, ReplayGate>,
+    replay_overlay: Vec<Value>,
+    acknowledged: Vec<(Value, Value, String)>,
+    pub confirmed_ledger: LedgerState,
+    pub(crate) ledger_availability: LedgerAvailability,
     pub attachment_preview_req_id: u64,
 
     pub groups: Vec<Group>,
@@ -531,7 +633,6 @@ pub struct AppController {
     pub pending_delete_trx_id: String,
     pub pending_confirm: PendingConfirm,
     pub google_login_cancel: Option<Arc<AtomicBool>>,
-    pub google_login_seq: u64,
 
     // Stage 2: Priorities cockpit & frosted modal state
     pub admin_priorities_seeded: bool,
@@ -649,426 +750,12 @@ fn now_iso_utc() -> String {
     Utc::now().to_rfc3339()
 }
 
-fn json_str_non_empty<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
-    val.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn json_str_or_num(val: &Value, key: &str) -> String {
-    match val.get(key) {
-        Some(Value::String(s)) => s.trim().to_owned(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn json_i64(val: &Value, key: &str) -> i64 {
-    match val.get(key) {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| {
-                n.as_f64()
-                    .filter(|v| v.is_finite() && v.fract() == 0.0)
-                    .map(|v| v as i64)
-            })
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn short_op_tag(payload: &Value) -> String {
-    let raw = payload
-        .get("operationId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let stripped = raw.strip_prefix("OP-").unwrap_or(raw);
-    let clean: String = stripped
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(10)
-        .collect();
-    if clean.is_empty() {
-        "LOCAL".to_owned()
-    } else {
-        clean
-    }
-}
-
-fn tx_from_form(
-    form: &Value,
-    id_transaksi: String,
-    group_id: &str,
-    operation_id: &str,
-    now_iso: &str,
-) -> Transaksi {
-    Transaksi {
-        id_transaksi,
-        timestamp: json_str_non_empty(form, "timestamp")
-            .unwrap_or(now_iso)
-            .to_owned(),
-        tipe_arus: json_str_non_empty(form, "tipeArus")
-            .unwrap_or("Masuk")
-            .to_owned(),
-        id_kategori: json_str_or_num(form, "idKategori"),
-        id_anggota: json_str_non_empty(form, "idAnggota")
-            .unwrap_or("-")
-            .to_owned(),
-        bulan_iuran: json_str_or_num(form, "bulanIuran"),
-        tahun_iuran: json_str_or_num(form, "tahunIuran"),
-        nominal: json_i64(form, "nominal"),
-        keterangan: json_str_or_num(form, "keterangan"),
-        group_id: group_id.to_owned(),
-        operation_id: operation_id.to_owned(),
-        bukti: None,
-    }
-}
-
-/// Apply a confirmed or offline-queued mutation directly to a cloned `LedgerState`
-/// so KPI totals, History, Dues Matrix, Stats, and Master lists update with zero roundtrip delay.
-pub fn apply_optimistic_mutation(
-    ledger: &mut LedgerState,
-    group_id: &str,
-    payload: &Value,
-    response_body: Option<&Value>,
-    now_iso: &str,
-) -> bool {
-    let Some(action) = payload.get("action").and_then(Value::as_str) else {
-        return false;
-    };
-    let is_offline = response_body.is_none();
-    let op_id = payload
-        .get("operationId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let op_tag = short_op_tag(payload);
-    let data = response_body.and_then(|b| b.get("data"));
-
-    match action {
-        "tambahTransaksi" => {
-            let Some(form) = payload.get("dataForm").filter(|v| v.is_object()) else {
-                return false;
-            };
-            let id = data
-                .and_then(|d| {
-                    json_str_non_empty(d, "ID_Transaksi")
-                        .or_else(|| json_str_non_empty(d, "idTransaksi"))
-                })
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    if is_offline {
-                        format!("TRX-TEMP-{op_tag}")
-                    } else {
-                        format!("TRX-OPT-{op_tag}")
-                    }
-                });
-            if ledger.transaksi.iter().any(|t| t.id_transaksi == id) {
-                return false;
-            }
-            ledger
-                .transaksi
-                .push(tx_from_form(form, id, group_id, op_id, now_iso));
-            true
-        }
-        "tambahTransaksiMassal" => {
-            let Some(list) = payload.get("listTrx").and_then(Value::as_array) else {
-                return false;
-            };
-            let skipped: HashSet<&str> = data
-                .and_then(|d| d.get("skipped"))
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            let returned_ids: Vec<Option<&str>> = data
-                .and_then(|d| {
-                    if let Some(rows) = d
-                        .get("rows")
-                        .and_then(Value::as_array)
-                        .filter(|arr| !arr.is_empty())
-                    {
-                        return Some(
-                            rows.iter()
-                                .map(|r| {
-                                    json_str_non_empty(r, "ID_Transaksi")
-                                        .or_else(|| json_str_non_empty(r, "idTransaksi"))
-                                })
-                                .collect(),
-                        );
-                    }
-                    d.get("ids")
-                        .or_else(|| d.get("idTransaksi"))
-                        .or_else(|| d.get("insertedIds"))
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
-                                .collect()
-                        })
-                })
-                .unwrap_or_default();
-            let mut mutated = false;
-            let mut id_cursor = 0usize;
-            for (i, item) in list.iter().enumerate() {
-                if !item.is_object() {
-                    continue;
-                }
-                let member_id = item
-                    .get("idAnggota")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or_default();
-                if !member_id.is_empty() && skipped.contains(member_id) {
-                    continue;
-                }
-                let id = returned_ids
-                    .get(id_cursor)
-                    .copied()
-                    .flatten()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        if is_offline {
-                            format!("TRX-TEMP-{op_tag}-{i}")
-                        } else {
-                            format!("TRX-OPT-{op_tag}-{i}")
-                        }
-                    });
-                id_cursor += 1;
-                if ledger.transaksi.iter().any(|t| t.id_transaksi == id) {
-                    continue;
-                }
-                ledger
-                    .transaksi
-                    .push(tx_from_form(item, id, group_id, op_id, now_iso));
-                mutated = true;
-            }
-            mutated
-        }
-        "editTransaksi" => {
-            let Some(form) = payload.get("dataForm").filter(|v| v.is_object()) else {
-                return false;
-            };
-            let target_id = json_str_non_empty(payload, "idTransaksi")
-                .or_else(|| json_str_non_empty(payload, "idTarget"))
-                .unwrap_or_default();
-            if target_id.is_empty() {
-                return false;
-            }
-            let Some(tx) = ledger
-                .transaksi
-                .iter_mut()
-                .find(|t| t.id_transaksi == target_id)
-            else {
-                return false;
-            };
-            if let Some(v) = json_str_non_empty(form, "tipeArus") {
-                tx.tipe_arus = v.to_owned();
-            }
-            if form.get("idKategori").is_some() {
-                tx.id_kategori = json_str_or_num(form, "idKategori");
-            }
-            if form.get("idAnggota").is_some() {
-                tx.id_anggota = json_str_non_empty(form, "idAnggota")
-                    .unwrap_or("-")
-                    .to_owned();
-            }
-            if form.get("bulanIuran").is_some() {
-                tx.bulan_iuran = json_str_or_num(form, "bulanIuran");
-            }
-            if form.get("tahunIuran").is_some() {
-                tx.tahun_iuran = json_str_or_num(form, "tahunIuran");
-            }
-            if form.get("nominal").is_some() {
-                tx.nominal = json_i64(form, "nominal");
-            }
-            if form.get("keterangan").is_some() {
-                tx.keterangan = json_str_or_num(form, "keterangan");
-            }
-            if let Some(ts) = json_str_non_empty(form, "timestamp") {
-                tx.timestamp = ts.to_owned();
-            }
-            if let Some(new_id) = data.and_then(|d| {
-                json_str_non_empty(d, "idTransaksi")
-                    .or_else(|| json_str_non_empty(d, "ID_Transaksi"))
-            }) {
-                tx.id_transaksi = new_id.to_owned();
-            }
-            true
-        }
-        "hapusTransaksi" => {
-            let target_id = json_str_non_empty(payload, "idTransaksi")
-                .or_else(|| json_str_non_empty(payload, "id"))
-                .unwrap_or_default();
-            if target_id.is_empty() {
-                return false;
-            }
-            let before = ledger.transaksi.len();
-            ledger.transaksi.retain(|t| t.id_transaksi != target_id);
-            ledger.transaksi.len() != before
-        }
-        "tambahAnggota" => {
-            let id = data
-                .and_then(|d| {
-                    json_str_non_empty(d, "ID_Anggota")
-                        .or_else(|| json_str_non_empty(d, "idAnggota"))
-                })
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    if is_offline {
-                        format!("ANG-TEMP-{op_tag}")
-                    } else {
-                        format!("ANG-OPT-{op_tag}")
-                    }
-                });
-            if ledger.anggota.iter().any(|a| a.id_anggota == id) {
-                return false;
-            }
-            ledger.anggota.push(Anggota {
-                id_anggota: id,
-                nama_anggota: json_str_or_num(payload, "nama"),
-                nomor_wa: json_str_or_num(payload, "noWa"),
-                status_aktif: "Aktif".to_owned(),
-                tanggal_gabung: now_iso.to_owned(),
-                group_id: group_id.to_owned(),
-            });
-            true
-        }
-        "updateStatusAnggota" => {
-            let Some(target_id) = json_str_non_empty(payload, "idAnggota") else {
-                return false;
-            };
-            let Some(mem) = ledger
-                .anggota
-                .iter_mut()
-                .find(|a| a.id_anggota == target_id)
-            else {
-                return false;
-            };
-            let mut mutated = false;
-            if let Some(st) = json_str_non_empty(payload, "statusAktif") {
-                mem.status_aktif = st.to_owned();
-                mutated = true;
-            }
-            if let Some(nama) = payload.get("nama").and_then(Value::as_str) {
-                mem.nama_anggota = nama.trim().to_owned();
-                mutated = true;
-            }
-            if let Some(wa) = payload.get("noWa").and_then(Value::as_str) {
-                mem.nomor_wa = wa.trim().to_owned();
-                mutated = true;
-            }
-            mutated
-        }
-        "hapusAnggota" => {
-            let target_id = json_str_non_empty(payload, "id")
-                .or_else(|| json_str_non_empty(payload, "idAnggota"))
-                .unwrap_or_default();
-            if target_id.is_empty() {
-                return false;
-            }
-            let before = ledger.anggota.len();
-            ledger.anggota.retain(|a| a.id_anggota != target_id);
-            ledger.anggota.len() != before
-        }
-        "tambahKategori" => {
-            let id = data
-                .and_then(|d| {
-                    json_str_non_empty(d, "ID_Kategori")
-                        .or_else(|| json_str_non_empty(d, "idKategori"))
-                })
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    if is_offline {
-                        format!("KAT-TEMP-{op_tag}")
-                    } else {
-                        format!("KAT-OPT-{op_tag}")
-                    }
-                });
-            if ledger.kategori.iter().any(|k| k.id_kategori == id) {
-                return false;
-            }
-            ledger.kategori.push(Kategori {
-                id_kategori: id,
-                nama_kategori: json_str_or_num(payload, "nama"),
-                tipe: json_str_non_empty(payload, "tipe")
-                    .unwrap_or("Masuk")
-                    .to_owned(),
-                group_id: group_id.to_owned(),
-            });
-            true
-        }
-        "hapusKategori" => {
-            let target_id = json_str_non_empty(payload, "id")
-                .or_else(|| json_str_non_empty(payload, "idKategori"))
-                .unwrap_or_default();
-            if target_id.is_empty() {
-                return false;
-            }
-            let before = ledger.kategori.len();
-            ledger.kategori.retain(|k| k.id_kategori != target_id);
-            ledger.kategori.len() != before
-        }
-        "setMonthlyFee" => {
-            let raw = json_i64(payload, "monthlyFee");
-            if raw <= 0 {
-                return false;
-            }
-            let normalized = normalize_monthly_fee(raw);
-            if ledger.monthly_fee == normalized {
-                return false;
-            }
-            ledger.monthly_fee = normalized;
-            true
-        }
-        "setKasStart" => {
-            let Some(val) = payload.get("kasStart").and_then(Value::as_str) else {
-                return false;
-            };
-            ledger.kas_start = val.trim().to_owned();
-            true
-        }
-        "addSkippedMonth" => {
-            let Some(m) = json_str_non_empty(payload, "month") else {
-                return false;
-            };
-            if ledger.skipped_months.iter().any(|existing| existing == m) {
-                return false;
-            }
-            ledger.skipped_months.push(m.to_owned());
-            true
-        }
-        "removeSkippedMonth" => {
-            let Some(m) = json_str_non_empty(payload, "month") else {
-                return false;
-            };
-            let before = ledger.skipped_months.len();
-            ledger.skipped_months.retain(|existing| existing != m);
-            ledger.skipped_months.len() != before
-        }
-        "setPaymentAccount" => {
-            let Some(raw) = payload.get("paymentAccount") else {
-                return false;
-            };
-            let Ok(acct) = serde_json::from_value::<PaymentAccount>(raw.clone()) else {
-                return false;
-            };
-            ledger.payment_account = Some(normalize_payment_account(&acct));
-            true
-        }
-        _ => false,
-    }
-}
-
 pub type SharedController = Rc<RefCell<AppController>>;
 
 impl AppController {
-    pub fn init() -> Result<(Self, Receiver<UiEvent>), String> {
+    pub fn init() -> Result<(Self, Receiver<UiMessage>), String> {
         let data_dir = app_data_dir();
         let cache_dir = app_cache_dir();
-        let prefs_path = data_dir.join("preferences.json");
-        let prefs = AppPreferences::load_from(&prefs_path);
-        let backup_store = AutoBackupStore(data_dir.join("auto-backup.json"));
 
         let queue_path = data_dir.join("offline.sqlite3");
         let queue = OfflineQueue::open(&queue_path)
@@ -1080,6 +767,17 @@ impl AppController {
         let api = ApiProxy::from_env().map_err(|e| format!("Gagal memuat konfigurasi API: {e}"))?;
         let client = Arc::new(FinkasClient::new(api, vault, queue, cache_dir));
 
+        Self::with_client(data_dir, client, vault_mode)
+    }
+
+    fn with_client(
+        data_dir: PathBuf,
+        client: Arc<FinkasClient>,
+        vault_mode: String,
+    ) -> Result<(Self, Receiver<UiMessage>), String> {
+        let prefs_path = data_dir.join("preferences.json");
+        let prefs = AppPreferences::load_from(&prefs_path);
+        let backup_store = AutoBackupStore(data_dir.join("auto-backup.json"));
         let rt = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
@@ -1099,6 +797,16 @@ impl AppController {
         let ctrl = Self {
             rt,
             tx,
+            generation: client.credential_generation(),
+            auth_epoch: Arc::new(AtomicU64::new(0)),
+            boot_seq: 0,
+            login_seq: 0,
+            replay_seq: 0,
+            replays: HashMap::new(),
+            replay_overlay: Vec::new(),
+            acknowledged: Vec::new(),
+            confirmed_ledger: LedgerState::default(),
+            ledger_availability: LedgerAvailability::Empty,
             client,
             vault_mode,
             prefs,
@@ -1149,7 +857,6 @@ impl AppController {
             pending_delete_trx_id: String::new(),
             pending_confirm: PendingConfirm::None,
             google_login_cancel: None,
-            google_login_seq: 0,
             admin_priorities_seeded: false,
             composer_desired_members: HashSet::new(),
             composer_selected_members: HashSet::new(),
@@ -1192,9 +899,56 @@ impl AppController {
         Ok((ctrl, rx))
     }
 
+    fn context(&self) -> EventContext {
+        EventContext {
+            group_id: self.active_group_id.clone(),
+            group_epoch: self.group_epoch.load(Ordering::SeqCst),
+            auth_epoch: self.auth_epoch.load(Ordering::SeqCst),
+        }
+    }
+
+    fn event_sender(&self) -> EventSender {
+        EventSender {
+            tx: self.tx.clone(),
+            context: self.context(),
+            generation: self.client.credential_generation(),
+            group_epoch: self.group_epoch.clone(),
+            auth_epoch: self.auth_epoch.clone(),
+        }
+    }
+
+    fn auth_changed(&mut self) {
+        self.auth_epoch.fetch_add(1, Ordering::SeqCst);
+        self.generation = self.client.credential_generation();
+    }
+
+    fn authorized(&self, gid: &str) -> bool {
+        is_valid_group_id(gid) && self.client.resolve_session_token(gid, false).is_some()
+    }
+
+    pub fn ledger_ready(&self) -> bool {
+        self.ledger_availability.ledger_ready()
+            && self.authorized(&self.active_group_id)
+            && self.generation == self.client.credential_generation()
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.ledger_ready() && self.is_effective_admin()
+    }
+
+    fn set_availability(&mut self, ui: &AppWindow, state: LedgerAvailability) {
+        self.ledger_availability = state;
+        ui.set_ledger_ready(state.ledger_ready());
+        ui.set_ledger_unavailable(state.ledger_unavailable());
+        ui.set_connection_label(state.status(self.is_online).into());
+    }
+
     pub fn is_effective_admin(&self) -> bool {
         let snap = self.client.session_snapshot();
-        snap.is_admin && snap.admin_view_mode == "admin"
+        snap.is_admin
+            && snap.admin_view_mode == "admin"
+            && (self.active_group_id.is_empty() && snap.is_super_admin
+                || self.client.is_effective_admin_for(&self.active_group_id))
     }
 
     pub fn save_prefs(&self) {
@@ -1500,9 +1254,9 @@ impl AppController {
 
     pub fn sync_session_to_ui(&mut self, ui: &AppWindow) {
         let snap = self.client.session_snapshot();
-        let is_eff_admin = snap.is_admin && snap.admin_view_mode == "admin";
+        let is_eff_admin = self.is_effective_admin();
         ui.set_is_admin(snap.is_admin);
-        ui.set_is_super_admin(snap.is_super_admin);
+        ui.set_is_super_admin(is_eff_admin && snap.is_super_admin);
         ui.set_admin_email(snap.admin_email.into());
         ui.set_admin_view_mode(snap.admin_view_mode.clone().into());
         ui.global::<Theme>().set_admin_mode(is_eff_admin);
@@ -1542,17 +1296,6 @@ impl AppController {
         ui.set_active_group_name(self.active_group_name.clone().into());
     }
 
-    pub fn sync_queue_count_to_ui(&self, ui: &AppWindow) {
-        let count = if self.active_group_id.is_empty() {
-            0
-        } else {
-            list_group_queue(&self.client, &self.active_group_id)
-                .map(|s| s.items.len() as i32)
-                .unwrap_or(0)
-        };
-        ui.set_pending_queue_count(count);
-    }
-
     pub fn sync_options_to_ui(&self, ui: &AppWindow) {
         let cats: Vec<SimpleOption> = self
             .ledger
@@ -1578,7 +1321,7 @@ impl AppController {
         ui.set_member_options(ModelRc::new(VecModel::from(mems)));
     }
 
-    pub fn apply_ledger(&mut self, ui: &AppWindow, state: LedgerState, roll_from_zero: bool) {
+    fn apply_ledger(&mut self, ui: &AppWindow, state: LedgerState, roll_from_zero: bool) {
         self.ledger = state;
         let valid_ids: HashSet<String> = self
             .ledger
@@ -1597,7 +1340,11 @@ impl AppController {
         self.history_bulk_selection.retain_valid(&valid_trx_ids);
 
         let (saldo, masuk, keluar) = compute_totals(&self.ledger);
-        if roll_from_zero {
+        if !self.ledger_availability.ledger_ready() {
+            self.saldo_roll.set_immediate(0);
+            self.masuk_roll.set_immediate(0);
+            self.keluar_roll.set_immediate(0);
+        } else if roll_from_zero {
             self.saldo_roll.roll_from_zero(saldo);
             self.masuk_roll.roll_from_zero(masuk);
             self.keluar_roll.roll_from_zero(-keluar);
@@ -1616,7 +1363,6 @@ impl AppController {
         self.refresh_stats_ui(ui);
         self.refresh_cash_report_ui(ui);
         self.refresh_master_ui(ui);
-        self.refresh_queue_ui(ui);
         self.refresh_settings_ui(ui);
         self.refresh_palette_ui(ui);
 
@@ -1747,7 +1493,142 @@ impl AppController {
         (year, month_idx)
     }
 
-    pub fn reset_group_transient_state(&mut self, ui: &AppWindow) {
+    fn transition(&mut self, ui: &AppWindow, gid: &str, name: String) {
+        self.group_epoch.fetch_add(1, Ordering::SeqCst);
+        self.load_seq.fetch_add(1, Ordering::SeqCst);
+        self.last_read_marker.clear();
+        self.confirmed_ledger = LedgerState::default();
+        self.ledger = LedgerState::default();
+        self.replay_overlay.clear();
+        self.acknowledged.clear();
+        self.reset_group_transient_state(ui);
+        self.active_group_id = gid.to_owned();
+        self.active_group_name = name;
+        self.sync_session_to_ui(ui);
+        self.sync_groups_to_ui(ui);
+        let allowed = self.authorized(gid);
+        self.set_availability(
+            ui,
+            if allowed {
+                LedgerAvailability::Loading
+            } else {
+                LedgerAvailability::Empty
+            },
+        );
+        self.reconcile(ui, false);
+        if allowed {
+            if let Some(cached) = self.client.load_cached_group_data(gid) {
+                if self.authorized(gid) && self.generation == self.client.credential_generation() {
+                    self.confirmed_ledger = cached;
+                    self.set_availability(ui, LedgerAvailability::Cached);
+                    self.reconcile(ui, true);
+                }
+            }
+        }
+    }
+
+    fn reset_group_transient_state(&mut self, ui: &AppWindow) {
+        self.pending_pin_group_id.clear();
+        self.audit_entries.clear();
+        self.group_admin_list.clear();
+        self.super_admins.clear();
+        self.master_member_search.clear();
+        self.audit_search.clear();
+        self.audit_category_filter = 0;
+        self.refresh_audit_ui(ui);
+        self.refresh_group_admin_ui(ui);
+        self.refresh_super_admins_ui(ui);
+        self.save_btn = LiquidSaveMachine::default();
+        self.clear_medallion(ui);
+        self.toasts = ToastQueue::default();
+        self.toast_paths.clear();
+        self.sync_toasts();
+        if let Some(flag) = self.google_login_cancel.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        ui.set_audit_category_filter(0);
+        ui.set_mem_unpaid_months(0);
+        ui.set_liquid_save_state(0);
+        ui.set_is_loading(false);
+        ui.set_audit_loading(false);
+        ui.set_backup_busy(false);
+        ui.set_snapshot_busy(false);
+        ui.set_login_busy(false);
+        ui.set_login_google_busy(false);
+        ui.set_pin_busy(false);
+        ui.set_inspector_open(false);
+        ui.set_login_open(false);
+        ui.set_pin_open(false);
+        ui.set_rec_has_attachment(false);
+        ui.set_rec_is_pending(false);
+        ui.set_master_member_search(Default::default());
+        ui.set_audit_search_query(Default::default());
+        ui.set_rec_id(Default::default());
+        ui.set_rec_date(Default::default());
+        ui.set_rec_amount(Default::default());
+        ui.set_rec_kategori(Default::default());
+        ui.set_rec_anggota(Default::default());
+        ui.set_rec_period(Default::default());
+        ui.set_rec_keterangan(Default::default());
+        ui.set_rec_attachment_name(Default::default());
+        ui.set_mem_id(Default::default());
+        ui.set_mem_name(Default::default());
+        ui.set_mem_initials(Default::default());
+        ui.set_mem_wa(Default::default());
+        ui.set_mem_lifetime(Default::default());
+        ui.set_mem_paid_year(Default::default());
+        ui.set_mem_arrears(Default::default());
+        ui.set_mem_cells(Default::default());
+        ui.set_mem_transactions(Default::default());
+        ui.set_composer_category_options(Default::default());
+        ui.set_composer_members(Default::default());
+        ui.set_composer_selected_member_name(Default::default());
+        ui.set_composer_selected_cat_name(Default::default());
+        ui.set_composer_selected_names_summary(Default::default());
+        ui.set_composer_selected_count(0);
+        ui.set_composer_eligible_count(0);
+        ui.set_composer_total_preview(Default::default());
+        ui.set_composer_nominal_formatted(Default::default());
+        ui.set_composer_is_edit(false);
+        ui.set_form_selected_cat_id(Default::default());
+        ui.set_form_error(Default::default());
+        ui.set_palette_query(Default::default());
+        ui.set_quickpay_arrears_text(Default::default());
+        ui.set_quickpay_selected_count(0);
+        ui.set_quickpay_period_summary(Default::default());
+        ui.set_quickpay_total_text(Default::default());
+        ui.set_quickpay_nominal(Default::default());
+        ui.set_quickpay_nominal_placeholder(Default::default());
+        ui.set_quickpay_note(Default::default());
+        ui.set_quickpay_error(Default::default());
+        ui.set_quickpay_single_hint(Default::default());
+        ui.set_quickpay_member_name(Default::default());
+        ui.set_quickpay_member_id(Default::default());
+        ui.set_quickpay_member_initials(Default::default());
+        ui.set_quickpay_months(Default::default());
+        ui.set_quickpay_presets(Default::default());
+        ui.set_master_new_group_name(Default::default());
+        ui.set_master_new_group_email(Default::default());
+        ui.set_master_new_group_password(Default::default());
+        ui.set_master_new_group_pin(Default::default());
+        ui.set_master_new_member_name(Default::default());
+        ui.set_master_new_member_wa(Default::default());
+        ui.set_master_new_super_admin_email(Default::default());
+        ui.set_master_new_cat_name(Default::default());
+        ui.set_master_skipped_input(Default::default());
+        ui.set_login_password(Default::default());
+        ui.set_pin_value(Default::default());
+        ui.set_form_keterangan(Default::default());
+        ui.set_form_nominal(Default::default());
+        ui.set_form_selected_member_id(Default::default());
+        ui.set_confirm_detail(Default::default());
+        ui.set_confirm_message(Default::default());
+        ui.set_login_error(Default::default());
+        ui.set_pin_error(Default::default());
+        ui.set_medallion_label(Default::default());
+        ui.set_medallion_saving_label(Default::default());
+        ui.set_medallion_amount(Default::default());
+        ui.set_medallion_sub(Default::default());
         self.attachment_preview_req_id = self.attachment_preview_req_id.wrapping_add(1);
         self.editing_trx_id.clear();
         self.editing_orig_nominal = 0;
@@ -2243,7 +2124,8 @@ impl AppController {
                 || name_lower.ends_with(".jpeg")
                 || name_lower.ends_with(".webp");
             let max_preview_bytes: u64 = 10 * 1024 * 1024;
-            if is_image
+            if self.ledger_ready()
+                && is_image
                 && meta.size <= max_preview_bytes
                 && !self.active_group_id.is_empty()
             {
@@ -2252,11 +2134,15 @@ impl AppController {
                 let req_id = self.attachment_preview_req_id;
                 let trx_id = trx.id_transaksi.clone();
                 let client = self.client.clone();
-                let tx = self.tx.clone();
+                let tx = self.event_sender();
                 self.rt.spawn(async move {
+                    if !tx.current(&client) {
+                        return;
+                    }
                     let res = download_attachment(&client, &gid, &trx_id).await;
                     let Some(att) = res.data.filter(|_| res.status) else {
-                        let _ = tx.send(UiEvent::AttachmentPreviewReady {
+                        tx.send(UiEvent::AttachmentPreviewReady {
+                            unauthorized: res.unauthorized,
                             group_id: gid,
                             epoch_val,
                             req_id,
@@ -2266,7 +2152,8 @@ impl AppController {
                         return;
                     };
                     if att.bytes.is_empty() || att.bytes.len() > (10 * 1024 * 1024) {
-                        let _ = tx.send(UiEvent::AttachmentPreviewReady {
+                        tx.send(UiEvent::AttachmentPreviewReady {
+                            unauthorized: res.unauthorized,
                             group_id: gid,
                             epoch_val,
                             req_id,
@@ -2297,7 +2184,8 @@ impl AppController {
                     .await
                     .ok()
                     .flatten();
-                    let _ = tx.send(UiEvent::AttachmentPreviewReady {
+                    tx.send(UiEvent::AttachmentPreviewReady {
+                        unauthorized: res.unauthorized,
                         group_id: gid,
                         epoch_val,
                         req_id,
@@ -2479,43 +2367,125 @@ impl AppController {
         ui.set_super_admin_rows(ModelRc::new(VecModel::from(rows)));
     }
 
-    pub fn refresh_queue_ui(&self, ui: &AppWindow) {
-        if self.active_group_id.is_empty() {
-            ui.set_pending_queue_count(0);
-            ui.set_queue_other_group_count(0);
-            ui.set_queue_unscoped_count(0);
-            ui.set_queue_items(ModelRc::new(VecModel::from(Vec::<OfflineQueueItem>::new())));
-            return;
+    fn queue_scope(&self) -> String {
+        if !self.client.is_effective_admin_for(&self.active_group_id) {
+            return String::new();
         }
-        match list_group_queue(&self.client, &self.active_group_id) {
-            Ok(snap) => {
-                ui.set_pending_queue_count(snap.items.len() as i32);
-                ui.set_queue_other_group_count(snap.other_group_count as i32);
-                ui.set_queue_unscoped_count(snap.unscoped_count as i32);
-                let items: Vec<OfflineQueueItem> = snap
-                    .items
-                    .iter()
-                    .map(|val| {
-                        let row = format_queue_row(val);
-                        OfflineQueueItem {
-                            id: row.id.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-                            action_label: row.action_label.into(),
-                            action_code: row.action_code.into(),
-                            summary: row.summary.into(),
-                            queued_at: row.queued_at.into(),
-                            operation_tag: row.operation_tag.into(),
-                        }
-                    })
-                    .collect();
-                ui.set_queue_items(ModelRc::new(VecModel::from(items)));
-            }
-            Err(_) => {
-                ui.set_pending_queue_count(0);
-                ui.set_queue_other_group_count(0);
-                ui.set_queue_unscoped_count(0);
-                ui.set_queue_items(ModelRc::new(VecModel::from(Vec::<OfflineQueueItem>::new())));
+        let snap = self.client.session_snapshot();
+        compute_initiator_scope(&self.active_group_id, &snap.admin_role, &snap.admin_email)
+    }
+
+    fn replay_active(&self) -> bool {
+        self.replays
+            .get(&(self.active_group_id.clone(), self.queue_scope()))
+            .is_some_and(|gate| gate.active.is_some())
+    }
+
+    pub fn refresh_queue_ui(&mut self, ui: &AppWindow) {
+        self.reconcile(ui, false);
+    }
+
+    fn reconcile(&mut self, ui: &AppWindow, roll: bool) {
+        let scope = self.queue_scope();
+        let replay_active = self.replay_active();
+        ui.set_queue_syncing(replay_active);
+        let mut rows = Vec::new();
+        ui.set_queue_other_group_count(0);
+        ui.set_queue_unscoped_count(0);
+        if !scope.is_empty() {
+            match list_group_queue(&self.client, &self.active_group_id) {
+                Ok(snap) => {
+                    ui.set_queue_other_group_count(snap.other_group_count as i32);
+                    ui.set_queue_unscoped_count(snap.unscoped_count as i32);
+                    rows = snap.items;
+                    rows.retain(|v| owned_item(v, &self.active_group_id, &scope));
+                }
+                Err(e) => {
+                    self.push_toast(ui, 3, "Gagal membaca antrean", &e, "");
+                }
             }
         }
+        let mut items = Vec::new();
+        for val in &rows {
+            let row = format_queue_row(val);
+            let Ok(id) = i32::try_from(row.id) else {
+                self.push_toast(ui, 3, "ID antrean di luar batas", &row.id.to_string(), "");
+                continue;
+            };
+            items.push(OfflineQueueItem {
+                id,
+                action_label: row.action_label.into(),
+                action_code: row.action_code.into(),
+                summary: row.summary.into(),
+                queued_at: row.queued_at.into(),
+                operation_tag: row.operation_tag.into(),
+                status: val["status"].as_str().unwrap_or_default().into(),
+                last_error: val["lastError"].as_str().unwrap_or_default().into(),
+                rejected_at: val["rejectedAt"].as_str().unwrap_or_default().into(),
+            });
+        }
+        ui.set_queue_items(ModelRc::new(VecModel::from(items)));
+
+        // SQLite removes acknowledgements before the post-replay read arrives.
+        let ids: HashSet<_> = rows.iter().filter_map(|r| r["id"].as_i64()).collect();
+        if !replay_active {
+            self.replay_overlay
+                .retain(|r| !ids.contains(&r["id"].as_i64().unwrap_or_default()));
+        }
+        let held = self
+            .replay_overlay
+            .iter()
+            .filter(|r| !ids.contains(&r["id"].as_i64().unwrap_or_default()));
+        let pending_len = rows.len();
+        rows.extend(held.cloned());
+        let held_count = rows.len() - pending_len;
+        let confirmed = compute_totals(&self.confirmed_ledger).0;
+        ui.set_confirmed_saldo_text(format_rupiah(confirmed).into());
+        let (mut ledger, delta) =
+            match reconcile_pending(&self.confirmed_ledger, &self.active_group_id, &scope, &rows) {
+                Ok(result) => {
+                    ui.set_pending_queue_count(
+                        result.pending_count.saturating_sub(held_count) as i32
+                    );
+                    ui.set_rejected_queue_count(result.rejected_count as i32);
+                    if self.ledger_ready() {
+                        (result.ledger, result.pending_net_delta)
+                    } else {
+                        (LedgerState::default(), 0)
+                    }
+                }
+                Err(e) => {
+                    self.push_toast(ui, 3, "Gagal menghitung saldo antrean", &e, "");
+                    ui.set_pending_queue_count(
+                        rows[..pending_len]
+                            .iter()
+                            .filter(|v| v["status"] == "pending")
+                            .count() as i32,
+                    );
+                    ui.set_rejected_queue_count(
+                        rows[..pending_len]
+                            .iter()
+                            .filter(|v| v["status"] == "rejected")
+                            .count() as i32,
+                    );
+                    (self.confirmed_ledger.clone(), 0)
+                }
+            };
+        // Receipt previews can contain synthetic IDs, so keep them out of backups.
+        if self.ledger_ready() {
+            for (payload, body, at) in &self.acknowledged {
+                apply_optimistic_mutation(
+                    &mut ledger,
+                    &self.active_group_id,
+                    payload,
+                    Some(body),
+                    at,
+                );
+            }
+        }
+        ui.set_pending_net_delta_text(signed_delta(delta).into());
+        ui.set_pending_net_delta_sign(delta.signum() as i32);
+        self.apply_ledger(ui, ledger, roll);
     }
 
     pub fn refresh_audit_ui(&self, ui: &AppWindow) {
@@ -2564,11 +2534,11 @@ impl AppController {
     }
 
     pub fn maybe_run_auto_backup(&self) {
-        if !self.is_effective_admin() {
+        if !self.can_write() {
             return;
         }
         let gid = self.active_group_id.clone();
-        if gid.is_empty() || self.ledger.transaksi.is_empty() {
+        if gid.is_empty() || self.confirmed_ledger.transaksi.is_empty() {
             return;
         }
         let Ok(mut cfg) = self.backup_store.load() else {
@@ -2596,7 +2566,7 @@ impl AppController {
         if !due {
             return;
         }
-        if let Ok(snapshot_json) = serde_json::to_string(&self.ledger) {
+        if let Ok(snapshot_json) = serde_json::to_string(&self.confirmed_ledger) {
             if let Ok(res) = write_backup(&folder, &gid, &snapshot_json, cfg.max_files) {
                 cfg.last_backup_at_by_group.insert(gid, res.timestamp);
                 let _ = self.backup_store.save(cfg);
@@ -2672,9 +2642,243 @@ pub fn should_open_workspace_gate(
     !has_last_group && !has_admin_session && group_count > 1
 }
 
-pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent) {
+fn commit_prepared(
+    ctrl: &SharedController,
+    generation: u64,
+    prepared: Option<PreparedLogin>,
+) -> bool {
+    let mut c = ctrl.borrow_mut();
+    if prepared
+        .and_then(|login| c.client.commit_login(generation, login))
+        .is_none()
+    {
+        return false;
+    }
+    c.auth_changed();
+    true
+}
+
+fn reload_identity(ctrl: &SharedController, ui: &AppWindow, gid: &str) {
+    if gid.is_empty() {
+        ctrl.borrow_mut().transition(ui, "", "Finkas".into());
+    } else {
+        request_switch_group(ctrl, ui, gid, true);
+    }
+}
+
+pub fn toggle_role_preview(ctrl: &SharedController, ui: &AppWindow) {
+    let gid = {
+        let mut c = ctrl.borrow_mut();
+        let snap = c.client.session_snapshot();
+        if !snap.is_admin {
+            return;
+        }
+        c.client
+            .set_admin_view_mode(if snap.admin_view_mode == "admin" {
+                "anggota"
+            } else {
+                "admin"
+            });
+        c.auth_changed();
+        c.active_group_id.clone()
+    };
+    reload_identity(ctrl, ui, &gid);
+}
+
+pub(crate) fn check_authorization(ctrl: &SharedController, ui: &AppWindow) {
+    let mut c = ctrl.borrow_mut();
+    if c.generation == c.client.credential_generation() {
+        return;
+    }
+    c.auth_changed();
+    let gid = c.active_group_id.clone();
+    c.transition(ui, "", "Finkas".into());
+    c.splash_data_ready = true;
+    drop(c);
+    if !gid.is_empty() {
+        request_switch_group(ctrl, ui, &gid, true);
+    }
+}
+
+impl UiEvent {
+    fn unauthorized(&self) -> bool {
+        match self {
+            Self::GroupDataFetched { res, .. } => res.unauthorized,
+            Self::AttachmentUploaded { res, .. } => res.unauthorized,
+            Self::AttachmentDeleted { res, .. } => res.unauthorized,
+            Self::AttachmentDownloaded { res, .. } => res.unauthorized,
+            Self::AttachmentPreviewReady { unauthorized, .. }
+            | Self::BulkTransactionsDeleted { unauthorized, .. } => *unauthorized,
+            Self::AuditLogFetched { res, .. } => res.unauthorized,
+            Self::SuperAdminsFetched { res } => res.unauthorized,
+            Self::SuperAdminMutated { res } => res.unauthorized,
+            Self::GroupAdminListFetched { res } => res.unauthorized,
+            Self::GroupAdminMutated { res, .. }
+            | Self::SnapshotExported { res, .. }
+            | Self::SnapshotRestored { res, .. } => res.unauthorized,
+            Self::QueueSynced {
+                res: Ok(report), ..
+            } => report.stopped_unauthorized,
+            Self::MutationDelivered {
+                delivery: Ok(delivery),
+                ..
+            } => delivery.unauthorized(),
+            _ => false,
+        }
+    }
+}
+
+impl AppController {
+    fn accepts(&self, ctx: &EventContext, generation: u64, event: &UiEvent) -> bool {
+        if matches!(event, UiEvent::UpdateChecked { .. }) {
+            return true;
+        }
+        if generation != self.generation || generation != self.client.credential_generation() {
+            return false;
+        }
+        let auth_epoch = self.auth_epoch.load(Ordering::SeqCst);
+        match event {
+            // Replay changes persist across A → B → A under the same credentials.
+            UiEvent::QueueSynced {
+                scope, group_id, ..
+            } => {
+                group_id == &ctx.group_id
+                    && group_id == &self.active_group_id
+                    && ctx.auth_epoch == auth_epoch
+                    && self.is_effective_admin()
+                    && scope == &self.queue_scope()
+            }
+            _ if !ctx.matches(
+                &self.active_group_id,
+                self.group_epoch.load(Ordering::SeqCst),
+                auth_epoch,
+            ) =>
+            {
+                false
+            }
+            UiEvent::BootFinished { seq, .. } => *seq == self.boot_seq,
+            UiEvent::GroupDataFetched {
+                seq, group_id, res, ..
+            } => {
+                group_id == &ctx.group_id
+                    && res.data.as_ref().is_none_or(|d| d.group_id == *group_id)
+                    && ctx.accepts_fetch(
+                        &self.context(),
+                        *seq,
+                        self.load_seq.load(Ordering::SeqCst),
+                        self.authorized(group_id),
+                    )
+            }
+            UiEvent::HeartbeatUpdate { group_id, .. } => {
+                group_id == &ctx.group_id && self.authorized(group_id)
+            }
+            UiEvent::PinVerified { seq, group_id, .. } => {
+                *seq == self.login_seq && group_id == &self.pending_pin_group_id
+            }
+            UiEvent::AdminLoginFinished { seq, group_id, .. } => {
+                *seq == self.login_seq && group_id == &ctx.group_id
+            }
+            UiEvent::GoogleLoginFinished {
+                cancelled: true, ..
+            } => false,
+            UiEvent::GoogleLoginExchanging { seq } | UiEvent::GoogleLoginFinished { seq, .. } => {
+                *seq == self.login_seq
+                    && self
+                        .google_login_cancel
+                        .as_ref()
+                        .is_some_and(|f| !f.load(Ordering::SeqCst))
+            }
+            UiEvent::MutationDelivered { .. }
+            | UiEvent::BulkTransactionsDeleted { .. }
+            | UiEvent::SnapshotExported { .. }
+            | UiEvent::SnapshotRestored { .. } => self.can_write(),
+            UiEvent::AttachmentUploaded { trx_id, .. }
+            | UiEvent::AttachmentDeleted { trx_id, .. } => {
+                self.can_write() && trx_id == &self.selected_trx_id
+            }
+            UiEvent::AttachmentDownloaded { trx_id, .. } => {
+                self.ledger_ready() && trx_id == &self.selected_trx_id
+            }
+            UiEvent::AttachmentPreviewReady { req_id, trx_id, .. } => {
+                self.ledger_ready()
+                    && *req_id == self.attachment_preview_req_id
+                    && trx_id == &self.selected_trx_id
+            }
+            UiEvent::AuditLogFetched { .. }
+            | UiEvent::SuperAdminsFetched { .. }
+            | UiEvent::SuperAdminMutated { .. }
+            | UiEvent::GroupAdminListFetched { .. }
+            | UiEvent::GroupAdminMutated { .. } => {
+                self.is_effective_admin() && self.client.is_super_admin()
+            }
+            UiEvent::UpdateChecked { .. } => true,
+        }
+    }
+}
+
+pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, msg: UiMessage) {
+    let UiMessage {
+        context,
+        generation,
+        event,
+    } = msg;
+    // The core may have revoked the credential even for an obsolete request.
+    if event.unauthorized() {
+        let c = ctrl.borrow();
+        if generation == c.client.credential_generation() {
+            let gid = &context.group_id;
+            let admin = c.client.admin_session_token();
+            if !admin.is_empty()
+                && (gid.is_empty() || c.client.resolve_session_token(gid, false).as_ref() == Some(&admin))
+            {
+                c.client
+                    .clear_admin_session_if_generation(generation, !c.client.is_super_admin());
+            } else {
+                c.client.clear_group_session_if_generation(gid, generation);
+            }
+        }
+    }
+    check_authorization(ctrl, ui);
+    if let UiEvent::QueueSynced {
+        group_id,
+        scope,
+        run,
+        res,
+        ..
+    } = &event
+    {
+        let mut c = ctrl.borrow_mut();
+        let transient = res.as_ref().map_or(true, |r| r.stopped_unreachable);
+        if !c
+            .replays
+            .get_mut(&(group_id.clone(), scope.clone()))
+            .is_some_and(|gate| gate.finish(*run, transient, Instant::now()))
+        {
+            return;
+        }
+        if group_id == &c.active_group_id && scope == &c.queue_scope() {
+            ui.set_queue_syncing(false);
+        }
+    }
+    if !ctrl.borrow().accepts(&context, generation, &event) {
+        return;
+    }
+    if matches!(event, UiEvent::PinVerified { .. }) && !ui.get_pin_open() {
+        return;
+    }
+    if matches!(
+        event,
+        UiEvent::AdminLoginFinished { .. }
+            | UiEvent::GoogleLoginExchanging { .. }
+            | UiEvent::GoogleLoginFinished { .. }
+    ) && !ui.get_login_open()
+    {
+        return;
+    }
+
     match event {
         UiEvent::BootFinished {
+            seq: _,
             groups_res,
             update_res,
         } => {
@@ -2733,16 +2937,9 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                     ui.set_is_online(false);
                     ui.set_connection_label("Mode Offline · Gagal memuat grup".into());
                     let last_gid = c.prefs.last_group_id.clone();
-                    if !last_gid.is_empty() {
-                        if let Some(cached) = c.client.load_cached_group_data(&last_gid) {
-                            c.active_group_id = last_gid.clone();
-                            c.active_group_name = last_gid;
-                            c.apply_ledger(ui, cached, true);
-                        }
-                    }
                     c.push_toast(ui, 3, "Koneksi terputus", &groups_res.message, "");
                     c.splash_data_ready = true;
-                    return;
+                    (is_valid_group_id(&last_gid).then_some(last_gid), false)
                 }
             };
             if open_gate {
@@ -2761,108 +2958,58 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
             }
         }
         UiEvent::GroupDataFetched {
-            seq,
             group_id,
             roll_kpi,
             res,
+            ..
         } => {
-            {
-                let c = ctrl.borrow();
-                if c.active_group_id != group_id || c.load_seq.load(Ordering::SeqCst) != seq {
-                    return;
-                }
-            }
-            ui.set_is_loading(false);
             let mut c = ctrl.borrow_mut();
+            ui.set_is_loading(false);
             c.splash_data_ready = true;
-            if res.status {
-                if let Some(data) = res.data {
-                    c.is_online = true;
-                    c.last_read_marker = data.read_marker;
-                    ui.set_is_online(true);
-                    ui.set_connection_label("Terhubung · Siap Offline".into());
-                    c.apply_ledger(ui, data.state, roll_kpi);
-                    c.sync_session_to_ui(ui);
-                    c.sync_groups_to_ui(ui);
-                    c.maybe_run_auto_backup();
+            if let Some(data) = res.data.filter(|_| res.status) {
+                if let Err(e) = c.client.save_cached_group_data(&group_id, &data.state) {
+                    c.push_toast(ui, 2, "Cache gagal disimpan", &e, "");
                 }
-            } else if res.unauthorized {
-                c.sync_session_to_ui(ui);
-                c.sync_groups_to_ui(ui);
-                c.pending_pin_group_id = group_id;
-                ui.set_pin_group_name(c.active_group_name.clone().into());
-                ui.set_pin_error(res.message.into());
-                ui.set_pin_open(true);
+                c.confirmed_ledger = data.state;
+                c.acknowledged.clear();
+                c.last_read_marker = data.read_marker;
+                c.is_online = true;
+                ui.set_is_online(true);
+                let roll_kpi = roll_kpi && !c.ledger_ready();
+                c.set_availability(ui, LedgerAvailability::Fresh);
+                if !c.replay_active() {
+                    c.replay_overlay.clear();
+                }
+                c.reconcile(ui, roll_kpi);
+                c.maybe_run_auto_backup();
+                drop(c);
+                schedule_replay(ctrl, ui, ReplayMode::Automatic, false);
             } else {
                 c.is_online = false;
                 ui.set_is_online(false);
-                ui.set_connection_label("Mode Offline · Menampilkan Cache".into());
+                let state = c.ledger_availability.fetch_failed();
+                c.set_availability(ui, state);
                 c.push_toast(ui, 3, "Gagal memuat server", &res.message, "");
             }
         }
         UiEvent::PinVerified {
             group_id,
-            ok,
+            prepared,
             message,
+            ..
         } => {
             ui.set_pin_busy(false);
-            if ok {
-                ui.set_pin_open(false);
-                ui.set_pin_value("".into());
-                {
-                    let mut c = ctrl.borrow_mut();
-                    let gname = c
-                        .groups
-                        .iter()
-                        .find(|g| g.id == group_id)
-                        .map(|g| g.nama.clone())
-                        .unwrap_or_else(|| group_id.clone());
-                    c.settle_medallion(ui, "Grup Terbuka", Some(&gname));
-                    c.push_toast(ui, 1, "PIN benar", "Grup berhasil dibuka.", "");
-                }
+            if commit_prepared(ctrl, generation, prepared) {
                 request_switch_group(ctrl, ui, &group_id, true);
+                ctrl.borrow_mut()
+                    .push_toast(ui, 1, "PIN benar", "Grup berhasil dibuka.", "");
             } else {
                 ctrl.borrow_mut().clear_medallion(ui);
                 ui.set_pin_error(message.into());
             }
         }
-        UiEvent::AdminLoginFinished {
-            group_id,
-            ok,
-            message,
-        } => {
-            ui.set_login_busy(false);
-            if ok {
-                ui.set_login_open(false);
-                ui.set_login_password("".into());
-                let refetch_gid = {
-                    let mut c = ctrl.borrow_mut();
-                    c.sync_session_to_ui(ui);
-                    if ui.get_is_desktop() && c.is_effective_admin() {
-                        ui.set_inspector_mode("priorities".into());
-                        ui.set_inspector_open(true);
-                        c.refresh_priority_members_ui(ui);
-                    }
-                    c.sync_groups_to_ui(ui);
-                    let sub = format!("Grup {}", c.active_group_name);
-                    c.settle_medallion(ui, "Akses Pengurus Aktif", Some(&sub));
-                    c.push_toast(ui, 1, "Berhasil masuk", "Akses pengurus aktif.", "");
-                    (!group_id.is_empty() && c.active_group_id == group_id).then_some(group_id)
-                };
-                if let Some(gid) = refetch_gid {
-                    spawn_fetch_group_data(ctrl, ui, gid, false);
-                }
-            } else {
-                ctrl.borrow_mut().clear_medallion(ui);
-                ui.set_login_error(message.into());
-            }
-        }
-        UiEvent::GoogleLoginExchanging { seq } => {
-            let mut c = ctrl.borrow_mut();
-            if seq != c.google_login_seq {
-                return;
-            }
-            c.start_medallion(
+        UiEvent::GoogleLoginExchanging { .. } => {
+            ctrl.borrow_mut().start_medallion(
                 ui,
                 0,
                 "Memverifikasi Super Admin…",
@@ -2870,78 +3017,38 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                 "Otorisasi akun Google",
             );
         }
-        UiEvent::GoogleLoginFinished {
-            seq,
+        UiEvent::AdminLoginFinished {
             group_id,
-            ok,
-            cancelled,
-            email,
+            prepared,
             message,
+            ..
+        }
+        | UiEvent::GoogleLoginFinished {
+            group_id,
+            prepared,
+            message,
+            ..
         } => {
-            if seq != ctrl.borrow().google_login_seq {
-                return;
-            }
             ui.set_login_google_busy(false);
             ui.set_login_busy(false);
             ctrl.borrow_mut().google_login_cancel = None;
-            if ok {
-                ui.set_login_open(false);
-                ui.set_login_password("".into());
-                ui.set_login_error("".into());
-                let (refetch_gid, is_super) = {
-                    let mut c = ctrl.borrow_mut();
-                    c.sync_session_to_ui(ui);
-                    if ui.get_is_desktop() && c.is_effective_admin() {
-                        ui.set_inspector_mode("priorities".into());
-                        ui.set_inspector_open(true);
-                        c.refresh_priority_members_ui(ui);
-                    }
-                    c.sync_groups_to_ui(ui);
-                    let sub = if email.is_empty() {
-                        "Akses pemilik sistem".to_owned()
-                    } else {
-                        email.clone()
-                    };
-                    c.settle_medallion(ui, "Super Admin Aktif", Some(&sub));
-                    c.push_toast(
-                        ui,
-                        1,
-                        "Super Admin Aktif",
-                        "Tab Grup & Super Admin kini terbuka di Data Master.",
-                        "",
-                    );
-                    let refetch =
-                        (!group_id.is_empty() && c.active_group_id == group_id).then_some(group_id);
-                    (refetch, c.client.is_super_admin())
-                };
-                if is_super {
+            if commit_prepared(ctrl, generation, prepared) {
+                reload_identity(ctrl, ui, &group_id);
+                let mut c = ctrl.borrow_mut();
+                c.push_toast(ui, 1, "Berhasil masuk", "Akses pengurus aktif.", "");
+                if ui.get_is_desktop() && c.is_effective_admin() {
+                    ui.set_inspector_mode("priorities".into());
+                    ui.set_inspector_open(true);
+                }
+                if c.client.is_super_admin() {
+                    drop(c);
                     spawn_fetch_group_admin_list(ctrl);
                     spawn_fetch_super_admins(ctrl);
                 }
-                if let Some(gid) = refetch_gid {
-                    spawn_fetch_group_data(ctrl, ui, gid, false);
-                }
             } else {
                 ctrl.borrow_mut().clear_medallion(ui);
-                if !cancelled {
-                    ui.set_login_error(message.into());
-                }
+                ui.set_login_error(message.into());
             }
-        }
-        UiEvent::LogoutFinished => {
-            let mut c = ctrl.borrow_mut();
-            c.group_epoch.fetch_add(1, Ordering::SeqCst);
-            c.reset_group_transient_state(ui);
-            c.audit_entries.clear();
-            c.group_admin_list.clear();
-            c.super_admins.clear();
-            c.sync_session_to_ui(ui);
-            c.sync_groups_to_ui(ui);
-            c.refresh_history_ui(ui);
-            c.refresh_audit_ui(ui);
-            c.refresh_group_admin_ui(ui);
-            c.refresh_super_admins_ui(ui);
-            c.push_toast(ui, 0, "Berhasil keluar", "Sesi pengurus dihapus.", "");
         }
         UiEvent::MutationDelivered {
             group_id,
@@ -2964,7 +3071,6 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                 ) {
                     return;
                 }
-                c.sync_queue_count_to_ui(ui);
                 match delivery {
                     Ok(d) if d.queued => {
                         c.reopen_modal_on_error = 0;
@@ -2991,19 +3097,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                             };
                             ui.set_inspector_mode(fallback_mode.into());
                         }
-                        if payload.get("operationId").is_none() && !d.operation_id.is_empty() {
-                            payload["operationId"] = json!(d.operation_id);
-                        }
-                        let mut patched = c.ledger.clone();
-                        if apply_optimistic_mutation(
-                            &mut patched,
-                            &group_id,
-                            &payload,
-                            None,
-                            &now_iso_utc(),
-                        ) {
-                            c.apply_ledger(ui, patched, false);
-                        }
+                        c.reconcile(ui, false);
                         c.kasi.trigger_dues_settled();
                         c.settle_medallion(
                             ui,
@@ -3062,16 +3156,8 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                             if payload.get("operationId").is_none() && !d.operation_id.is_empty() {
                                 payload["operationId"] = json!(d.operation_id);
                             }
-                            let mut patched = c.ledger.clone();
-                            if apply_optimistic_mutation(
-                                &mut patched,
-                                &group_id,
-                                &payload,
-                                Some(&body),
-                                &now_iso_utc(),
-                            ) {
-                                c.apply_ledger(ui, patched, false);
-                            }
+                            c.acknowledged.push((payload, body, now_iso_utc()));
+                            c.reconcile(ui, false);
                             c.kasi.trigger_dues_settled();
                             c.settle_medallion(ui, success_title, None);
                             should_refetch = true;
@@ -3144,6 +3230,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
             }
         }
         UiEvent::AttachmentUploaded {
+            trx_id: _,
             group_id,
             epoch_val,
             res,
@@ -3168,7 +3255,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                     .push_toast(ui, 3, "Unggah gagal", &res.message, "");
             }
         }
-        UiEvent::AttachmentDownloaded { res } => {
+        UiEvent::AttachmentDownloaded { res, .. } => {
             if let Some(att) = res.data.filter(|_| res.status) {
                 match save_bytes_dialog(&att.name, "Lampiran", "bin", &att.bytes) {
                     Ok(Some(path)) => {
@@ -3187,6 +3274,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
             }
         }
         UiEvent::AttachmentDeleted {
+            trx_id: _,
             group_id,
             epoch_val,
             res,
@@ -3215,6 +3303,7 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
             }
         }
         UiEvent::AttachmentPreviewReady {
+            unauthorized: _,
             group_id,
             epoch_val,
             req_id,
@@ -3252,10 +3341,11 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
             ui.set_attachment_lightbox_open(false);
         }
         UiEvent::BulkTransactionsDeleted {
+            unauthorized: _,
             group_id,
             epoch_val,
             deleted_ids,
-            offline_count,
+            queued_ids,
             failed_count,
         } => {
             let mut should_refetch = false;
@@ -3270,18 +3360,23 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                     return;
                 }
                 c.history_bulk_deleting = false;
-                c.sync_queue_count_to_ui(ui);
-                if !deleted_ids.is_empty() {
+                let offline_count = queued_ids.len();
+                if !deleted_ids.is_empty() || offline_count > 0 {
                     let deleted_set: HashSet<&str> =
                         deleted_ids.iter().map(String::as_str).collect();
-                    let mut next_ledger = c.ledger.clone();
-                    next_ledger
-                        .transaksi
-                        .retain(|t| !deleted_set.contains(t.id_transaksi.as_str()));
                     for id in &deleted_ids {
+                        c.acknowledged.push((
+                            build_delete_transaction(id),
+                            Value::Null,
+                            String::new(),
+                        ));
+                    }
+                    for id in deleted_ids.iter().chain(&queued_ids) {
                         c.history_bulk_selection.set(id, false);
                     }
-                    if deleted_set.contains(c.selected_trx_id.as_str()) {
+                    if deleted_set.contains(c.selected_trx_id.as_str())
+                        || queued_ids.contains(&c.selected_trx_id)
+                    {
                         c.selected_trx_id.clear();
                         c.attachment_preview_req_id =
                             c.attachment_preview_req_id.wrapping_add(1);
@@ -3296,20 +3391,20 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                         };
                         ui.set_inspector_mode(fallback_mode.into());
                     }
-                    c.apply_ledger(ui, next_ledger, false);
+                    c.reconcile(ui, false);
                     c.kasi.trigger_dues_settled();
-                    if offline_count == 0 {
+                    if !deleted_ids.is_empty() {
                         should_refetch = true;
                     }
                 }
                 let deleted_count = deleted_ids.len();
-                if failed_count > 0 && deleted_count > 0 {
+                if failed_count > 0 && deleted_count + offline_count > 0 {
                     c.clear_medallion(ui);
                     c.push_toast(
                         ui,
                         2,
                         "Hapus massal sebagian",
-                        &format!("{deleted_count} transaksi dihapus, {failed_count} gagal."),
+                        &format!("{deleted_count} dihapus, {offline_count} tertunda, {failed_count} gagal."),
                         "",
                     );
                 } else if failed_count > 0 {
@@ -3325,13 +3420,15 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                     c.settle_medallion(
                         ui,
                         "Hapus Massal (Offline)",
-                        Some(&format!("{deleted_count} transaksi masuk antrean lokal")),
+                        Some(&format!("{offline_count} transaksi masuk antrean lokal")),
                     );
                     c.push_toast(
                         ui,
                         2,
                         "Hapus Massal (Offline)",
-                        &format!("{deleted_count} transaksi masuk antrean hapus lokal."),
+                        &format!(
+                            "{deleted_count} dihapus, {offline_count} masuk antrean hapus lokal."
+                        ),
                         "",
                     );
                 } else if deleted_count > 0 {
@@ -3355,67 +3452,74 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                 spawn_fetch_group_data_silent(ctrl, ui, group_id, false);
             }
         }
-        UiEvent::HeartbeatUpdate { group_id } => {
-            if ctrl.borrow().active_group_id == group_id {
-                spawn_fetch_group_data(ctrl, ui, group_id, false);
+        UiEvent::HeartbeatUpdate {
+            group_id,
+            online,
+            has_update,
+        } => {
+            let mut c = ctrl.borrow_mut();
+            c.is_online = online;
+            ui.set_is_online(online);
+            if !online {
+                let state = c.ledger_availability.fetch_failed();
+                c.set_availability(ui, state);
+                return;
             }
+            let refresh = has_update
+                || c.ledger_availability != LedgerAvailability::Fresh
+                || !c.replay_overlay.is_empty()
+                || !c.acknowledged.is_empty();
+            drop(c);
+            if refresh {
+                spawn_fetch_group_data_silent(ctrl, ui, group_id, false);
+            }
+            schedule_replay(ctrl, ui, ReplayMode::Automatic, false);
         }
-        UiEvent::QueueSynced { group_id, res } => {
-            ui.set_queue_syncing(false);
-            let mut should_refetch = false;
+        UiEvent::QueueSynced {
+            group_id,
+            res,
+            mode,
+            ..
+        } => {
+            ctrl.borrow_mut().reconcile(ui, false);
+            if res
+                .as_ref()
+                .map_or(true, |r| r.success_count + r.duplicate_count > 0)
             {
-                let mut c = ctrl.borrow_mut();
-                c.refresh_queue_ui(ui);
-                match res {
-                    Ok(report) => {
-                        let applied = report.success_count + report.duplicate_count;
-                        if report.stopped_unauthorized {
-                            c.push_toast(
-                                ui,
-                                3,
-                                "Sesi berakhir",
-                                "Masuk kembali sebagai pengurus untuk melanjutkan sinkronisasi.",
-                                "",
-                            );
-                        } else if report.stopped_unreachable {
-                            c.push_toast(
-                                ui,
-                                2,
-                                "Koneksi terputus",
-                                &format!("{applied} mutasi terkirim sebelum koneksi hilang."),
-                                "",
-                            );
-                        } else if !report.rejected.is_empty() {
-                            let msg = format!(
-                                "{applied} terkirim, {} ditolak server.",
-                                report.rejected.len()
-                            );
-                            c.push_toast(ui, 2, "Sinkronisasi selesai sebagian", &msg, "");
-                            send_os_notification("Sinkronisasi Antrean Finkas", &msg);
-                        } else if applied > 0 {
-                            let msg = format!("{applied} mutasi offline berhasil disinkronkan.");
-                            c.push_toast(ui, 1, "Sinkronisasi selesai", &msg, "");
-                            send_os_notification("Sinkronisasi Antrean Finkas", &msg);
-                        } else {
-                            c.push_toast(
-                                ui,
-                                0,
-                                "Tidak ada mutasi dikirim",
-                                "Tidak ada antrean yang cocok untuk grup dan sesi saat ini.",
-                                "",
-                            );
-                        }
-                        if applied > 0 {
-                            should_refetch = true;
-                        }
-                    }
-                    Err(e) => {
-                        c.push_toast(ui, 3, "Sinkronisasi gagal", &e, "");
+                spawn_fetch_group_data_silent(ctrl, ui, group_id, false);
+            }
+            let mut c = ctrl.borrow_mut();
+            if context.group_epoch != c.group_epoch.load(Ordering::SeqCst) {
+                return;
+            }
+            let manual = mode == ReplayMode::Manual;
+            match res {
+                Ok(report) => {
+                    let applied = report.success_count + report.duplicate_count;
+                    if !report.rejected.is_empty() {
+                        let msg = format!(
+                            "{applied} terkirim, {} ditolak server.",
+                            report.rejected.len()
+                        );
+                        c.push_toast(ui, 2, "Sinkronisasi selesai sebagian", &msg, "");
+                        send_os_notification("Sinkronisasi Antrean Finkas", &msg);
+                    } else if manual && report.stopped_unreachable {
+                        c.push_toast(
+                            ui,
+                            2,
+                            "Koneksi terputus",
+                            "Antrean tersimpan untuk dicoba kembali.",
+                            "",
+                        );
+                    } else if applied > 0 {
+                        let msg = format!("{applied} mutasi offline berhasil disinkronkan.");
+                        c.push_toast(ui, 1, "Sinkronisasi selesai", &msg, "");
+                        send_os_notification("Sinkronisasi Antrean Finkas", &msg);
                     }
                 }
-            }
-            if should_refetch && ctrl.borrow().active_group_id == group_id {
-                spawn_fetch_group_data(ctrl, ui, group_id, false);
+                Err(e) => {
+                    c.push_toast(ui, 3, "Sinkronisasi gagal", &e, "");
+                }
             }
         }
         UiEvent::AuditLogFetched { group_id, res } => {
@@ -3478,19 +3582,18 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                     }
                     c.push_toast(ui, 1, title, &res.message, "");
                     if let Some(del_gid) = deleted_group_id {
+                        c.client.clear_cached_group_data(&del_gid);
+                        if c.client
+                            .clear_group_session_if_generation(&del_gid, generation)
+                        {
+                            c.auth_changed();
+                        }
                         c.groups.retain(|g| g.id != del_gid);
                         c.group_admin_list.retain(|g| g.id != del_gid);
                         if c.active_group_id == del_gid {
-                            c.group_epoch.fetch_add(1, Ordering::SeqCst);
-                            c.active_group_id.clear();
-                            c.active_group_name = "Finkas".to_owned();
                             c.prefs.last_group_id.clear();
                             c.save_prefs();
-                            c.reset_group_transient_state(ui);
-                            c.audit_entries.clear();
-                            c.apply_ledger(ui, LedgerState::default(), false);
-                            c.sync_groups_to_ui(ui);
-                            c.refresh_audit_ui(ui);
+                            c.transition(ui, "", "Finkas".to_owned());
                             true
                         } else {
                             c.sync_groups_to_ui(ui);
@@ -3504,13 +3607,14 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
                         false
                     }
                 };
-                spawn_fetch_group_admin_list(ctrl);
+                check_authorization(ctrl, ui);
                 if reset_active {
                     let next_gid = ctrl.borrow().groups.first().map(|g| g.id.clone());
                     if let Some(gid) = next_gid {
                         request_switch_group(ctrl, ui, &gid, true);
                     }
                 }
+                spawn_fetch_group_admin_list(ctrl);
             } else {
                 let mut c = ctrl.borrow_mut();
                 if deleted_group_id.is_some() {
@@ -3625,14 +3729,16 @@ pub fn dispatch_ui_event(ctrl: &SharedController, ui: &AppWindow, event: UiEvent
 }
 
 pub fn spawn_boot(ctrl: &SharedController) {
-    let (rt, client, tx) = {
-        let c = ctrl.borrow();
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+    let (rt, client, tx, seq) = {
+        let mut c = ctrl.borrow_mut();
+        c.boot_seq = c.boot_seq.wrapping_add(1);
+        (c.rt.clone(), c.client.clone(), c.event_sender(), c.boot_seq)
     };
     rt.spawn(async move {
         let groups_res = client.fetch_groups().await;
         let update_res = check_github_release(APP_VERSION, None).await.ok();
-        let _ = tx.send(UiEvent::BootFinished {
+        tx.send(UiEvent::BootFinished {
+            seq,
             groups_res,
             update_res,
         });
@@ -3660,44 +3766,42 @@ pub fn request_switch_group(
             .unwrap_or_else(|| group_id.to_owned())
     };
 
-    let has_token = {
-        let c = ctrl.borrow();
-        c.client.is_super_admin() || c.client.resolve_session_token(group_id, false).is_some()
-    };
-
-    if !has_token {
-        let mut c = ctrl.borrow_mut();
-        c.pending_pin_group_id = group_id.to_owned();
-        ui.set_pin_group_name(target_name.into());
-        ui.set_pin_error("".into());
-        ui.set_pin_value("".into());
-        ui.set_pin_open(true);
-        c.sync_groups_to_ui(ui);
-        return;
-    }
-
     {
         let mut c = ctrl.borrow_mut();
-        if !is_boot && c.client.is_admin_session() && !c.client.is_super_admin() {
-            c.client.clear_admin_session(true);
-            c.sync_session_to_ui(ui);
+        if !is_valid_group_id(group_id) {
+            return;
         }
-        c.group_epoch.fetch_add(1, Ordering::SeqCst);
-        c.active_group_id = group_id.to_owned();
-        c.active_group_name = target_name;
+        if !c.authorized(group_id) {
+            c.login_seq = c.login_seq.wrapping_add(1);
+            c.pending_pin_group_id = group_id.to_owned();
+            c.splash_data_ready = true;
+            if c.active_group_id.is_empty() {
+                c.set_availability(ui, LedgerAvailability::Empty);
+            }
+            ui.set_pin_busy(false);
+            ui.set_pin_group_name(target_name.into());
+            ui.set_pin_error("".into());
+            ui.set_pin_value("".into());
+            ui.set_pin_open(true);
+            c.sync_groups_to_ui(ui);
+            return;
+        }
+        if c.client.is_admin_session()
+            && !c.client.is_super_admin()
+            && c.client.resolve_session_token(group_id, false)
+                != Some(c.client.admin_session_token())
+            && c.active_group_id != group_id
+        {
+            if c.client
+                .clear_admin_session_if_generation(c.generation, true)
+            {
+                c.auth_changed();
+            }
+        }
+        c.transition(ui, group_id, target_name);
         c.prefs.last_group_id = group_id.to_owned();
         c.save_prefs();
-        c.reset_group_transient_state(ui);
-        c.audit_entries.clear();
-        c.sync_groups_to_ui(ui);
-        c.refresh_queue_ui(ui);
-        c.refresh_audit_ui(ui);
-        c.refresh_settings_ui(ui);
-        if let Some(cached) = c.client.load_cached_group_data(group_id) {
-            c.apply_ledger(ui, cached, true);
-        }
     }
-
     spawn_fetch_group_data(ctrl, ui, group_id.to_owned(), true);
 }
 
@@ -3728,19 +3832,25 @@ fn spawn_fetch_group_data_inner(
 ) {
     let (seq, rt, client, tx) = {
         let c = ctrl.borrow();
+        if c.active_group_id != group_id || !c.authorized(&group_id) {
+            return;
+        }
         (
             c.load_seq.fetch_add(1, Ordering::SeqCst) + 1,
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     if !silent {
         ui.set_is_loading(true);
     }
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.fetch_group_data(&group_id).await;
-        let _ = tx.send(UiEvent::GroupDataFetched {
+        tx.send(UiEvent::GroupDataFetched {
             seq,
             group_id,
             roll_kpi,
@@ -3773,8 +3883,9 @@ pub fn spawn_verify_pin(ctrl: &SharedController, ui: &AppWindow, pin: String) {
         ui.set_pin_error("Masukkan 4 digit angka PIN grup.".into());
         return;
     }
-    let (gid, gname, rt, client, tx) = {
-        let c = ctrl.borrow();
+    let (gid, gname, rt, client, tx, seq) = {
+        let mut c = ctrl.borrow_mut();
+        c.login_seq = c.login_seq.wrapping_add(1);
         let gid = c.pending_pin_group_id.clone();
         let gname = c
             .groups
@@ -3782,7 +3893,14 @@ pub fn spawn_verify_pin(ctrl: &SharedController, ui: &AppWindow, pin: String) {
             .find(|g| g.id == gid)
             .map(|g| g.nama.clone())
             .unwrap_or_else(|| gid.clone());
-        (gid, gname, c.rt.clone(), c.client.clone(), c.tx.clone())
+        (
+            gid,
+            gname,
+            c.rt.clone(),
+            c.client.clone(),
+            c.event_sender(),
+            c.login_seq,
+        )
     };
     if gid.is_empty() {
         return;
@@ -3792,10 +3910,14 @@ pub fn spawn_verify_pin(ctrl: &SharedController, ui: &AppWindow, pin: String) {
     ui.set_pin_busy(true);
     ui.set_pin_error("".into());
     rt.spawn(async move {
-        let res = client.verify_group_pin(&gid, &clean_pin).await;
-        let _ = tx.send(UiEvent::PinVerified {
+        if !tx.current(&client) {
+            return;
+        }
+        let res = client.prepare_group_pin(&gid, &clean_pin).await;
+        tx.send(UiEvent::PinVerified {
             group_id: gid,
-            ok: res.status,
+            seq,
+            prepared: res.data.filter(|_| res.status),
             message: res.message,
         });
     });
@@ -3881,20 +4003,17 @@ pub fn handle_request_logout(ctrl: &SharedController, ui: &AppWindow) {
     );
 }
 
-pub fn spawn_admin_login(
-    ctrl: &SharedController,
-    ui: &AppWindow,
-    email: String,
-    password: String,
-) {
-    let (gid, gname, rt, client, tx) = {
-        let c = ctrl.borrow();
+pub fn spawn_admin_login(ctrl: &SharedController, ui: &AppWindow, email: String, password: String) {
+    let (gid, gname, rt, client, tx, seq) = {
+        let mut c = ctrl.borrow_mut();
+        c.login_seq = c.login_seq.wrapping_add(1);
         (
             c.active_group_id.clone(),
             c.active_group_name.clone(),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
+            c.login_seq,
         )
     };
     let sub = format!("Grup {gname}");
@@ -3903,10 +4022,14 @@ pub fn spawn_admin_login(
     ui.set_login_busy(true);
     ui.set_login_error("".into());
     rt.spawn(async move {
-        let res = client.login_admin(&email, &password, &gid).await;
-        let _ = tx.send(UiEvent::AdminLoginFinished {
+        if !tx.current(&client) {
+            return;
+        }
+        let res = client.prepare_admin_login(&email, &password, &gid).await;
+        tx.send(UiEvent::AdminLoginFinished {
             group_id: gid,
-            ok: res.status,
+            seq,
+            prepared: res.data.filter(|_| res.status),
             message: res.message,
         });
     });
@@ -3916,8 +4039,12 @@ pub fn handle_cancel_google_login(ctrl: &SharedController, ui: &AppWindow) {
     let mut c = ctrl.borrow_mut();
     if let Some(flag) = c.google_login_cancel.take() {
         flag.store(true, Ordering::SeqCst);
-        c.google_login_seq = c.google_login_seq.wrapping_add(1);
+    } else if !ui.get_login_open() && ui.get_login_busy() {
+        ui.set_login_busy(false);
+    } else {
+        return;
     }
+    c.login_seq = c.login_seq.wrapping_add(1);
     c.clear_medallion(ui);
     drop(c);
     ui.set_login_google_busy(false);
@@ -3934,44 +4061,45 @@ pub fn handle_request_google_login(ctrl: &SharedController, ui: &AppWindow) {
         if let Some(prev) = c.google_login_cancel.take() {
             prev.store(true, Ordering::SeqCst);
         }
-        c.google_login_seq = c.google_login_seq.wrapping_add(1);
-        let seq = c.google_login_seq;
+        c.login_seq = c.login_seq.wrapping_add(1);
+        let seq = c.login_seq;
         c.google_login_cancel = Some(cancel.clone());
         (
             seq,
             c.active_group_id.clone(),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     ui.set_login_google_busy(true);
     ui.set_login_error("".into());
     let origin = client.public_origin();
     rt.spawn(async move {
-        let session = match crate::google_auth::GoogleLoopbackSession::bind(&origin, cancel.clone()).await {
-            Ok(s) => s,
-            Err(err) => {
-                let _ = tx.send(UiEvent::GoogleLoginFinished {
-                    seq,
-                    group_id: gid,
-                    ok: false,
-                    cancelled: false,
-                    email: String::new(),
-                    message: err,
-                });
-                return;
-            }
-        };
+        let session =
+            match crate::google_auth::GoogleLoopbackSession::bind(&origin, cancel.clone()).await {
+                Ok(s) => s,
+                Err(err) => {
+                    tx.send(UiEvent::GoogleLoginFinished {
+                        seq,
+                        group_id: gid,
+                        prepared: None,
+                        cancelled: false,
+                        message: err,
+                    });
+                    return;
+                }
+            };
+        if cancel.load(Ordering::SeqCst) || !tx.current(&client) {
+            return;
+        }
         let auth_url = session.auth_url.clone();
         if let Err(err) = open::that(&auth_url) {
-            cancel.store(true, Ordering::SeqCst);
-            let _ = tx.send(UiEvent::GoogleLoginFinished {
+            tx.send(UiEvent::GoogleLoginFinished {
                 seq,
                 group_id: gid,
-                ok: false,
+                prepared: None,
                 cancelled: false,
-                email: String::new(),
                 message: format!("Gagal membuka browser untuk login Google: {err}"),
             });
             return;
@@ -3980,51 +4108,36 @@ pub fn handle_request_google_login(ctrl: &SharedController, ui: &AppWindow) {
             Ok(t) => t,
             Err(err) => {
                 let was_cancelled = cancel.load(Ordering::SeqCst);
-                let _ = tx.send(UiEvent::GoogleLoginFinished {
+                tx.send(UiEvent::GoogleLoginFinished {
                     seq,
                     group_id: gid,
-                    ok: false,
+                    prepared: None,
                     cancelled: was_cancelled,
-                    email: String::new(),
                     message: err,
                 });
                 return;
             }
         };
         if cancel.load(Ordering::SeqCst) {
-            let _ = tx.send(UiEvent::GoogleLoginFinished {
+            tx.send(UiEvent::GoogleLoginFinished {
                 seq,
                 group_id: gid,
-                ok: false,
+                prepared: None,
                 cancelled: true,
-                email: String::new(),
                 message: String::new(),
             });
             return;
         }
-        let _ = tx.send(UiEvent::GoogleLoginExchanging { seq });
-        let res = client.login_google_super_admin(&token).await;
+        tx.send(UiEvent::GoogleLoginExchanging { seq });
+        let res = client.prepare_google_login(&token).await;
         if cancel.load(Ordering::SeqCst) {
-            if res.status {
-                let _ = client.logout_admin().await;
-            }
-            let _ = tx.send(UiEvent::GoogleLoginFinished {
-                seq,
-                group_id: gid,
-                ok: false,
-                cancelled: true,
-                email: String::new(),
-                message: String::new(),
-            });
             return;
         }
-        let email = client.admin_email();
-        let _ = tx.send(UiEvent::GoogleLoginFinished {
+        tx.send(UiEvent::GoogleLoginFinished {
             seq,
             group_id: gid,
-            ok: res.status,
+            prepared: res.data.filter(|_| res.status),
             cancelled: false,
-            email,
             message: res.message,
         });
     });
@@ -4037,14 +4150,15 @@ pub fn handle_request_google_login(_ctrl: &SharedController, ui: &AppWindow) {
     );
 }
 
-pub fn spawn_logout(ctrl: &SharedController) {
-    let (rt, client, tx) = {
-        let c = ctrl.borrow();
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
-    };
-    rt.spawn(async move {
-        let _ = client.logout_admin().await;
-        let _ = tx.send(UiEvent::LogoutFinished);
+pub fn spawn_logout(ctrl: &SharedController, ui: &AppWindow) {
+    let mut c = ctrl.borrow_mut();
+    let token = c.client.logout_local();
+    c.auth_changed();
+    c.transition(ui, "", "Finkas".into());
+    c.push_toast(ui, 0, "Berhasil keluar", "Sesi pengurus dihapus.", "");
+    let client = c.client.clone();
+    c.rt.spawn(async move {
+        client.revoke_admin_token(&token).await;
     });
 }
 
@@ -4055,6 +4169,9 @@ pub fn spawn_deliver_mutation(
     medallion_tone: i32,
     is_edit: bool,
 ) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let (gid, epoch_val, rt, client, tx) = {
         let mut c = ctrl.borrow_mut();
         if c.active_group_id.is_empty() {
@@ -4071,13 +4188,16 @@ pub fn spawn_deliver_mutation(
             c.group_epoch.load(Ordering::SeqCst),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     let payload_to_send = payload.clone();
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let delivery = deliver_mutation(&client, &gid, payload_to_send).await;
-        let _ = tx.send(UiEvent::MutationDelivered {
+        tx.send(UiEvent::MutationDelivered {
             group_id: gid,
             epoch_val,
             success_title,
@@ -4090,7 +4210,7 @@ pub fn spawn_deliver_mutation(
 }
 
 pub fn handle_submit_composer(ctrl: &SharedController, ui: &AppWindow) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     let is_bulk = ui.get_form_is_bulk();
@@ -4272,6 +4392,9 @@ pub fn handle_submit_composer(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_begin_edit(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let maybe_trx = {
         let c = ctrl.borrow();
         c.ledger
@@ -4346,7 +4469,7 @@ pub fn handle_submit_edit(ctrl: &SharedController, ui: &AppWindow) {
 pub fn handle_request_delete(ctrl: &SharedController, ui: &AppWindow) {
     let (id, detail) = {
         let mut c = ctrl.borrow_mut();
-        if !c.is_effective_admin() {
+        if !c.can_write() {
             return;
         }
         if c.selected_trx_id.is_empty() {
@@ -4394,7 +4517,7 @@ pub fn handle_request_delete(ctrl: &SharedController, ui: &AppWindow) {
 pub fn handle_history_bulk_delete_requested(ctrl: &SharedController, ui: &AppWindow) {
     let count = {
         let mut c = ctrl.borrow_mut();
-        if !c.is_effective_admin() {
+        if !c.can_write() {
             c.push_toast(
                 ui,
                 3,
@@ -4452,7 +4575,7 @@ pub fn handle_history_bulk_delete_requested(ctrl: &SharedController, ui: &AppWin
 pub fn spawn_bulk_delete_transactions(ctrl: &SharedController, ids: Vec<String>) {
     let (gid, epoch, epoch_val, rt, client, tx) = {
         let mut c = ctrl.borrow_mut();
-        if !c.is_effective_admin() {
+        if !c.can_write() {
             c.history_bulk_deleting = false;
             return;
         }
@@ -4464,23 +4587,34 @@ pub fn spawn_bulk_delete_transactions(ctrl: &SharedController, ids: Vec<String>)
         c.history_bulk_deleting = true;
         let epoch = c.group_epoch.clone();
         let epoch_val = epoch.load(Ordering::SeqCst);
-        (gid, epoch, epoch_val, c.rt.clone(), c.client.clone(), c.tx.clone())
+        (
+            gid,
+            epoch,
+            epoch_val,
+            c.rt.clone(),
+            c.client.clone(),
+            c.event_sender(),
+        )
     };
     rt.spawn(async move {
         let mut deleted_ids = Vec::new();
-        let mut offline_count = 0usize;
+        let mut queued_ids = Vec::new();
         let mut failed_count = 0usize;
+        let mut unauthorized = false;
         for id in ids {
-            if epoch.load(Ordering::SeqCst) != epoch_val {
+            if epoch.load(Ordering::SeqCst) != epoch_val || !tx.current(&client) {
                 break;
             }
             let payload = build_delete_transaction(&id);
             match deliver_mutation(&client, &gid, payload).await {
                 Ok(d) if d.queued => {
-                    offline_count += 1;
-                    deleted_ids.push(id);
+                    queued_ids.push(id);
                 }
                 Ok(d) if d.delivered => {
+                    if d.unauthorized() {
+                        unauthorized = true;
+                        break;
+                    }
                     let ok = d
                         .response
                         .as_ref()
@@ -4497,11 +4631,12 @@ pub fn spawn_bulk_delete_transactions(ctrl: &SharedController, ids: Vec<String>)
                 }
             }
         }
-        let _ = tx.send(UiEvent::BulkTransactionsDeleted {
+        tx.send(UiEvent::BulkTransactionsDeleted {
+            unauthorized,
             group_id: gid,
             epoch_val,
             deleted_ids,
-            offline_count,
+            queued_ids,
             failed_count,
         });
     });
@@ -4513,6 +4648,19 @@ pub fn handle_confirm_accepted(ctrl: &SharedController, ui: &AppWindow) {
         let mut c = ctrl.borrow_mut();
         c.pending_delete_trx_id.clear();
         let action = std::mem::replace(&mut c.pending_confirm, PendingConfirm::None);
+        if !matches!(
+            &action,
+            PendingConfirm::None
+                | PendingConfirm::AdminLogin { .. }
+                | PendingConfirm::Logout { .. }
+                | PendingConfirm::DeleteGroup { .. }
+                | PendingConfirm::RevokeSuperAdmin { .. }
+                | PendingConfirm::DeleteQueueItem { .. }
+                | PendingConfirm::ReplayQueue { .. }
+        ) && !c.can_write()
+        {
+            return;
+        }
         let check_res = confirm_plan_is_valid(
             &action,
             c.client.is_admin_session(),
@@ -4557,7 +4705,7 @@ pub fn handle_confirm_accepted(ctrl: &SharedController, ui: &AppWindow) {
             spawn_admin_login(ctrl, ui, email, password);
         }
         PendingConfirm::Logout { .. } => {
-            spawn_logout(ctrl);
+            spawn_logout(ctrl, ui);
         }
         PendingConfirm::SubmitMutation(plan) => {
             {
@@ -4593,8 +4741,26 @@ pub fn handle_confirm_accepted(ctrl: &SharedController, ui: &AppWindow) {
                 plan.is_edit,
             );
         }
-        PendingConfirm::DeleteQueueItem { id, .. } => {
-            execute_queue_delete_item(ctrl, ui, id);
+        PendingConfirm::ReplayQueue { .. } => schedule_replay(ctrl, ui, ReplayMode::Manual, true),
+        PendingConfirm::DeleteQueueItem { id, rejected, .. } => {
+            if change_queue_item(
+                ctrl,
+                ui,
+                id,
+                if rejected {
+                    dismiss_rejected
+                } else {
+                    delete_group_queue_item
+                },
+            ) {
+                ctrl.borrow_mut().push_toast(
+                    ui,
+                    1,
+                    "Antrean dihapus",
+                    "Item dihapus dari antrean lokal.",
+                    "",
+                );
+            }
         }
         PendingConfirm::DeleteAttachment { trx_id, .. } => {
             spawn_delete_attachment_for(ctrl, trx_id);
@@ -4755,6 +4921,9 @@ pub fn handle_confirm_accepted(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn spawn_upload_attachment(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let (gid, epoch_val, trx_id, rt, client, tx) = {
         let c = ctrl.borrow();
         (
@@ -4763,7 +4932,7 @@ pub fn spawn_upload_attachment(ctrl: &SharedController, ui: &AppWindow) {
             c.selected_trx_id.clone(),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     if gid.is_empty() || trx_id.is_empty() {
@@ -4779,9 +4948,13 @@ pub fn spawn_upload_attachment(ctrl: &SharedController, ui: &AppWindow) {
         }
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let (name, mime, bytes) = picked;
         let res = upload_attachment(&client, &gid, &trx_id, &name, &mime, &bytes).await;
-        let _ = tx.send(UiEvent::AttachmentUploaded {
+        tx.send(UiEvent::AttachmentUploaded {
+            trx_id,
             group_id: gid,
             epoch_val,
             res,
@@ -4790,6 +4963,9 @@ pub fn spawn_upload_attachment(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn spawn_download_attachment(ctrl: &SharedController) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let (gid, trx_id, rt, client, tx) = {
         let c = ctrl.borrow();
         (
@@ -4797,22 +4973,25 @@ pub fn spawn_download_attachment(ctrl: &SharedController) {
             c.selected_trx_id.clone(),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     if gid.is_empty() || trx_id.is_empty() {
         return;
     }
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = download_attachment(&client, &gid, &trx_id).await;
-        let _ = tx.send(UiEvent::AttachmentDownloaded { res });
+        tx.send(UiEvent::AttachmentDownloaded { trx_id, res });
     });
 }
 
 pub fn handle_request_delete_attachment(ctrl: &SharedController, ui: &AppWindow) {
     let (trx_id, att_name) = {
         let mut c = ctrl.borrow_mut();
-        if !c.is_effective_admin() {
+        if !c.can_write() {
             return;
         }
         let gid = c.active_group_id.clone();
@@ -4850,6 +5029,9 @@ pub fn spawn_delete_attachment(ctrl: &SharedController) {
 }
 
 pub fn spawn_delete_attachment_for(ctrl: &SharedController, trx_id: String) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let (gid, epoch_val, rt, client, tx) = {
         let c = ctrl.borrow();
         (
@@ -4857,15 +5039,19 @@ pub fn spawn_delete_attachment_for(ctrl: &SharedController, trx_id: String) {
             c.group_epoch.load(Ordering::SeqCst),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     if gid.is_empty() || trx_id.is_empty() {
         return;
     }
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = delete_attachment(&client, &gid, &trx_id).await;
-        let _ = tx.send(UiEvent::AttachmentDeleted {
+        tx.send(UiEvent::AttachmentDeleted {
+            trx_id,
             group_id: gid,
             epoch_val,
             res,
@@ -4881,21 +5067,29 @@ pub fn spawn_heartbeat(ctrl: &SharedController, ui: &AppWindow) {
             c.last_read_marker.clone(),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     if gid.is_empty() || ui.get_pin_open() {
         return;
     }
     rt.spawn(async move {
-        let check = client.check_group_update(&gid, &since).await;
-        if check.has_update {
-            let _ = tx.send(UiEvent::HeartbeatUpdate { group_id: gid });
+        if !tx.current(&client) {
+            return;
         }
+        let check = client.check_group_update(&gid, &since).await;
+        tx.send(UiEvent::HeartbeatUpdate {
+            group_id: gid,
+            online: (200..300).contains(&check.http_status),
+            has_update: check.has_update,
+        });
     });
 }
 
 pub fn handle_export_history_csv(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let (csv, group_name) = {
         let c = ctrl.borrow();
         (
@@ -4918,6 +5112,9 @@ pub fn handle_export_history_csv(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_export_report_csv(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let result = {
         let c = ctrl.borrow();
         let val = ledger_to_report_value(&c.ledger);
@@ -4947,6 +5144,9 @@ pub fn handle_export_report_csv(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_print_report_html(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let result = {
         let c = ctrl.borrow();
         let val = ledger_to_report_value(&c.ledger);
@@ -4976,6 +5176,9 @@ pub fn handle_print_report_html(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_print_annual_recap(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let (html, year) = {
         let c = ctrl.borrow();
         (
@@ -5000,6 +5203,9 @@ pub fn handle_print_annual_recap(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_copy_wa_reminder(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let maybe = {
         let c = ctrl.borrow();
         build_dues_reminder_wa(&c.ledger, &c.active_group_name, Utc::now())
@@ -5023,6 +5229,9 @@ pub fn handle_copy_wa_reminder(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_copy_receipt(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let maybe = {
         let c = ctrl.borrow();
         c.ledger
@@ -5046,6 +5255,9 @@ pub fn handle_copy_receipt(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_print_receipt(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let maybe = {
         let c = ctrl.borrow();
         c.ledger
@@ -5073,6 +5285,9 @@ pub fn handle_print_receipt(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_copy_member_wa(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let wa = ui.get_mem_wa().to_string();
     if wa.trim().is_empty() {
         ctrl.borrow_mut()
@@ -5092,6 +5307,9 @@ pub fn handle_copy_member_wa(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_copy_self_pay(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let maybe = {
         let c = ctrl.borrow();
         let months: Vec<usize> = (0..12).collect();
@@ -5210,7 +5428,7 @@ pub fn handle_dues_cell_clicked(
     year: i32,
     status_code: i32,
 ) {
-    let is_admin = ctrl.borrow().is_effective_admin();
+    let is_admin = ctrl.borrow().can_write();
     let m_idx = month_idx.clamp(0, 11) as usize;
     if is_admin {
         if status_code == 2 || status_code == 3 {
@@ -5285,6 +5503,9 @@ pub fn open_composer_modal_tab(
     month_idx: Option<usize>,
     year: Option<i32>,
 ) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let (cat_id, bulan_idx, tahun, ket) = {
         let mut c = ctrl.borrow_mut();
         c.editing_trx_id.clear();
@@ -5391,6 +5612,9 @@ pub fn open_quickpay_modal(
     initial_month: Option<usize>,
     year: i32,
 ) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let (member_name, arrears_raw, months) = {
         let c = ctrl.borrow();
         let name = c
@@ -5793,6 +6017,9 @@ pub fn handle_composer_option_changed(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn handle_quickpay_nominal_changed(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     ui.set_quickpay_error("".into());
     let c = ctrl.borrow();
     let sel_count = c.quickpay_months.iter().filter(|m| m.selected).count();
@@ -5938,6 +6165,9 @@ pub fn handle_composer_flow_changed(ctrl: &SharedController, ui: &AppWindow, is_
 }
 
 pub fn handle_quickpay_toggle_month(ctrl: &SharedController, ui: &AppWindow, month_idx: i32) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let mut c = ctrl.borrow_mut();
     if let Some(m) = c
         .quickpay_months
@@ -5951,6 +6181,9 @@ pub fn handle_quickpay_toggle_month(ctrl: &SharedController, ui: &AppWindow, mon
 }
 
 pub fn handle_quickpay_select_all_overdue(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let mut c = ctrl.borrow_mut();
     let has_due = c.quickpay_months.iter().any(|m| m.is_due);
     for m in &mut c.quickpay_months {
@@ -5961,6 +6194,9 @@ pub fn handle_quickpay_select_all_overdue(ctrl: &SharedController, ui: &AppWindo
 }
 
 pub fn handle_quickpay_select_single_next(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let mut c = ctrl.borrow_mut();
     let first_idx = c
         .quickpay_months
@@ -5975,7 +6211,7 @@ pub fn handle_quickpay_select_single_next(ctrl: &SharedController, ui: &AppWindo
 }
 
 pub fn submit_iuran_modal(ctrl: &SharedController, ui: &AppWindow) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     let nominal = parse_nominal_digits(&ui.get_form_nominal().to_string());
@@ -6022,50 +6258,55 @@ pub fn submit_iuran_modal(ctrl: &SharedController, ui: &AppWindow) {
     };
 
     let selected_cat_id = ui.get_form_selected_cat_id().to_string();
-    let (ids, all_ineligible, dropped_count, cat_id, single_name) = {
-        let mut c = ctrl.borrow_mut();
-        let eligible_ids: HashSet<String> = build_composer_members(
-            &c.ledger,
-            tahun_int,
-            bulan_idx,
-            "",
-            &c.composer_selected_members,
-            now,
-        )
-        .into_iter()
-        .filter(|m| !m.disabled)
-        .map(|m| m.id)
-        .collect();
-        let before_len = c.composer_selected_members.len();
-        c.composer_selected_members
-            .retain(|id| eligible_ids.contains(id));
-        let after_len = c.composer_selected_members.len();
-        let all_ineligible = before_len > 0 && after_len == 0;
-        let dropped_count = before_len.saturating_sub(after_len);
-        let mut ids: Vec<String> = c.composer_selected_members.iter().cloned().collect();
-        ids.sort();
-        let single_name = if ids.len() == 1 {
-            c.ledger
-                .anggota
-                .iter()
-                .find(|a| a.id_anggota == ids[0])
-                .map(|a| a.nama_anggota.clone())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let resolved_cat = if !selected_cat_id.is_empty()
-            && c.ledger
-                .kategori
-                .iter()
-                .any(|k| k.id_kategori == selected_cat_id && k.tipe.eq_ignore_ascii_case("Masuk"))
+    let (ids, all_ineligible, dropped_count, cat_id, single_name) =
         {
-            selected_cat_id
-        } else {
-            find_default_dues_category_id(&c.ledger.kategori)
+            let mut c = ctrl.borrow_mut();
+            let eligible_ids: HashSet<String> = build_composer_members(
+                &c.ledger,
+                tahun_int,
+                bulan_idx,
+                "",
+                &c.composer_selected_members,
+                now,
+            )
+            .into_iter()
+            .filter(|m| !m.disabled)
+            .map(|m| m.id)
+            .collect();
+            let before_len = c.composer_selected_members.len();
+            c.composer_selected_members
+                .retain(|id| eligible_ids.contains(id));
+            let after_len = c.composer_selected_members.len();
+            let all_ineligible = before_len > 0 && after_len == 0;
+            let dropped_count = before_len.saturating_sub(after_len);
+            let mut ids: Vec<String> = c.composer_selected_members.iter().cloned().collect();
+            ids.sort();
+            let single_name = if ids.len() == 1 {
+                c.ledger
+                    .anggota
+                    .iter()
+                    .find(|a| a.id_anggota == ids[0])
+                    .map(|a| a.nama_anggota.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let resolved_cat = if !selected_cat_id.is_empty()
+                && c.ledger.kategori.iter().any(|k| {
+                    k.id_kategori == selected_cat_id && k.tipe.eq_ignore_ascii_case("Masuk")
+                }) {
+                selected_cat_id
+            } else {
+                find_default_dues_category_id(&c.ledger.kategori)
+            };
+            (
+                ids,
+                all_ineligible,
+                dropped_count,
+                resolved_cat,
+                single_name,
+            )
         };
-        (ids, all_ineligible, dropped_count, resolved_cat, single_name)
-    };
     if all_ineligible {
         ui.set_form_error(
             "Semua anggota yang dipilih sudah lunas atau tidak ditagih pada periode ini.".into(),
@@ -6178,7 +6419,7 @@ pub fn submit_iuran_modal(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn submit_ops_modal(ctrl: &SharedController, ui: &AppWindow) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     let is_income = ui.get_form_is_income();
@@ -6309,7 +6550,7 @@ pub fn submit_ops_modal(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn submit_edit_trx(ctrl: &SharedController, ui: &AppWindow) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     let edit_id = ctrl.borrow().editing_trx_id.clone();
@@ -6441,7 +6682,7 @@ pub fn submit_edit_trx(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn submit_quickpay(ctrl: &SharedController, ui: &AppWindow) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     let nominal = parse_nominal_digits(&ui.get_quickpay_nominal().to_string());
@@ -6793,13 +7034,8 @@ pub fn validate_email_address(raw: &str) -> Result<String, &'static str> {
 
 // ── Phase 3B: Master Data Handlers ───────────────────────────────────────────
 
-pub fn handle_master_add_member(
-    ctrl: &SharedController,
-    ui: &AppWindow,
-    nama: &str,
-    no_wa: &str,
-) {
-    if !ctrl.borrow().is_effective_admin() {
+pub fn handle_master_add_member(ctrl: &SharedController, ui: &AppWindow, nama: &str, no_wa: &str) {
+    if !ctrl.borrow().can_write() {
         return;
     }
     ui.set_master_member_error("".into());
@@ -6849,7 +7085,7 @@ pub fn handle_master_toggle_member_status(
     if current_status.eq_ignore_ascii_case("Aktif") {
         let nama = {
             let mut c = ctrl.borrow_mut();
-            if !c.is_effective_admin() {
+            if !c.can_write() {
                 return;
             }
             let nama = c
@@ -6879,7 +7115,7 @@ pub fn handle_master_toggle_member_status(
         );
         return;
     }
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     let payload = build_update_member_status(id, "Aktif", None, None);
@@ -6893,7 +7129,7 @@ pub fn handle_master_save_member_edit(
     nama: &str,
     no_wa: &str,
 ) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     ui.set_master_member_edit_error("".into());
@@ -6942,6 +7178,9 @@ pub fn handle_master_save_member_edit(
 }
 
 pub fn handle_master_open_member_wa(ctrl: &SharedController, ui: &AppWindow, raw_wa: &str) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let Some(url) = build_wa_chat_url(raw_wa) else {
         ctrl.borrow_mut().push_toast(
             ui,
@@ -6967,7 +7206,7 @@ pub fn handle_master_request_delete_member(
 ) {
     {
         let mut c = ctrl.borrow_mut();
-        if !c.is_effective_admin() {
+        if !c.can_write() {
             return;
         }
         ui.set_master_member_error("".into());
@@ -7009,7 +7248,7 @@ pub fn handle_master_add_category(
     nama: &str,
     is_income: bool,
 ) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     ui.set_master_cat_error("".into());
@@ -7047,7 +7286,7 @@ pub fn handle_master_request_delete_category(
 ) {
     {
         let mut c = ctrl.borrow_mut();
-        if !c.is_effective_admin() {
+        if !c.can_write() {
             return;
         }
         ui.set_master_cat_error("".into());
@@ -7084,7 +7323,7 @@ pub fn handle_master_request_delete_category(
 }
 
 pub fn handle_master_save_monthly_fee(ctrl: &SharedController, ui: &AppWindow, raw: &str) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     ui.set_master_rules_error("".into());
@@ -7120,7 +7359,7 @@ pub fn handle_master_save_monthly_fee(ctrl: &SharedController, ui: &AppWindow, r
 }
 
 pub fn handle_master_save_kas_start(ctrl: &SharedController, ui: &AppWindow, raw: &str) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     ui.set_master_rules_error("".into());
@@ -7153,7 +7392,7 @@ pub fn handle_master_save_kas_start(ctrl: &SharedController, ui: &AppWindow, raw
 }
 
 pub fn handle_master_add_skipped_month(ctrl: &SharedController, ui: &AppWindow, raw: &str) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     ui.set_master_rules_error("".into());
@@ -7185,7 +7424,7 @@ pub fn handle_master_add_skipped_month(ctrl: &SharedController, ui: &AppWindow, 
 }
 
 pub fn handle_master_remove_skipped_month(ctrl: &SharedController, code: &str) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     let payload = build_remove_skipped_month(code);
@@ -7200,7 +7439,7 @@ pub fn handle_master_save_payment_account(
     holder: &str,
     whatsapp: &str,
 ) {
-    if !ctrl.borrow().is_effective_admin() {
+    if !ctrl.borrow().can_write() {
         return;
     }
     ui.set_master_rules_error("".into());
@@ -7236,28 +7475,34 @@ pub fn handle_master_save_payment_account(
 pub fn spawn_fetch_group_admin_list(ctrl: &SharedController) {
     let (rt, client, tx) = {
         let c = ctrl.borrow();
-        if !c.client.is_super_admin() {
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
             return;
         }
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.group_admin_list().await;
-        let _ = tx.send(UiEvent::GroupAdminListFetched { res });
+        tx.send(UiEvent::GroupAdminListFetched { res });
     });
 }
 
 pub fn spawn_fetch_super_admins(ctrl: &SharedController) {
     let (rt, client, tx) = {
         let c = ctrl.borrow();
-        if !c.client.is_super_admin() {
+        if !c.is_effective_admin() || !c.client.is_super_admin() {
             return;
         }
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.list_super_admins().await;
-        let _ = tx.send(UiEvent::SuperAdminsFetched { res });
+        tx.send(UiEvent::SuperAdminsFetched { res });
     });
 }
 
@@ -7328,13 +7573,16 @@ pub fn spawn_group_admin_create(
     }
     let (rt, client, tx) = {
         let c = ctrl.borrow();
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client
             .group_admin_create(&group_name, &pin_trimmed, &cleaned_email, &password, skip_admin)
             .await;
-        let _ = tx.send(UiEvent::GroupAdminMutated {
+        tx.send(UiEvent::GroupAdminMutated {
             title: "Grup Dibuat",
             deleted_group_id: None,
             res,
@@ -7377,11 +7625,14 @@ pub fn spawn_group_admin_rename(
     ui.set_master_selected_group_admin_id("".into());
     let (rt, client, tx) = {
         let c = ctrl.borrow();
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.group_admin_rename(&group_id, &group_name).await;
-        let _ = tx.send(UiEvent::GroupAdminMutated {
+        tx.send(UiEvent::GroupAdminMutated {
             title: "Nama Grup Diperbarui",
             deleted_group_id: None,
             res,
@@ -7413,11 +7664,14 @@ pub fn spawn_group_admin_set_pin(
     ui.set_master_selected_group_admin_id("".into());
     let (rt, client, tx) = {
         let c = ctrl.borrow();
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.group_admin_set_pin(&group_id, &pin_trimmed).await;
-        let _ = tx.send(UiEvent::GroupAdminMutated {
+        tx.send(UiEvent::GroupAdminMutated {
             title: "PIN Grup Diperbarui",
             deleted_group_id: None,
             res,
@@ -7458,13 +7712,16 @@ pub fn spawn_group_admin_set_credentials(
     ui.set_master_selected_group_admin_id("".into());
     let (rt, client, tx) = {
         let c = ctrl.borrow();
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client
             .group_admin_set_credentials(&group_id, &cleaned_email, &password)
             .await;
-        let _ = tx.send(UiEvent::GroupAdminMutated {
+        tx.send(UiEvent::GroupAdminMutated {
             title: "Kredensial Grup Diperbarui",
             deleted_group_id: None,
             res,
@@ -7514,11 +7771,14 @@ pub fn spawn_group_admin_remove(ctrl: &SharedController, group_id: String) {
         if !c.is_effective_admin() || !c.client.is_super_admin() {
             return;
         }
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.group_admin_remove(&group_id).await;
-        let _ = tx.send(UiEvent::GroupAdminMutated {
+        tx.send(UiEvent::GroupAdminMutated {
             title: "Grup Dihapus",
             deleted_group_id: Some(group_id),
             res,
@@ -7557,11 +7817,14 @@ pub fn spawn_add_super_admin(ctrl: &SharedController, ui: &AppWindow, email: Str
     }
     let (rt, client, tx) = {
         let c = ctrl.borrow();
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.add_super_admin(&cleaned).await;
-        let _ = tx.send(UiEvent::SuperAdminMutated { res });
+        tx.send(UiEvent::SuperAdminMutated { res });
     });
 }
 
@@ -7611,104 +7874,156 @@ pub fn spawn_remove_super_admin(ctrl: &SharedController, email: String) {
         if !c.is_effective_admin() || !c.client.is_super_admin() {
             return;
         }
-        (c.rt.clone(), c.client.clone(), c.tx.clone())
+        (c.rt.clone(), c.client.clone(), c.event_sender())
     };
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.remove_super_admin(&email).await;
-        let _ = tx.send(UiEvent::SuperAdminMutated { res });
+        tx.send(UiEvent::SuperAdminMutated { res });
     });
 }
 
 // ── Phase 3B: Offline Queue Handlers ─────────────────────────────────────────
 
 pub fn spawn_sync_queue(ctrl: &SharedController, ui: &AppWindow) {
-    let (gid, is_admin, rt, client, tx) = {
-        let c = ctrl.borrow();
-        (
-            c.active_group_id.clone(),
-            c.is_effective_admin(),
-            c.rt.clone(),
-            c.client.clone(),
-            c.tx.clone(),
-        )
+    schedule_replay(ctrl, ui, ReplayMode::Manual, false);
+}
+
+fn schedule_replay(ctrl: &SharedController, ui: &AppWindow, mode: ReplayMode, confirmed: bool) {
+    let mut c = ctrl.borrow_mut();
+    let gid = c.active_group_id.clone();
+    let scope = c.queue_scope();
+    if scope.is_empty() || c.replay_active() || (mode == ReplayMode::Automatic && !c.is_online) {
+        return;
+    }
+    let mut rows = match list_group_queue(&c.client, &gid) {
+        Ok(snapshot) => snapshot.items,
+        Err(e) => {
+            c.push_toast(ui, 3, "Gagal membaca antrean", &e, "");
+            return;
+        }
     };
-    if gid.is_empty() {
+    rows.retain(|r| r["status"] == "pending" && owned_item(r, &gid, &scope));
+    let Some(first) = rows.first() else {
+        return;
+    };
+    if mode == ReplayMode::Automatic {
+        let payload = &first["payload"];
+        if !matches!(
+            payload["action"].as_str(),
+            Some("tambahTransaksi" | "tambahTransaksiMassal" | "editTransaksi" | "hapusTransaksi")
+        ) || payload["operationId"]
+            .as_str()
+            .is_none_or(|op| op.trim().is_empty())
+        {
+            return;
+        }
+    } else if !confirmed
+        && rows.iter().any(|v| {
+            matches!(
+                v["payload"]["action"].as_str(),
+                Some("tambahAnggota" | "tambahKategori")
+            )
+        })
+    {
+        c.pending_confirm = PendingConfirm::ReplayQueue {
+            group_id: gid,
+            epoch_val: c.group_epoch.load(Ordering::SeqCst),
+        };
+        open_confirm_dialog(ui, 2, "Kirim ulang antrean?",
+            "Anggota atau kategori bisa tercatat dua kali jika permintaan sebelumnya sudah diterima server.",
+            "Periksa data grup sebelum melanjutkan.", "Kirim ulang");
         return;
     }
-    if !is_admin {
-        ctrl.borrow_mut().push_toast(
-            ui,
-            2,
-            "Khusus pengurus",
-            "Masuk sebagai pengurus untuk menyinkronkan antrean offline.",
-            "",
-        );
+    c.replay_seq = c.replay_seq.wrapping_add(1);
+    let run = c.replay_seq;
+    if !c
+        .replays
+        .entry((gid.clone(), scope.clone()))
+        .or_default()
+        .begin(run, mode, Instant::now())
+    {
         return;
     }
+    c.replay_overlay.extend(rows);
+    let tx = c.event_sender();
+    let client = c.client.clone();
     ui.set_queue_syncing(true);
-    rt.spawn(async move {
-        let res = sync_offline_queue(&client, &gid).await;
-        let _ = tx.send(UiEvent::QueueSynced { group_id: gid, res });
+    c.rt.spawn(async move {
+        let res =
+            sync_offline_queue_guarded(&client, &gid, mode, tx.generation, || tx.current(&client))
+                .await;
+        tx.send(UiEvent::QueueSynced {
+            group_id: gid,
+            scope,
+            run,
+            mode,
+            res,
+        });
     });
 }
 
-pub fn handle_queue_delete_item(ctrl: &SharedController, ui: &AppWindow, id: i32) {
-    let gname = {
-        let mut c = ctrl.borrow_mut();
-        if !c.is_effective_admin() {
-            return;
-        }
-        let gid = c.active_group_id.clone();
-        let epoch_val = c.group_epoch.load(Ordering::SeqCst);
-        let gname = c.active_group_name.clone();
-        c.pending_confirm = PendingConfirm::DeleteQueueItem {
-            group_id: gid,
-            epoch_val,
-            id,
-        };
-        gname
-    };
-    let detail = if gname.is_empty() {
-        format!("ID antrean: #{id}")
-    } else {
-        format!("ID antrean: #{id}\nGrup: {gname}")
+pub fn handle_queue_delete_item(ctrl: &SharedController, ui: &AppWindow, id: i32, rejected: bool) {
+    let mut c = ctrl.borrow_mut();
+    if !c.is_effective_admin() || c.replay_active() {
+        return;
+    }
+    c.pending_confirm = PendingConfirm::DeleteQueueItem {
+        group_id: c.active_group_id.clone(),
+        epoch_val: c.group_epoch.load(Ordering::SeqCst),
+        id,
+        rejected,
     };
     open_confirm_dialog(
         ui,
         2,
-        "Hapus Item Antrean?",
+        if rejected {
+            "Hapus item yang ditolak?"
+        } else {
+            "Hapus Item Antrean?"
+        },
         "Mutasi offline ini akan dihapus dari antrean lokal dan tidak akan dikirim ke server.",
-        &detail,
+        &format!("ID antrean: #{id}\nGrup: {}", c.active_group_name),
         "Hapus Antrean",
     );
 }
 
-pub fn execute_queue_delete_item(ctrl: &SharedController, ui: &AppWindow, id: i32) {
-    let result = {
-        let c = ctrl.borrow();
-        if !c.is_effective_admin() {
-            return;
-        }
-        delete_group_queue_item(&c.client, id as i64, &c.active_group_id)
-    };
+fn change_queue_item(
+    ctrl: &SharedController,
+    ui: &AppWindow,
+    id: i32,
+    change: fn(&FinkasClient, i64, &str) -> Result<bool, String>,
+) -> bool {
     let mut c = ctrl.borrow_mut();
-    match result {
+    if !c.is_effective_admin() || c.replay_active() {
+        return false;
+    }
+    match change(&c.client, i64::from(id), &c.active_group_id) {
         Ok(true) => {
-            c.refresh_queue_ui(ui);
-            c.push_toast(ui, 1, "Antrean dihapus", "Item dihapus dari antrean lokal.", "");
+            c.reconcile(ui, false);
+            return true;
         }
         Ok(false) => {
             c.push_toast(
                 ui,
                 2,
-                "Penghapusan ditolak",
-                "Item bukan milik grup aktif atau sesi pengurus tidak aktif.",
+                "Perubahan ditolak",
+                "Periksa grup, sesi pengurus, dan status item.",
                 "",
             );
         }
         Err(e) => {
-            c.push_toast(ui, 3, "Gagal menghapus antrean", &e, "");
+            c.push_toast(ui, 3, "Gagal mengubah antrean", &e, "");
         }
+    }
+    false
+}
+
+pub fn handle_queue_retry_item(ctrl: &SharedController, ui: &AppWindow, id: i32) {
+    if change_queue_item(ctrl, ui, id, retry_rejected) && ctrl.borrow().is_online {
+        spawn_sync_queue(ctrl, ui);
     }
 }
 
@@ -7719,10 +8034,10 @@ pub fn spawn_fetch_audit_log(ctrl: &SharedController, ui: &AppWindow) {
         let c = ctrl.borrow();
         (
             c.active_group_id.clone(),
-            c.client.is_super_admin(),
+            c.is_effective_admin() && c.client.is_super_admin(),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     if gid.is_empty() || !is_super {
@@ -7730,8 +8045,11 @@ pub fn spawn_fetch_audit_log(ctrl: &SharedController, ui: &AppWindow) {
     }
     ui.set_audit_loading(true);
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.fetch_audit_log(&gid).await;
-        let _ = tx.send(UiEvent::AuditLogFetched { group_id: gid, res });
+        tx.send(UiEvent::AuditLogFetched { group_id: gid, res });
     });
 }
 
@@ -7836,6 +8154,9 @@ pub fn handle_save_backup_config(
 }
 
 pub fn handle_run_backup_now(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     ui.set_backup_busy(true);
     let outcome = {
         let c = ctrl.borrow();
@@ -7857,7 +8178,7 @@ pub fn handle_run_backup_now(ctrl: &SharedController, ui: &AppWindow) {
                 Ok(Some(folder_str)) => {
                     let folder = PathBuf::from(&folder_str);
                     let gid = c.active_group_id.clone();
-                    serde_json::to_string(&c.ledger)
+                    serde_json::to_string(&c.confirmed_ledger)
                         .map_err(|e| format!("Gagal menyerialisasi data: {e}"))
                         .and_then(|json_text| {
                             write_backup(&folder, &gid, &json_text, cfg.max_files)
@@ -7893,13 +8214,16 @@ pub fn handle_run_backup_now(ctrl: &SharedController, ui: &AppWindow) {
 }
 
 pub fn spawn_export_snapshot(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let (gid, is_admin, pending_count, rt, client, tx) = {
         let c = ctrl.borrow();
         let count = if c.active_group_id.is_empty() {
             0
         } else {
             list_group_queue(&c.client, &c.active_group_id)
-                .map(|s| s.items.len())
+                .map(|s| s.items.iter().filter(|item| item["status"] == "pending").count())
                 .unwrap_or(0)
         };
         (
@@ -7908,7 +8232,7 @@ pub fn spawn_export_snapshot(ctrl: &SharedController, ui: &AppWindow) {
             count,
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     if gid.is_empty() || !is_admin {
@@ -7935,12 +8259,18 @@ pub fn spawn_export_snapshot(ctrl: &SharedController, ui: &AppWindow) {
     }
     ui.set_snapshot_busy(true);
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client.export_snapshot(&gid).await;
-        let _ = tx.send(UiEvent::SnapshotExported { group_id: gid, res });
+        tx.send(UiEvent::SnapshotExported { group_id: gid, res });
     });
 }
 
 pub fn handle_restore_snapshot(ctrl: &SharedController, ui: &AppWindow) {
+    if !ctrl.borrow().ledger_ready() {
+        return;
+    }
     let (gid, is_admin) = {
         let c = ctrl.borrow();
         (c.active_group_id.clone(), c.is_effective_admin())
@@ -8019,13 +8349,16 @@ pub fn spawn_restore_snapshot(
     snap: ValidatedSnapshot,
     confirm_cross_group: bool,
 ) {
+    if !ctrl.borrow().can_write() {
+        return;
+    }
     let (gid, rt, client, tx) = {
         let c = ctrl.borrow();
         (
             c.active_group_id.clone(),
             c.rt.clone(),
             c.client.clone(),
-            c.tx.clone(),
+            c.event_sender(),
         )
     };
     if gid.is_empty() {
@@ -8033,29 +8366,354 @@ pub fn spawn_restore_snapshot(
     }
     ui.set_snapshot_busy(true);
     rt.spawn(async move {
+        if !tx.current(&client) {
+            return;
+        }
         let res = client
             .restore_snapshot(&gid, &snap.source_group_id, confirm_cross_group, snap.data)
             .await;
-        let _ = tx.send(UiEvent::SnapshotRestored { group_id: gid, res });
+        tx.send(UiEvent::SnapshotRestored { group_id: gid, res });
     });
 }
 
 pub fn spawn_check_updates(ctrl: &SharedController, ui: &AppWindow) {
     let (rt, tx) = {
         let c = ctrl.borrow();
-        (c.rt.clone(), c.tx.clone())
+        (c.rt.clone(), c.event_sender())
     };
     ui.set_update_checking(true);
     ui.set_update_status_text("Memeriksa rilis terbaru di GitHub...".into());
     rt.spawn(async move {
         let res = check_github_release(APP_VERSION, None).await;
-        let _ = tx.send(UiEvent::UpdateChecked { res });
+        tx.send(UiEvent::UpdateChecked { res });
     });
 }
 
 #[cfg(test)]
+mod playtest;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_is_single_flight_and_manual_only_bypasses_the_delay() {
+        let mut gate = ReplayGate::default();
+        let mut now = Instant::now();
+        for (run, seconds) in [35, 70, 140, 280, 300, 300].into_iter().enumerate() {
+            let run = run as u64;
+            assert!(gate.begin(run, ReplayMode::Automatic, now));
+            assert!(!gate.begin(run + 1, ReplayMode::Manual, now));
+            assert!(!gate.finish(run + 1, false, now));
+            assert!(gate.finish(run, true, now));
+            assert!(!gate.begin(run + 1, ReplayMode::Automatic, now));
+            now += std::time::Duration::from_secs(seconds);
+            assert_eq!(gate.retry_at, Some(now));
+        }
+        assert!(gate.begin(10, ReplayMode::Automatic, now));
+        assert!(gate.finish(10, true, now));
+        assert!(gate.begin(11, ReplayMode::Manual, now));
+        assert!(gate.finish(11, false, now));
+        assert!(gate.begin(12, ReplayMode::Automatic, now));
+        assert_eq!(gate.failures, 0);
+    }
+
+    pub(super) fn init_headless() {
+        use slint::platform::{software_renderer::MinimalSoftwareWindow, Platform, WindowAdapter};
+        struct Headless;
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(Default::default()))
+            }
+        }
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+    }
+
+    fn headless_admin(dir: &tempfile::TempDir) -> (AppWindow, AppController, Receiver<UiMessage>) {
+        use finkas_core::vault::{MemoryVault, SecretVault};
+        init_headless();
+        let ui = AppWindow::new().unwrap();
+        let mut vault = MemoryVault::default();
+        vault.set("admin_session", "test-session").unwrap();
+        vault.set("admin_role", "superadmin").unwrap();
+        vault
+            .set("group_sessions", r#"{"grp-b":"cached-pin"}"#)
+            .unwrap();
+        let client = Arc::new(FinkasClient::new(
+            ApiProxy::loopback_for_test(0).unwrap(),
+            Box::new(vault),
+            OfflineQueue::open(":memory:").unwrap(),
+            dir.path().join("cache"),
+        ));
+        let (mut c, rx) =
+            AppController::with_client(dir.path().to_owned(), client, "memory".into()).unwrap();
+        // Record scheduled fetches without running network tasks.
+        c.rt = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap(),
+        );
+        (ui, c, rx)
+    }
+
+    #[test]
+    fn mutation_error_text_does_not_revoke_admin_or_cached_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, mut c, rx) = headless_admin(&dir);
+        c.client
+            .save_cached_group_data("grp-a", &LedgerState::default())
+            .unwrap();
+        c.transition(&ui, "grp-a", "A".into());
+        let tx = c.event_sender();
+        let ctrl = Rc::new(RefCell::new(c));
+        for (http, queued) in [
+            (503, true),
+            (429, true),
+            (408, true),
+            (503, false),
+            (400, false),
+            (200, false),
+        ] {
+            tx.send(UiEvent::MutationDelivered {
+                group_id: "grp-a".into(),
+                epoch_val: tx.context.group_epoch,
+                success_title: "",
+                medallion_tone: 0,
+                is_edit: false,
+                payload: build_delete_transaction("trx"),
+                delivery: Ok(MutationDelivery {
+                    delivered: !queued,
+                    queued,
+                    operation_id: String::new(),
+                    response: Some(json!({
+                        "status":false, "httpStatus":http, "message":"sesi habis, token tidak valid"
+                    })),
+                }),
+            });
+            dispatch_ui_event(&ctrl, &ui, rx.recv().unwrap());
+            let c = ctrl.borrow();
+            assert_eq!(c.client.admin_session_token(), "test-session");
+            assert_eq!(c.client.session_snapshot().unlocked_group_ids, ["grp-b"]);
+            assert!(c.can_write());
+        }
+    }
+
+    #[test]
+    fn replay_completion_reconciles_and_refetches_after_aba_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, mut c, rx) = headless_admin(&dir);
+        let payload = json!({
+            "groupId":"grp-a", "action":"hapusTransaksi", "idTransaksi":"trx",
+            "operationId":"OP-12345678901234567890123456789012"
+        });
+        let id = finkas_core::mutations::queue_offline_payload(&c.client, &payload).unwrap();
+        c.transition(&ui, "grp-a", "A".into());
+        let ctrl = Rc::new(RefCell::new(c));
+        spawn_sync_queue(&ctrl, &ui);
+        let mut c = ctrl.borrow_mut();
+        let tx = c.event_sender();
+        let scope = c.queue_scope();
+        assert!(ui.get_queue_syncing());
+        c.transition(&ui, "grp-b", "B".into());
+        assert!(!ui.get_queue_syncing());
+        c.transition(&ui, "grp-a", "A".into());
+        assert!(ui.get_queue_syncing());
+        assert_eq!(ui.get_queue_items().row_count(), 1);
+        assert!(delete_group_queue_item(&c.client, id, "grp-a").unwrap());
+        let seq = c.load_seq.load(Ordering::SeqCst);
+        drop(c);
+        tx.send(UiEvent::QueueSynced {
+            group_id: "grp-a".into(),
+            scope,
+            run: 1,
+            mode: ReplayMode::Manual,
+            res: Ok(SyncReport {
+                duplicate_count: 1,
+                ..Default::default()
+            }),
+        });
+        dispatch_ui_event(&ctrl, &ui, rx.recv().unwrap());
+        assert!(!ui.get_queue_syncing());
+        assert_eq!(ui.get_queue_items().row_count(), 0);
+        assert_eq!(ctrl.borrow().load_seq.load(Ordering::SeqCst), seq + 1);
+        assert!(!ui.get_is_loading());
+    }
+
+    #[test]
+    fn deleting_inactive_group_with_cached_pin_keeps_active_view_and_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, mut c, rx) = headless_admin(&dir);
+        c.client
+            .save_cached_group_data("grp-a", &LedgerState::default())
+            .unwrap();
+        c.transition(&ui, "grp-a", "A".into());
+        let tx = c.event_sender();
+        let ctrl = Rc::new(RefCell::new(c));
+        tx.send(UiEvent::GroupAdminMutated {
+            title: "Grup Dihapus",
+            deleted_group_id: Some("grp-b".into()),
+            res: ApiResult {
+                status: true,
+                http_status: 200,
+                ..ApiResult::transport_error()
+            },
+        });
+        dispatch_ui_event(&ctrl, &ui, rx.recv().unwrap());
+        let c = ctrl.borrow();
+        assert!(c.client.session_snapshot().unlocked_group_ids.is_empty());
+        assert_eq!(c.generation, tx.generation + 1);
+        assert_eq!(c.active_group_id, "grp-a");
+        assert_eq!(c.context().group_epoch, tx.context.group_epoch);
+        assert!(c.can_write());
+        assert_eq!(c.toasts.items.back().unwrap().title, "Grup Dihapus");
+        assert_eq!(ui.get_medallion_label(), "Grup Dihapus");
+    }
+
+    #[test]
+    fn group_switch_offline_aba_authorization_and_confirmed_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui, mut c, rx) = headless_admin(&dir);
+        let client = c.client.clone();
+        let mut ledger = LedgerState::default();
+        ledger.transaksi.push(Transaksi {
+            id_transaksi: "trx".into(),
+            group_id: "grp-a".into(),
+            nominal: 7000,
+            tipe_arus: "Masuk".into(),
+            timestamp: "2026-12-01T01:00:00Z".into(),
+            operation_id: "original".into(),
+            ..Default::default()
+        });
+        client.save_cached_group_data("grp-a", &ledger).unwrap();
+        let payload = json!({
+            "groupId":"grp-a", "action":"tambahTransaksi",
+            "operationId":"OP-12345678901234567890123456789012",
+            "dataForm":{"tipeArus":"Masuk","nominal":3000}
+        });
+        let queued_id = finkas_core::mutations::queue_offline_payload(&client, &payload).unwrap();
+        c.transition(&ui, "grp-a", "A".into());
+        assert_eq!(c.ledger_availability, LedgerAvailability::Cached);
+        assert_eq!(compute_totals(&c.ledger).0, 10000);
+        assert_eq!(ui.get_confirmed_saldo_text(), "Rp 7.000");
+        assert_eq!(ui.get_pending_net_delta_text(), "+Rp 3.000");
+        c.backup_store
+            .save(finkas_core::auto_backup::AutoBackupConfig {
+                enabled: true,
+                folder: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        c.maybe_run_auto_backup();
+        let backup = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("Finkas_AutoBackup")
+            })
+            .unwrap();
+        let saved: LedgerState =
+            serde_json::from_slice(&std::fs::read(backup.path()).unwrap()).unwrap();
+        assert_eq!(saved.transaksi, ledger.transaksi);
+        c.last_read_marker = "A-marker".into();
+        c.selected_trx_id = "trx".into();
+        ui.set_mem_wa("private".into());
+        let old = c.event_sender();
+        c.transition(&ui, "grp-b", "B".into());
+        assert!(c.ledger.transaksi.is_empty() && c.confirmed_ledger.transaksi.is_empty());
+        assert!(c.last_read_marker.is_empty() && c.selected_trx_id.is_empty());
+        assert_eq!(ui.get_mem_wa(), "");
+        assert_eq!(c.saldo_roll.current, 0);
+        assert!(!c.saldo_roll.active && !c.can_write());
+        let ctrl = Rc::new(RefCell::new(c));
+        let fetch = |group: &str, res| UiEvent::GroupDataFetched {
+            group_id: group.into(),
+            seq: ctrl.borrow().load_seq.load(Ordering::SeqCst),
+            roll_kpi: false,
+            res,
+        };
+        let empty = |gid: &str| ApiResult {
+            status: true,
+            http_status: 200,
+            data: Some(GroupDataResponse {
+                group_id: gid.into(),
+                state: LedgerState::default(),
+                updated_at: None,
+                read_marker: "fresh".into(),
+            }),
+            ..ApiResult::transport_error()
+        };
+        ctrl.borrow()
+            .event_sender()
+            .send(fetch("grp-b", ApiResult::transport_error()));
+        dispatch_ui_event(&ctrl, &ui, rx.recv().unwrap());
+        assert!(ui.get_ledger_unavailable() && !ui.get_ledger_ready());
+        ctrl.borrow()
+            .event_sender()
+            .send(fetch("grp-b", empty("grp-b")));
+        dispatch_ui_event(&ctrl, &ui, rx.recv().unwrap());
+        assert_eq!(ctrl.borrow().ledger_availability, LedgerAvailability::Fresh);
+        assert!(ctrl.borrow().can_write());
+        ctrl.borrow_mut().transition(&ui, "grp-a", "A".into());
+        old.send(fetch("grp-a", empty("grp-a")));
+        dispatch_ui_event(&ctrl, &ui, rx.recv().unwrap());
+        assert_eq!(
+            client
+                .load_cached_group_data("grp-a")
+                .unwrap()
+                .transaksi
+                .len(),
+            1
+        );
+        assert_eq!(ctrl.borrow().ledger.transaksi.len(), 2);
+        {
+            let mut c = ctrl.borrow_mut();
+            c.replay_overlay = list_group_queue(&client, "grp-a").unwrap().items;
+            assert!(delete_group_queue_item(&client, queued_id, "grp-a").unwrap());
+            c.reconcile(&ui, false);
+            assert_eq!(ui.get_pending_queue_count(), 0);
+            assert_eq!(compute_totals(&c.ledger).0, 10000);
+            assert_eq!(compute_totals(&c.confirmed_ledger).0, 7000);
+        }
+        let before = ctrl.borrow().event_sender();
+        client.set_admin_view_mode("anggota");
+        {
+            let mut c = ctrl.borrow_mut();
+            c.auth_changed();
+            c.transition(&ui, "grp-a", "A".into());
+            assert!(!before.current(&client));
+            assert_eq!(c.ledger.transaksi.len(), 1);
+            assert!(c.ledger.transaksi[0].operation_id.is_empty());
+            assert_eq!(ui.get_queue_items().row_count(), 0);
+        }
+        let stale = ctrl.borrow().event_sender();
+        ctrl.borrow().group_epoch.fetch_add(1, Ordering::SeqCst);
+        stale.send(UiEvent::AttachmentPreviewReady {
+            group_id: "grp-a".into(),
+            epoch_val: stale.context.group_epoch,
+            req_id: 0,
+            trx_id: "trx".into(),
+            preview: None,
+            unauthorized: true,
+        });
+        dispatch_ui_event(&ctrl, &ui, rx.recv().unwrap());
+        assert!(!client.is_admin_session());
+        assert!(!ui.get_ledger_ready());
+        assert!(ctrl.borrow().ledger.transaksi.is_empty());
+        assert!(ui.get_pin_open());
+        ui.set_pin_open(false);
+        ctrl.borrow_mut().prefs.last_group_id = "grp-a".into();
+        ctrl.borrow().event_sender().send(UiEvent::BootFinished {
+            seq: 0,
+            groups_res: ApiResult::transport_error(),
+            update_res: None,
+        });
+        dispatch_ui_event(&ctrl, &ui, rx.recv().unwrap());
+        assert!(ui.get_pin_open());
+        assert!(!ui.get_ledger_ready());
+        assert!(ctrl.borrow().ledger.transaksi.is_empty());
+    }
 
     #[test]
     fn workspace_gate_opens_only_on_true_first_launch() {
@@ -8523,6 +9181,7 @@ mod tests {
         assert_eq!(ledger.transaksi.len(), 4);
         assert_eq!(ledger.transaksi[2].id_anggota, "A1");
         assert_eq!(ledger.transaksi[3].id_anggota, "A3");
+        assert_eq!(ledger.transaksi[3].operation_id, "OP-bulk1234-1");
 
         // editTransaksi (updates fields, preserves timestamp when omitted, updates ID)
         let p_edit = json!({

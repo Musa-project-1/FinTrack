@@ -200,6 +200,7 @@ export component HistoryView inherits VerticalLayout {
     in property <bool> is-desktop: true;
     in property <bool> is-admin: false;
     in property <bool> is-loading: false;
+    in property <bool> ledger-ready: true;
     in-out property <string> search-query: "";
     in-out property <int> flow-filter: 0; // 0 = Semua, 1 = Masuk, 2 = Keluar
     in property <[SimpleOption]> category-options: [];
@@ -303,7 +304,8 @@ export component HistoryView inherits VerticalLayout {
                         label: "Ekspor CSV";
                         done-label: "Terunduh";
                         icon-name: "download";
-                        clicked => { root.export-csv(); }
+                        chip-enabled: root.ledger-ready;
+                        clicked => { if (root.ledger-ready) { root.export-csv(); } }
                     }
                 }
 

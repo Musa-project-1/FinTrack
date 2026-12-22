@@ -2,27 +2,33 @@
 
 [![CI](https://github.com/Musa-project-1/FinTrack/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Musa-project-1/FinTrack/actions/workflows/ci.yml)
 [![Native Release](https://github.com/Musa-project-1/FinTrack/actions/workflows/native-release.yml/badge.svg)](https://github.com/Musa-project-1/FinTrack/actions/workflows/native-release.yml)
-[![Latest Release](https://img.shields.io/badge/release-v2.1.3--native-0ea5e9)](https://github.com/Musa-project-1/FinTrack/releases/latest)
+[![Latest Release](https://img.shields.io/badge/release-v2.1.4--native-0ea5e9)](https://github.com/Musa-project-1/FinTrack/releases/latest)
 [![Live Web App](https://img.shields.io/badge/web-finkas.vercel.app-0f172a)](https://finkas.vercel.app)
 
 Aplikasi manajemen kas anggota dan kas operasional komunitas yang hadir dalam **dua edisi terpadu** di atas satu backend serverless yang sama:
 
 1. **Finkas Web (Offline-First PWA)** — dibangun dengan **Svelte 5 + TypeScript + Tailwind CSS v4 + Vite 8** di frontend dan **Vercel Serverless Functions + Google Cloud Firestore** di backend.
-2. **Finkas Native v2.1.3 (Windows, Linux, Android APK)** — **100% Pure Rust + Slint 1.19** (`finkas-core` + `finkas-app`), tanpa runtime WebView/Chromium, antrean offline SQLite WAL, penyimpanan kredensial OS Keyring, serta opsi **Mode Hemat RAM** (*Software Renderer*).
+2. **Finkas Native v2.1.4 (Windows, Linux, Android APK)** — **100% Pure Rust + Slint 1.19** (`finkas-core` + `finkas-app`), tanpa runtime WebView/Chromium, antrean offline SQLite WAL, penyimpanan kredensial OS Keyring, serta opsi **Mode Hemat RAM** (*Software Renderer*).
 
 > Lihat [`PRD.md`](./.github/PRD.md) untuk spesifikasi produk lengkap, [`DESIGN.md`](./.github/DESIGN.md) untuk token desain *Hybrid Kinetic*, dan [`native/README.md`](./native/README.md) untuk panduan build serta packaging aplikasi native.
 
 ---
 
-## 📦 Download / Instalasi Cepat (Native v2.1.3)
+## 📦 Download / Instalasi Cepat (Native v2.1.4)
 
 Seluruh installer resmi tersedia di **[GitHub Releases (Latest)](https://github.com/Musa-project-1/FinTrack/releases/latest)**:
 
 | Platform | Paket | Catatan |
 |---|---|---|
-| **Windows (x64)** | `Finkas_2.1.3_x64-setup.exe` | Installer NSIS per-user Unicode (tanpa jendela konsol) |
+| **Windows (x64)** | `Finkas_2.1.4_x64-setup.exe` | Installer NSIS per-user Unicode (tanpa jendela konsol) |
 | **Linux (x64)** | `.deb` / `.rpm` / `.tar.gz` | Paket distro & arsip portabel dengan integrasi `.desktop` |
-| **Android (API 26+)** | `Finkas_2.1.3_android.apk` | Android 8.0+ (`arm64-v8a` & `x86_64`, `NativeActivity`) |
+| **Android (ARM64, disarankan)** | `Finkas_2.1.4_android-arm64.apk` | Direkomendasikan untuk ponsel Android 8.0+ (API 26+), ABI-split terkompresi ~16 MB |
+| **Android (x86_64)** | `Finkas_2.1.4_android-x86_64.apk` | Untuk emulator / perangkat x86_64 (API 26+) |
+| **Android App Bundle** | `Finkas_2.1.4_android.aab` | Bundle untuk distribusi Google Play Store |
+
+> **Catatan migrasi Android (`v2.1.2` / `v2.1.3` → `v2.1.4`):** Mulai `v2.1.4`, paket Android ditandatangani dengan keystore rilis permanen. Pengguna yang sebelumnya memasang build debug-signed (`v2.1.2`/`v2.1.3`) harus **menyinkronkan seluruh transaksi offline terlebih dahulu**, menghapus (*uninstall*) versi lama, lalu memasang `Finkas_2.1.4_android-arm64.apk` (atau `x86_64`).
+>
+> **CI Signing Secrets:** Rilis bertag `v*-native` mewajibkan 4 GitHub Secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, dan `ANDROID_KEY_PASSWORD` (opsional: `ANDROID_EXPECTED_CERT_SHA256` untuk verifikasi fingerprint).
 
 Atau buka langsung versi web PWA di **[finkas.vercel.app](https://finkas.vercel.app)**.
 
@@ -68,7 +74,7 @@ Seluruh operasi membaca dan menulis melewati Vercel Serverless Functions di `api
 | Layer | Teknologi |
 |---|---|
 | **Web Frontend** | Svelte 5 (`^5.59.1`, `48` komponen `.svelte` & `97` modul `.ts`), TypeScript strict (`tsc --noEmit` + `svelte-check --tsgo`), Vite 8 MPA (`^8.3.8`), Tailwind CSS v4 (`31` file CSS / `29` partial), Service Worker (`sw.js` → `dist/sw.js`), IndexedDB |
-| **Native Desktop & Android** | Pure Rust + Slint `1.19` (`finkas-core` + `finkas-app` v2.1.3), SQLite WAL offline queue, OS Keyring, `tokio`, `tray-icon`, `rfd`, NSIS (Windows), `.deb`/`.rpm`/`.tar.gz` (Linux), Gradle + `NativeActivity` (Android API 26+) |
+| **Native Desktop & Android** | Pure Rust + Slint `1.19` (`finkas-core` + `finkas-app` v2.1.4), SQLite WAL offline queue, OS Keyring, `tokio`, `tray-icon`, `rfd`, NSIS (Windows), `.deb`/`.rpm`/`.tar.gz` (Linux), Gradle + `NativeActivity` (Android API 26+) |
 | **Backend & Database** | Vercel Serverless Functions TypeScript (Node.js native TS ESM di `api/`), Google Cloud Firestore REST via Service Account |
 | **Testing & Verifikasi** | `node --test` (`245` uji: `244` lulus, `1` dilewati tanpa `CHROME_BIN`) + **Vitest** (`338` uji di `43` file) + **`cargo test`** (`79` uji: `41` `finkas-app`, `34` `finkas-core`, `4` integrasi akuntansi) + `slint-viewer --check` + `scripts/verify.mjs` |
 
@@ -87,7 +93,7 @@ Seluruh operasi membaca dan menulis melewati Vercel Serverless Functions di `api
 ├── assets/                       # Aset visual aplikasi web & onboarding
 ├── fonts/                        # Font lokal self-hosted (Plus Jakarta Sans, JetBrains Mono, Phosphor)
 ├── icons/                        # Ikon aplikasi & PWA manifest
-├── native/                       # Workspace Pure Rust + Slint v2.1.3 (tanpa WebView/Chromium)
+├── native/                       # Workspace Pure Rust + Slint v2.1.4 (tanpa WebView/Chromium)
 │   ├── crates/finkas-core/       # Logika domain murni, API proxy, SQLite WAL queue, vault, ekspor, updater
 │   ├── crates/finkas-app/        # Aplikasi GUI Slint 1.19 (desktop binary + Android cdylib)
 │   ├── packaging/                # Konfigurasi NSIS (Windows), .deb/.rpm/.tar.gz (Linux), & Gradle (Android)
@@ -130,7 +136,7 @@ npm run release                # Naikkan versi cache/aset & sw.js (bump.mjs), la
 python3 tests/browser/smoke.py # Jalankan smoke test Playwright terhadap `dist/` (Desktop & Mobile)
 ```
 
-### Native (Pure Rust + Slint v2.1.3)
+### Native (Pure Rust + Slint v2.1.4)
 
 ```bash
 cargo test --manifest-path native/Cargo.toml --workspace

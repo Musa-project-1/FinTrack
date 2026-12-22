@@ -1,3 +1,5 @@
+mod group_lifecycle;
+mod queue_reconciliation;
 pub mod controller;
 pub mod google_auth;
 pub mod models_ui;
@@ -320,7 +322,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         }
                     }
                     5 => {
-                        ctrl.borrow().refresh_queue_ui(&ui);
+                        ctrl.borrow_mut().refresh_queue_ui(&ui);
                     }
                     6 => {
                         let is_super = ctrl.borrow().client.is_super_admin();
@@ -380,47 +382,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_toggle_role_preview(move || {
             if let Some(ui) = ui_w.upgrade() {
-                let mut c = ctrl.borrow_mut();
-                let snap = c.client.session_snapshot();
-                let next = if snap.admin_view_mode == "admin" {
-                    "anggota"
-                } else {
-                    if !snap.is_admin {
-                        return;
-                    }
-                    "admin"
-                };
-                c.client.set_admin_view_mode(next);
-                c.sync_session_to_ui(&ui);
-                if next == "admin" && ui.get_is_desktop() {
-                    ui.set_inspector_mode("priorities".into());
-                    c.refresh_priority_members_ui(&ui);
-                } else if next != "admin" {
-                    c.editing_trx_id.clear();
-                    c.editing_orig_nominal = 0;
-                    c.editing_orig_is_income = true;
-                    c.history_bulk_selection.clear();
-                    c.composer_desired_members.clear();
-                    c.composer_selected_members.clear();
-                    c.composer_member_search.clear();
-                    c.pending_delete_trx_id.clear();
-                    c.pending_confirm = PendingConfirm::None;
-                    c.pending_clear_bulk_on_save = false;
-                    c.reopen_modal_on_error = 0;
-                    ui.set_composer_member_search("".into());
-                    ui.set_confirm_open(false);
-                    ui.set_composer_modal_open(false);
-                    ui.set_quickpay_open(false);
-                    if matches!(
-                        ui.get_inspector_mode().as_str(),
-                        "composer" | "edit-trx" | "priorities"
-                    ) {
-                        ui.set_inspector_mode("theme".into());
-                    }
-                    c.refresh_history_ui(&ui);
-                    c.refresh_composer_ui(&ui);
-                }
-                c.refresh_palette_ui(&ui);
+                controller::toggle_role_preview(&ctrl, &ui);
             }
         });
     }
@@ -438,7 +400,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_open_new_composer(move || {
             if let Some(ui) = ui_w.upgrade() {
-                if !ctrl.borrow().is_effective_admin() {
+                if !ctrl.borrow().can_write() {
                     return;
                 }
                 let tab = ui.get_composer_active_tab().clamp(0, 1);
@@ -643,6 +605,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.on_toggle_member_check(move |mid| {
             if let Some(ui) = ui_w.upgrade() {
                 let mut c = ctrl.borrow_mut();
+                if !c.can_write() {
+                    return;
+                }
                 c.bulk_selection.toggle(mid.as_str());
                 c.refresh_dues_ui(&ui);
             }
@@ -654,6 +619,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.on_select_all_visible_members(move || {
             if let Some(ui) = ui_w.upgrade() {
                 let mut c = ctrl.borrow_mut();
+                if !c.can_write() {
+                    return;
+                }
                 let payload = build_dues_view(
                     &c.ledger,
                     c.dues_year,
@@ -684,7 +652,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_open_bulk_composer(move || {
             if let Some(ui) = ui_w.upgrade() {
-                if !ctrl.borrow().is_effective_admin() {
+                if !ctrl.borrow().can_write() {
                     return;
                 }
                 open_composer_for_bulk(&ctrl, &ui);
@@ -798,6 +766,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.on_history_toggle_row_check(move |id| {
             if let Some(ui) = ui_w.upgrade() {
                 let mut c = ctrl.borrow_mut();
+                if !c.can_write() {
+                    return;
+                }
                 c.history_bulk_selection.toggle(id.as_str());
                 c.refresh_history_ui(&ui);
             }
@@ -809,6 +780,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.on_history_toggle_select_all(move || {
             if let Some(ui) = ui_w.upgrade() {
                 let mut c = ctrl.borrow_mut();
+                if !c.can_write() {
+                    return;
+                }
                 let (raw, _) = filter_history(
                     &c.ledger,
                     &c.history_search,
@@ -1162,7 +1136,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_queue_refresh_requested(move || {
             if let Some(ui) = ui_w.upgrade() {
-                ctrl.borrow().refresh_queue_ui(&ui);
+                ctrl.borrow_mut().refresh_queue_ui(&ui);
             }
         });
     }
@@ -1180,7 +1154,26 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_queue_delete_item(move |id| {
             if let Some(ui) = ui_w.upgrade() {
-                handle_queue_delete_item(&ctrl, &ui, id);
+                handle_queue_delete_item(&ctrl, &ui, id, false);
+            }
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_queue_dismiss_item(move |id| {
+            if let Some(ui) = ui_w.upgrade() {
+                handle_queue_delete_item(&ctrl, &ui, id, true);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let ui_w = ui.as_weak();
+        ui.on_queue_retry_item(move |id| {
+            if let Some(ui) = ui_w.upgrade() {
+                controller::handle_queue_retry_item(&ctrl, &ui, id);
             }
         });
     }
@@ -1428,7 +1421,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_inspector_begin_edit(move || {
             if let Some(ui) = ui_w.upgrade() {
-                if !ctrl.borrow().is_effective_admin() {
+                if !ctrl.borrow().can_write() {
                     return;
                 }
                 handle_begin_edit(&ctrl, &ui);
@@ -1470,7 +1463,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 let (is_admin, mid, year) = {
                     let c = ctrl.borrow();
                     (
-                        c.is_effective_admin(),
+                        c.can_write(),
                         c.selected_member_id.clone(),
                         c.dues_year,
                     )
@@ -1530,7 +1523,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_priority_quickpay(move |mid, m_idx, year| {
             if let Some(ui) = ui_w.upgrade() {
-                if !ctrl.borrow().is_effective_admin() {
+                if !ctrl.borrow().can_write() {
                     return;
                 }
                 open_quickpay_modal(&ctrl, &ui, mid.as_str(), Some(m_idx.clamp(0, 11) as usize), year);
@@ -1542,7 +1535,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = ui.as_weak();
         ui.on_priority_open_composer_tab(move |tab, is_inc| {
             if let Some(ui) = ui_w.upgrade() {
-                if !ctrl.borrow().is_effective_admin() {
+                if !ctrl.borrow().can_write() {
                     return;
                 }
                 open_composer_modal_tab(&ctrl, &ui, tab, is_inc, false, "", None, None);
@@ -2070,6 +2063,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             };
 
             // Drain completed background tasks cleanly on the UI thread.
+            controller::check_authorization(&ctrl, &ui);
             let mut received_event = false;
             while let Ok(ev) = rx.try_recv() {
                 received_event = true;

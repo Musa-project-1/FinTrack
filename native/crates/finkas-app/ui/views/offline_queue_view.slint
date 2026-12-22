@@ -14,9 +14,22 @@ export component OfflineQueueView inherits VerticalLayout {
     in property <int> unscoped-count: 0;
     in property <[OfflineQueueItem]> items: [];
 
+    in property <int> pending-count: 0;
+    in property <int> rejected-count: 0;
+    in property <string> confirmed-saldo-text: "Rp 0";
+    in property <string> pending-net-delta-text: "Rp 0";
+    in property <int> pending-net-delta-sign: 0;
+    in property <bool> ledger-ready: false;
+
     callback refresh-queue();
     callback sync-now();
     callback delete-item(int);
+    callback retry-item(int);
+    callback dismiss-item(int);
+
+    property <bool> can-sync: root.is-admin && !root.is-syncing && root.pending-count > 0;
+    property <bool> can-mutate: root.is-admin && !root.is-syncing;
+    property <bool> compact-rows: !root.is-desktop || root.width < 680px;
 
     spacing: 16px;
     alignment: start;
@@ -29,7 +42,7 @@ export component OfflineQueueView inherits VerticalLayout {
             padding: root.is-desktop ? 20px : 14px;
             spacing: 14px;
 
-            if root.is-desktop : HorizontalLayout {
+            if !root.compact-rows : HorizontalLayout {
                 spacing: 10px;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -74,6 +87,7 @@ export component OfflineQueueView inherits VerticalLayout {
                         text: "Mutasi terisolasi khusus untuk grup aktif. Isi grup lain tidak pernah ditampilkan.";
                         font-size: 12px;
                         color: Theme.text-muted;
+                        wrap: word-wrap;
                     }
                 }
 
@@ -99,11 +113,11 @@ export component OfflineQueueView inherits VerticalLayout {
                     horizontal-stretch: 0;
                     height: 34px;
                     border-radius: 10px;
-                    background: (root.is-admin && !root.is-syncing && root.items.length > 0)
+                    background: root.can-sync
                         ? (sync-ta.has-hover ? Theme.accent-strong : Theme.accent)
                         : Theme.surface-2;
                     border-width: 0px;
-                    opacity: (root.is-admin && !root.is-syncing && root.items.length > 0) ? 1.0 : 0.48;
+                    opacity: root.can-sync ? 1.0 : 0.48;
                     animate background { duration: Theme.t-fast; }
                     HorizontalLayout {
                         padding-left: 13px; padding-right: 13px; spacing: 6px;
@@ -111,37 +125,38 @@ export component OfflineQueueView inherits VerticalLayout {
                             y: 10px;
                             name: "cloud";
                             size: 14px;
-                            tint: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent-ink : Theme.text-muted;
+                            tint: root.can-sync ? Theme.accent-ink : Theme.text-muted;
                         }
                         Text {
                             text: root.is-syncing ? "Menyinkronkan..." : "Sinkronkan Sekarang";
                             font-size: 12px;
                             font-weight: 600;
-                            color: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent-ink : Theme.text-muted;
+                            color: root.can-sync ? Theme.accent-ink : Theme.text-muted;
                             vertical-alignment: center;
                         }
                     }
                     sync-ta := TouchArea {
-                        enabled: root.is-admin && !root.is-syncing && root.items.length > 0;
+                        enabled: root.can-sync;
                         mouse-cursor: self.enabled ? pointer : default;
                         clicked => { root.sync-now(); }
                     }
                 }
             }
 
-            if !root.is-desktop : VerticalLayout {
+            if root.compact-rows : VerticalLayout {
                 spacing: 8px;
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
                         horizontal-stretch: 1;
-                        text: "Antrean Offline";
+                        text: root.is-desktop ? ("Antrean Offline — " + root.active-group-name) : "Antrean Offline";
                         font-family: Theme.font-display;
                         font-size: 15px;
                         font-weight: 700;
                         letter-spacing: -0.2px;
                         color: Theme.text-main;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                     Rectangle {
                         horizontal-stretch: 0;
@@ -190,25 +205,25 @@ export component OfflineQueueView inherits VerticalLayout {
                         horizontal-stretch: 1;
                         height: 34px;
                         border-radius: 10px;
-                        background: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent : Theme.surface-2;
+                        background: root.can-sync ? Theme.accent : Theme.surface-2;
                         border-width: 0px;
-                        opacity: (root.is-admin && !root.is-syncing && root.items.length > 0) ? 1.0 : 0.48;
+                        opacity: root.can-sync ? 1.0 : 0.48;
                         HorizontalLayout {
                             alignment: center;
                             padding-left: 10px; padding-right: 10px; spacing: 6px;
                             Icon {
                                 y: 10px; name: "cloud"; size: 14px;
-                                tint: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent-ink : Theme.text-muted;
+                                tint: root.can-sync ? Theme.accent-ink : Theme.text-muted;
                             }
                             Text {
                                 text: root.is-syncing ? "Sinkronisasi..." : "Sinkronkan";
                                 font-size: 11.5px; font-weight: 600;
-                                color: (root.is-admin && !root.is-syncing && root.items.length > 0) ? Theme.accent-ink : Theme.text-muted;
+                                color: root.can-sync ? Theme.accent-ink : Theme.text-muted;
                                 vertical-alignment: center;
                             }
                         }
                         TouchArea {
-                            enabled: root.is-admin && !root.is-syncing && root.items.length > 0;
+                            enabled: root.can-sync;
                             mouse-cursor: self.enabled ? pointer : default;
                             clicked => { root.sync-now(); }
                         }
@@ -216,8 +231,8 @@ export component OfflineQueueView inherits VerticalLayout {
                 }
             }
 
-            // Soft borderless anonymous count chips
-            HorizontalLayout {
+            // Soft anonymous count chips
+            if root.is-desktop : HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
                 Rectangle {
@@ -271,6 +286,219 @@ export component OfflineQueueView inherits VerticalLayout {
                             font-weight: 600;
                             color: Theme.warning;
                             vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if !root.is-desktop : VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        height: 25px;
+                        border-radius: Theme.r-pill;
+                        background: Theme.accent-tint;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px;
+                            Text {
+                                text: "Grup aktif: " + root.items.length;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                color: Theme.accent-strong;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        height: 25px;
+                        border-radius: Theme.r-pill;
+                        background: Theme.surface-2;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px;
+                            Text {
+                                text: "Grup lain: " + root.other-group-count;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                if root.unscoped-count > 0 : HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        height: 25px;
+                        border-radius: Theme.r-pill;
+                        background: Theme.warning-bg;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px;
+                            Text {
+                                text: "Tanpa grup: " + root.unscoped-count;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                color: Theme.warning;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Summary strip: pending / rejected counts + confirmed saldo & net pending delta
+            if root.pending-count > 0 || root.rejected-count > 0 : Rectangle {
+                border-radius: 12px;
+                background: Theme.surface-2;
+                border-width: 1px;
+                border-color: root.rejected-count > 0 ? Theme.danger-border : Theme.border.with-alpha(0.6);
+
+                VerticalLayout {
+                    padding: root.is-desktop ? 14px : 12px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        if root.pending-count > 0 : Rectangle {
+                            horizontal-stretch: 0;
+                            height: 24px;
+                            border-radius: Theme.r-pill;
+                            background: Theme.warning-bg;
+                            border-width: 1px;
+                            border-color: Theme.warning-border;
+                            HorizontalLayout {
+                                padding-left: 9px; padding-right: 9px; spacing: 5px;
+                                Text {
+                                    text: root.pending-count + " tertunda";
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: Theme.warning;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if root.rejected-count > 0 : Rectangle {
+                            horizontal-stretch: 0;
+                            height: 24px;
+                            border-radius: Theme.r-pill;
+                            background: Theme.danger-bg;
+                            border-width: 1px;
+                            border-color: Theme.danger-border;
+                            HorizontalLayout {
+                                padding-left: 9px; padding-right: 9px; spacing: 5px;
+                                Icon { y: 5.5px; name: "warning"; size: 12px; tint: Theme.danger-strong; }
+                                Text {
+                                    text: root.rejected-count + " ditolak";
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: Theme.danger-strong;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.is-desktop : HorizontalLayout {
+                        spacing: 20px;
+                        alignment: start;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: "Saldo Terkonfirmasi Server";
+                                font-size: 11px;
+                                font-weight: 500;
+                                color: Theme.text-muted;
+                            }
+                            Text {
+                                text: !root.ledger-ready ? "—" : (Theme.privacy-mode ? "Rp ••••••" : root.confirmed-saldo-text);
+                                font-family: Theme.font-mono;
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 1px;
+                            height: 32px;
+                            y: 2px;
+                            background: Theme.border.with-alpha(0.6);
+                        }
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: "Delta Bersih Tertunda";
+                                font-size: 11px;
+                                font-weight: 500;
+                                color: Theme.text-muted;
+                            }
+                            Text {
+                                text: !root.ledger-ready ? "—" : (Theme.privacy-mode ? "••••••" : root.pending-net-delta-text);
+                                font-family: Theme.font-mono;
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: !root.ledger-ready || Theme.privacy-mode ? Theme.text-muted
+                                    : (root.pending-net-delta-sign > 0 ? Theme.income-strong
+                                        : (root.pending-net-delta-sign < 0 ? Theme.outflow-strong : Theme.text-main));
+                            }
+                        }
+                    }
+
+                    if !root.is-desktop : VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Saldo terkonfirmasi";
+                                font-size: 11.5px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 0;
+                                text: !root.ledger-ready ? "—" : (Theme.privacy-mode ? "Rp ••••••" : root.confirmed-saldo-text);
+                                font-family: Theme.font-mono;
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                color: Theme.text-main;
+                                vertical-alignment: center;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Delta bersih tertunda";
+                                font-size: 11.5px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 0;
+                                text: !root.ledger-ready ? "—" : (Theme.privacy-mode ? "••••••" : root.pending-net-delta-text);
+                                font-family: Theme.font-mono;
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                color: !root.ledger-ready || Theme.privacy-mode ? Theme.text-muted
+                                    : (root.pending-net-delta-sign > 0 ? Theme.income-strong
+                                        : (root.pending-net-delta-sign < 0 ? Theme.outflow-strong : Theme.text-main));
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }
@@ -356,36 +584,64 @@ export component OfflineQueueView inherits VerticalLayout {
             }
 
             for item in root.items : Rectangle {
+                property <bool> is-rejected: item.status == "rejected";
                 border-radius: 12px;
-                background: row-ta.has-hover ? Theme.surface-3.with-alpha(0.5) : Theme.surface-2;
-                border-width: 0px;
+                background: self.is-rejected
+                    ? (row-ta.has-hover ? Theme.danger-bg.darker(0.04) : Theme.danger-bg)
+                    : (row-ta.has-hover ? Theme.surface-3.with-alpha(0.5) : Theme.surface-2);
+                border-width: self.is-rejected ? 1px : 0px;
+                border-color: self.is-rejected ? Theme.danger-border : transparent;
                 animate background { duration: Theme.t-fast; }
 
                 row-ta := TouchArea { /* hover tint only */ }
 
-                HorizontalLayout {
+                // Desktop wide layout: text left, actions right
+                if !root.compact-rows : HorizontalLayout {
                     padding: 13px;
                     spacing: 12px;
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 4px;
+                        spacing: 5px;
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
+                            // Status badge
                             Rectangle {
                                 horizontal-stretch: 0;
                                 height: 21px;
                                 border-radius: 6px;
-                                background: Theme.warning-bg;
-                                border-width: 0px;
+                                background: is-rejected ? Theme.danger-bg : Theme.warning-bg;
+                                border-width: 1px;
+                                border-color: is-rejected ? Theme.danger-border : Theme.warning-border;
                                 HorizontalLayout {
-                                    padding-left: 8px; padding-right: 8px;
+                                    padding-left: 7px; padding-right: 7px; spacing: 4px;
+                                    if is-rejected : Icon { y: 4px; name: "warning"; size: 11px; tint: Theme.danger-strong; }
+                                    Text {
+                                        text: is-rejected ? "Ditolak" : "Tertunda";
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: is-rejected ? Theme.danger-strong : Theme.warning;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            // Action label chip
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                height: 21px;
+                                border-radius: 6px;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: Theme.border.with-alpha(0.6);
+                                HorizontalLayout {
+                                    padding-left: 7px; padding-right: 7px;
                                     Text {
                                         text: item.action-label;
                                         font-size: 10.5px;
-                                        font-weight: 700;
-                                        color: Theme.warning;
+                                        font-weight: 600;
+                                        color: Theme.text-muted;
                                         vertical-alignment: center;
+                                        overflow: elide;
                                     }
                                 }
                             }
@@ -395,40 +651,282 @@ export component OfflineQueueView inherits VerticalLayout {
                                 font-size: 11px;
                                 color: Theme.text-faint;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
-                            if root.is-desktop && item.operation-tag != "" : Text {
+                            if item.operation-tag != "" : Text {
                                 text: "#" + item.operation-tag;
                                 font-family: Theme.font-mono;
                                 font-size: 10.5px;
                                 color: Theme.text-faint;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
                         Text {
-                            text: item.summary;
+                            text: Theme.privacy-mode ? "Nominal & detail disembunyikan" : item.summary;
                             font-size: 13px;
                             font-weight: 600;
                             color: Theme.text-main;
                             wrap: word-wrap;
                         }
+                        if is-rejected && item.last-error != "" : Text {
+                            text: Theme.privacy-mode ? "Alasan penolakan disembunyikan (Mode Privasi)" : item.last-error;
+                            font-size: 11.5px;
+                            font-weight: 500;
+                            color: Theme.danger-strong;
+                            wrap: word-wrap;
+                        }
+                        if is-rejected && item.rejected-at != "" : Text {
+                            text: "Ditolak: " + item.rejected-at;
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            color: Theme.danger-strong;
+                            wrap: word-wrap;
+                        }
                     }
 
-                    if root.is-admin : Rectangle {
+                    if root.is-admin && is-rejected : HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: 6px;
+                        alignment: center;
+
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            y: (parent.height - self.height) / 2;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: root.can-mutate ? (rty-ta.has-hover ? Theme.accent-strong : Theme.accent) : Theme.surface-2;
+                            opacity: root.can-mutate ? 1.0 : 0.48;
+                            animate background { duration: Theme.t-fast; }
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 5px;
+                                Icon { y: 8px; name: "sync"; size: 13px; tint: root.can-mutate ? Theme.accent-ink : Theme.text-muted; }
+                                Text {
+                                    text: "Coba Lagi";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: root.can-mutate ? Theme.accent-ink : Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            rty-ta := TouchArea {
+                                enabled: root.can-mutate;
+                                mouse-cursor: self.enabled ? pointer : default;
+                                clicked => { root.retry-item(item.id); }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            y: (parent.height - self.height) / 2;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: dsm-ta.has-hover && root.can-mutate ? Theme.danger-bg.darker(0.06) : Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.danger-border;
+                            opacity: root.can-mutate ? 1.0 : 0.48;
+                            animate background { duration: Theme.t-fast; }
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 5px;
+                                Icon { y: 8px; name: "close"; size: 13px; tint: Theme.danger-strong; }
+                                Text {
+                                    text: "Buang";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.danger-strong;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            dsm-ta := TouchArea {
+                                enabled: root.can-mutate;
+                                mouse-cursor: self.enabled ? pointer : default;
+                                clicked => { root.dismiss-item(item.id); }
+                            }
+                        }
+                    }
+
+                    if root.is-admin && !is-rejected : Rectangle {
                         horizontal-stretch: 0;
                         y: (parent.height - self.height) / 2;
                         height: 30px;
                         border-radius: 8px;
-                        background: del-ta.has-hover ? Theme.danger-bg.darker(0.06) : Theme.danger-bg;
-                        border-width: 0px;
+                        background: del-ta.has-hover && root.can-mutate ? Theme.danger-bg.darker(0.06) : Theme.danger-bg;
+                        border-width: 1px;
+                        border-color: Theme.danger-border;
+                        opacity: root.can-mutate ? 1.0 : 0.48;
                         animate background { duration: Theme.t-fast; }
                         HorizontalLayout {
                             padding-left: 10px; padding-right: 10px; spacing: 5px;
                             Icon { y: 8px; name: "trash"; size: 13px; tint: Theme.danger-strong; }
-                            if root.is-desktop : Text { text: "Hapus"; font-size: 11.5px; font-weight: 600; color: Theme.danger-strong; vertical-alignment: center; }
+                            Text { text: "Hapus"; font-size: 11.5px; font-weight: 600; color: Theme.danger-strong; vertical-alignment: center; }
                         }
                         del-ta := TouchArea {
-                            mouse-cursor: pointer;
+                            enabled: root.can-mutate;
+                            mouse-cursor: self.enabled ? pointer : default;
                             clicked => { root.delete-item(item.id); }
+                        }
+                    }
+                }
+
+                // Mobile / narrow-desktop layout: stacked text + actions row (safe at 360px and 860px)
+                if root.compact-rows : VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 21px;
+                            border-radius: 6px;
+                            background: is-rejected ? Theme.danger-bg : Theme.warning-bg;
+                            border-width: 1px;
+                            border-color: is-rejected ? Theme.danger-border : Theme.warning-border;
+                            HorizontalLayout {
+                                padding-left: 7px; padding-right: 7px; spacing: 4px;
+                                if is-rejected : Icon { y: 4px; name: "warning"; size: 11px; tint: Theme.danger-strong; }
+                                Text {
+                                    text: is-rejected ? "Ditolak" : "Tertunda";
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    color: is-rejected ? Theme.danger-strong : Theme.warning;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 21px;
+                            border-radius: 6px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border.with-alpha(0.6);
+                            HorizontalLayout {
+                                padding-left: 7px; padding-right: 7px;
+                                Text {
+                                    text: item.action-label;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: Theme.privacy-mode ? "Nominal & detail disembunyikan" : item.summary;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        color: Theme.text-main;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: item.queued-at;
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        color: Theme.text-faint;
+                        wrap: word-wrap;
+                    }
+
+                    if is-rejected && item.last-error != "" : Text {
+                        text: Theme.privacy-mode ? "Alasan penolakan disembunyikan (Mode Privasi)" : item.last-error;
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        color: Theme.danger-strong;
+                        wrap: word-wrap;
+                    }
+
+                    if is-rejected && item.rejected-at != "" : Text {
+                        text: "Ditolak: " + item.rejected-at;
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        color: Theme.danger-strong;
+                        wrap: word-wrap;
+                    }
+
+                    if root.is-admin && is-rejected : HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: root.can-mutate ? Theme.accent : Theme.surface-2;
+                            opacity: root.can-mutate ? 1.0 : 0.48;
+                            HorizontalLayout {
+                                alignment: center;
+                                padding-left: 10px; padding-right: 10px; spacing: 5px;
+                                Icon { y: 9px; name: "sync"; size: 13px; tint: root.can-mutate ? Theme.accent-ink : Theme.text-muted; }
+                                Text {
+                                    text: "Coba Lagi";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: root.can-mutate ? Theme.accent-ink : Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                enabled: root.can-mutate;
+                                mouse-cursor: self.enabled ? pointer : default;
+                                clicked => { root.retry-item(item.id); }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.danger-border;
+                            opacity: root.can-mutate ? 1.0 : 0.48;
+                            HorizontalLayout {
+                                padding-left: 11px; padding-right: 11px; spacing: 5px;
+                                Icon { y: 9px; name: "close"; size: 13px; tint: Theme.danger-strong; }
+                                Text {
+                                    text: "Buang";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.danger-strong;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                enabled: root.can-mutate;
+                                mouse-cursor: self.enabled ? pointer : default;
+                                clicked => { root.dismiss-item(item.id); }
+                            }
+                        }
+                    }
+
+                    if root.is-admin && !is-rejected : HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: Theme.danger-bg;
+                            border-width: 1px;
+                            border-color: Theme.danger-border;
+                            opacity: root.can-mutate ? 1.0 : 0.48;
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 5px;
+                                Icon { y: 8px; name: "trash"; size: 13px; tint: Theme.danger-strong; }
+                                Text {
+                                    text: "Hapus";
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    color: Theme.danger-strong;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                enabled: root.can-mutate;
+                                mouse-cursor: self.enabled ? pointer : default;
+                                clicked => { root.delete-item(item.id); }
+                            }
                         }
                     }
                 }

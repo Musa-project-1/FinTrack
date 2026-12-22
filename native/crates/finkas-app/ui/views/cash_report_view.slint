@@ -6,6 +6,7 @@ import { CashReportRowItem } from "types.slint";
 export component CashReportView inherits VerticalLayout {
     in property <bool> cascade-entered: true;
     in property <bool> is-desktop: true;
+    in property <bool> ledger-ready: true;
     in property <string> month-label: "Desember 2026";
     in property <string> opening-text: "Rp 0";
     in property <string> income-text: "Rp 0";
@@ -104,8 +105,8 @@ export component CashReportView inherits VerticalLayout {
                         label: "CSV";
                         done-label: "Terunduh";
                         icon-name: "download";
-                        chip-enabled: !root.has-errors;
-                        clicked => { root.export-csv(); }
+                        chip-enabled: root.ledger-ready && !root.has-errors;
+                        clicked => { if (root.ledger-ready && !root.has-errors) { root.export-csv(); } }
                     }
 
                     // Primary Cetak HTML button
@@ -115,8 +116,8 @@ export component CashReportView inherits VerticalLayout {
                         done-label: "Terunduh";
                         icon-name: "print";
                         primary: true;
-                        chip-enabled: !root.has-errors;
-                        clicked => { root.print-html(); }
+                        chip-enabled: root.ledger-ready && !root.has-errors;
+                        clicked => { if (root.ledger-ready && !root.has-errors) { root.print-html(); } }
                     }
                 }
 
@@ -187,8 +188,8 @@ export component CashReportView inherits VerticalLayout {
                             idle-bg: Theme.surface-2;
                             hover-bg: Theme.surface-3;
                             icon-tint: Theme.text-main;
-                            chip-enabled: !root.has-errors;
-                            clicked => { root.export-csv(); }
+                            chip-enabled: root.ledger-ready && !root.has-errors;
+                            clicked => { if (root.ledger-ready && !root.has-errors) { root.export-csv(); } }
                         }
                         DownloadActionChip {
                             horizontal-stretch: 0;
@@ -197,8 +198,8 @@ export component CashReportView inherits VerticalLayout {
                             icon-name: "print";
                             chip-height: 34px;
                             corner-radius: 9px;
-                            chip-enabled: !root.has-errors;
-                            clicked => { root.print-html(); }
+                            chip-enabled: root.ledger-ready && !root.has-errors;
+                            clicked => { if (root.ledger-ready && !root.has-errors) { root.print-html(); } }
                         }
                     }
                 }

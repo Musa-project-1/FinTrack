@@ -610,7 +610,7 @@ pub fn pick_json_file() -> Result<Option<(String, PathBuf, Vec<u8>)>, String> {
 
 /// Dispatch a non-fatal OS notification on desktop (no-op on Android).
 pub fn send_os_notification(title: &str, body: &str) {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(test, target_os = "android")))]
     {
         let _ = notify_rust::Notification::new()
             .appname("Finkas")
@@ -618,7 +618,7 @@ pub fn send_os_notification(title: &str, body: &str) {
             .body(body)
             .show();
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(test, target_os = "android"))]
     {
         let _ = (title, body);
     }

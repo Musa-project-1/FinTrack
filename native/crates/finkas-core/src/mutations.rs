@@ -6,6 +6,7 @@ use crate::api_proxy::ApiResponse;
 use crate::models::{
     now_iso_utc, validate_payment_account, PaymentAccount, MAX_MONTHLY_FEE, MIN_MONTHLY_FEE,
 };
+use crate::offline_queue::OfflineQueue;
 use crate::session::FinkasClient;
 
 /// Explicit allowlist of mutations safe to buffer in SQLite and replay offline.
@@ -140,25 +141,9 @@ pub enum SyncOutcome {
     Rejected,
 }
 
-/// True when a backend response indicates an expired/missing/revoked session.
+/// Validation messages can mention expired tokens without rejecting the session.
 pub fn is_auth_expired(res: &Value) -> bool {
-    if res["unauthorized"].as_bool().unwrap_or(false) {
-        return true;
-    }
-    let status = res["httpStatus"].as_u64().unwrap_or(0);
-    if status == 401 || status == 403 {
-        return true;
-    }
-    let msg = res["message"].as_str().unwrap_or_default().to_ascii_lowercase();
-    msg.contains("unauthorized")
-        || msg.contains("masuk kembali")
-        || (msg.contains("sesi")
-            && (msg.contains("berakhir")
-                || msg.contains("tidak ditemukan")
-                || msg.contains("habis")
-                || msg.contains("kedaluwarsa")))
-        || (msg.contains("token")
-            && (msg.contains("expired") || msg.contains("invalid") || msg.contains("tidak valid")))
+    matches!(res["httpStatus"].as_u64(), Some(401 | 403))
 }
 
 /// True when a backend response is a transient/retryable error (`5xx`, `408`, `429`, or offline).
@@ -170,7 +155,10 @@ pub fn is_retryable_server_error(res: Option<&Value>) -> bool {
     if status == 408 || status == 429 || status >= 500 {
         return true;
     }
-    let msg = res["message"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let msg = res["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     msg.contains("kuota")
         || msg.contains("quota")
         || msg.contains("429")
@@ -187,19 +175,37 @@ pub fn classify_sync_response(res: Option<&Value>) -> SyncOutcome {
     let Some(res) = res else {
         return SyncOutcome::Unreachable;
     };
+    let http = res["httpStatus"].as_u64().unwrap_or_default();
+    if matches!(http, 408 | 429 | 500..) {
+        return SyncOutcome::Unreachable;
+    }
     if is_auth_expired(res) {
         return SyncOutcome::Unauthorized;
     }
-    if res["data"]["duplicate"].as_bool().unwrap_or(false) {
-        return SyncOutcome::Duplicate;
-    }
-    if res["status"].as_bool().unwrap_or(false) {
-        return SyncOutcome::Success;
-    }
-    if is_retryable_server_error(Some(res)) {
+    if !(res["data"].is_null() || res["data"].is_object())
+        || res.get("message").is_some_and(|m| !m.is_string())
+        || res
+            .get("unauthorized")
+            .is_some_and(|flag| !flag.is_boolean())
+    {
         return SyncOutcome::Unreachable;
     }
-    SyncOutcome::Rejected
+    match (http, res["status"].as_bool()) {
+        (200..=299, Some(true)) => match res["data"].get("duplicate") {
+            Some(Value::Bool(true)) => SyncOutcome::Duplicate,
+            None | Some(Value::Bool(false)) => SyncOutcome::Success,
+            _ => SyncOutcome::Unreachable,
+        },
+        (200..=299 | 400..=499, Some(false))
+            if !is_retryable_server_error(Some(res))
+                && res["message"].as_str().is_some_and(|m| {
+                    !m.trim().is_empty() && !m.starts_with("Respons server tidak valid (")
+                }) =>
+        {
+            SyncOutcome::Rejected
+        }
+        _ => SyncOutcome::Unreachable,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +223,12 @@ pub struct MutationDelivery {
     pub queued: bool,
     pub operation_id: String,
     pub response: Option<Value>,
+}
+
+impl MutationDelivery {
+    pub fn unauthorized(&self) -> bool {
+        !self.queued && self.response.as_ref().is_some_and(is_auth_expired)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -238,29 +250,37 @@ pub struct SyncReport {
     pub skipped_quarantined: usize,
     pub stopped_unauthorized: bool,
     pub stopped_unreachable: bool,
+    #[serde(default)]
+    pub stopped_identity_changed: bool,
+    #[serde(default)]
+    pub stopped_manual_required: bool,
 }
 
 /// Queue a mutation envelope into SQLite with groupId, action allowlist, and initiatorScope.
 pub fn queue_offline_payload(client: &FinkasClient, payload: &Value) -> Result<i64, String> {
+    let snap = client.session_snapshot();
+    let gid = payload["groupId"].as_str().unwrap_or_default().trim();
+    let scope = compute_initiator_scope(gid, &snap.admin_role, &snap.admin_email);
+    enqueue(client, payload, &scope)
+}
+
+fn enqueue(client: &FinkasClient, payload: &Value, scope: &str) -> Result<i64, String> {
     let gid = payload["groupId"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "ID grup aktif belum dipilih untuk antrean offline.".to_owned())?;
-    let action = payload["action"]
-        .as_str()
-        .unwrap_or_default();
+    let action = payload["action"].as_str().unwrap_or_default();
     if !is_queueable_action(action) {
         return Err(format!(
             "Aksi \"{}\" tidak diizinkan untuk antrean offline.",
             if action.is_empty() { "unknown" } else { action }
         ));
     }
-    let scope = compute_initiator_scope(gid, &client.admin_role(), &client.admin_email());
     let mut clean_payload = payload.clone();
     if let Some(obj) = clean_payload.as_object_mut() {
         obj.insert("groupId".into(), json!(gid));
-        obj.insert("action".into(), json!(action));
+        obj.remove("sessionToken");
     }
     let envelope = json!({
         "payload": clean_payload,
@@ -272,7 +292,10 @@ pub fn queue_offline_payload(client: &FinkasClient, payload: &Value) -> Result<i
 }
 
 /// List queue entries isolated to `group_id`, counting other/unscoped rows anonymously.
-pub fn list_group_queue(client: &FinkasClient, group_id: &str) -> Result<GroupQueueSnapshot, String> {
+pub fn list_group_queue(
+    client: &FinkasClient,
+    group_id: &str,
+) -> Result<GroupQueueSnapshot, String> {
     let target_gid = group_id.trim();
     let queue = client.queue.lock().unwrap_or_else(|e| e.into_inner());
     let all = queue.list_items(None).map_err(|e| e.to_string())?;
@@ -302,25 +325,49 @@ pub fn list_group_queue(client: &FinkasClient, group_id: &str) -> Result<GroupQu
     })
 }
 
-/// Admin-guarded deletion of a single queued item, optionally scoped to `expected_group_id`.
+fn change_owned<E: std::fmt::Display>(
+    client: &FinkasClient,
+    id: i64,
+    group: &str,
+    change: impl FnOnce(&OfflineQueue, i64, &str, &str) -> Result<bool, E>,
+) -> Result<bool, String> {
+    let gid = group.trim();
+    client
+        .with_admin(gid, |_, role, email| {
+            let scope = compute_initiator_scope(gid, role, email);
+            let queue = client.queue.lock().unwrap_or_else(|e| e.into_inner());
+            change(&queue, id, gid, &scope).map_err(|e| e.to_string())
+        })
+        .unwrap_or(Ok(false))
+}
+
 pub fn delete_group_queue_item(
     client: &FinkasClient,
     id: i64,
     expected_group_id: &str,
 ) -> Result<bool, String> {
-    if !client.is_admin_session() {
-        return Ok(false);
-    }
-    let guard = expected_group_id.trim();
-    if !guard.is_empty() {
-        let snapshot = list_group_queue(client, guard)?;
-        if !snapshot.items.iter().any(|item| item["id"].as_i64() == Some(id)) {
-            return Ok(false);
-        }
-    }
-    let queue = client.queue.lock().unwrap_or_else(|e| e.into_inner());
-    queue.delete_item(id).map_err(|e| e.to_string())?;
-    Ok(true)
+    change_owned(client, id, expected_group_id, OfflineQueue::delete_pending)
+}
+
+pub fn retry_rejected(
+    client: &FinkasClient,
+    id: i64,
+    expected_group_id: &str,
+) -> Result<bool, String> {
+    change_owned(client, id, expected_group_id, OfflineQueue::retry_rejected)
+}
+
+pub fn dismiss_rejected(
+    client: &FinkasClient,
+    id: i64,
+    expected_group_id: &str,
+) -> Result<bool, String> {
+    change_owned(
+        client,
+        id,
+        expected_group_id,
+        OfflineQueue::dismiss_rejected,
+    )
 }
 
 /// Deliver a mutation via `ApiProxy`, stamping `groupId` + 128-bit `operationId` and
@@ -331,154 +378,190 @@ pub async fn deliver_mutation(
     payload: Value,
 ) -> Result<MutationDelivery, String> {
     let stamped = stamp_mutation(payload, Some(group_id))?;
-    let action = stamped["action"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    let gid = stamped["groupId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    let operation_id = stamped["operationId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-
-    let resp = client
-        .data_request_raw(&action, &gid, stamped.clone(), true, true)
-        .await;
-
-    match resp {
-        ApiResponse::TransportError => {
-            if is_queueable_action(&action) {
-                queue_offline_payload(client, &stamped)?;
-                return Ok(MutationDelivery {
-                    delivered: false,
-                    queued: true,
-                    operation_id,
-                    response: None,
-                });
-            }
-            Ok(MutationDelivery {
-                delivered: false,
-                queued: false,
-                operation_id,
-                response: None,
-            })
-        }
-        ApiResponse::Http(body) => {
-            let unauthorized = is_auth_expired(&body);
-            if !unauthorized && is_retryable_server_error(Some(&body)) && is_queueable_action(&action) {
-                queue_offline_payload(client, &stamped)?;
-                return Ok(MutationDelivery {
-                    delivered: false,
-                    queued: true,
-                    operation_id,
-                    response: Some(body),
-                });
-            }
-            Ok(MutationDelivery {
-                delivered: true,
-                queued: false,
-                operation_id,
-                response: Some(body),
-            })
-        }
+    let action = stamped["action"].as_str().unwrap_or_default();
+    let gid = group_id.trim();
+    if stamped["groupId"].as_str().map(str::trim) != Some(gid) {
+        return Err("ID grup mutasi tidak sesuai.".into());
     }
+    let (credential, scope) = client
+        .with_admin(gid, |cred, role, email| {
+            (cred, compute_initiator_scope(gid, role, email))
+        })
+        .ok_or("Sesi admin grup tidak tersedia.")?;
+    let response = match client
+        .post_data(action, gid, stamped.clone(), Some(&credential))
+        .await
+    {
+        ApiResponse::TransportError => None,
+        ApiResponse::Http(body) => Some(body),
+    };
+    let transient = classify_sync_response(response.as_ref()) == SyncOutcome::Unreachable;
+    let queued = transient && is_queueable_action(action);
+    if queued {
+        enqueue(client, &stamped, &scope)?;
+    }
+    Ok(MutationDelivery {
+        delivered: response.is_some() && !queued,
+        queued,
+        operation_id: stamped["operationId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        response,
+    })
 }
 
-/// Sequentially replay queued mutations for `group_id` scoped to the current initiator.
-pub async fn sync_offline_queue(client: &FinkasClient, group_id: &str) -> Result<SyncReport, String> {
-    let replay_group = group_id.trim();
-    if replay_group.is_empty() || !client.is_admin_session() {
-        return Ok(SyncReport::default());
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayMode {
+    Automatic,
+    Manual,
+}
 
-    let current_scope =
-        compute_initiator_scope(replay_group, &client.admin_role(), &client.admin_email());
-    let queued = {
-        let queue = client.queue.lock().unwrap_or_else(|e| e.into_inner());
-        queue.list_items(None).map_err(|e| e.to_string())?
-    };
+pub async fn sync_offline_queue(
+    client: &FinkasClient,
+    group_id: &str,
+) -> Result<SyncReport, String> {
+    sync_offline_queue_guarded(
+        client,
+        group_id,
+        ReplayMode::Manual,
+        client.credential_generation(),
+        || true,
+    )
+    .await
+}
 
+/// Capture generation when scheduling. The hook checks the caller's group/auth epochs.
+pub async fn sync_offline_queue_guarded(
+    client: &FinkasClient,
+    group_id: &str,
+    mode: ReplayMode,
+    expected_generation: u64,
+    mut is_current: impl FnMut() -> bool,
+) -> Result<SyncReport, String> {
+    let gid = group_id.trim();
     let mut report = SyncReport::default();
-
+    let Some((credential, scope)) = client.with_admin(gid, |cred, role, email| {
+        (cred, compute_initiator_scope(gid, role, email))
+    }) else {
+        report.stopped_identity_changed = true;
+        return Ok(report);
+    };
+    if credential.generation != expected_generation {
+        report.stopped_identity_changed = true;
+        return Ok(report);
+    }
+    let queued = client
+        .queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .list_items(None)
+        .map_err(|e| e.to_string())?;
     for item in queued {
-        let item_id = match item["id"].as_i64() {
-            Some(id) => id,
-            None => continue,
+        if item["status"] != "pending" {
+            continue;
+        }
+        let Some(id) = item["id"].as_i64() else {
+            continue;
         };
-        let item_gid = item["payload"]["groupId"]
-            .as_str()
-            .map(str::trim)
-            .unwrap_or_default();
+        let payload = &item["payload"];
+        let item_gid = payload["groupId"].as_str().unwrap_or_default().trim();
         if item_gid.is_empty() {
             report.skipped_unscoped += 1;
             continue;
         }
-        if item_gid != replay_group {
+        if item_gid != gid {
             report.skipped_other_group += 1;
             continue;
         }
-        let action = item["payload"]["action"].as_str().unwrap_or_default();
-        let item_scope = item["initiatorScope"].as_str().unwrap_or_default();
-        if !is_queueable_action(action) || item_scope != current_scope {
+        let action = payload["action"].as_str().unwrap_or_default();
+        if !is_queueable_action(action) || item["initiatorScope"] != scope {
             report.skipped_quarantined += 1;
             continue;
         }
-
-        let mut payload_to_send = item["payload"].clone();
-        if let Some(obj) = payload_to_send.as_object_mut() {
-            obj.remove("queuedAt");
-            obj.insert("groupId".into(), json!(replay_group));
+        if !client
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_pending(id, gid, &scope)
+            .map_err(|e| e.to_string())?
+        {
+            continue;
         }
-
-        let api_res = client
-            .data_request_raw(action, replay_group, payload_to_send, true, true)
-            .await;
-
-        let body_opt = match api_res {
+        if mode == ReplayMode::Automatic
+            && (!matches!(
+                action,
+                "tambahTransaksi" | "tambahTransaksiMassal" | "editTransaksi" | "hapusTransaksi"
+            ) || payload["operationId"]
+                .as_str()
+                .is_none_or(|id| id.trim().is_empty()))
+        {
+            report.stopped_manual_required = true;
+            break;
+        }
+        let mut send = payload.clone();
+        if let Some(obj) = send.as_object_mut() {
+            obj.remove("queuedAt");
+        }
+        if !is_current() || client.credential_generation() != expected_generation {
+            report.stopped_identity_changed = true;
+            break;
+        }
+        // Check identity before a real rejection advances the credential generation.
+        let body = match client.send_data(action, gid, send, Some(&credential)).await {
             ApiResponse::TransportError => None,
-            ApiResponse::Http(b) => Some(b),
+            ApiResponse::Http(body) => Some(body),
         };
-        let outcome = classify_sync_response(body_opt.as_ref());
-
+        if !is_current() || client.credential_generation() != expected_generation {
+            report.stopped_identity_changed = true;
+            break;
+        }
+        let outcome = classify_sync_response(body.as_ref());
         match outcome {
+            SyncOutcome::Unauthorized => {
+                client.handle_auth_rejection(gid, &credential);
+                report.stopped_unauthorized = true;
+                break;
+            }
             SyncOutcome::Unreachable => {
                 report.stopped_unreachable = true;
-                return Ok(report);
+                break;
             }
-            SyncOutcome::Unauthorized => {
-                report.stopped_unauthorized = true;
-                return Ok(report);
-            }
-            SyncOutcome::Success => {
+            SyncOutcome::Success | SyncOutcome::Duplicate => {
                 let queue = client.queue.lock().unwrap_or_else(|e| e.into_inner());
-                queue.delete_item(item_id).map_err(|e| e.to_string())?;
-                report.success_count += 1;
-            }
-            SyncOutcome::Duplicate => {
-                let queue = client.queue.lock().unwrap_or_else(|e| e.into_inner());
-                queue.delete_item(item_id).map_err(|e| e.to_string())?;
-                report.duplicate_count += 1;
+                if queue
+                    .delete_pending(id, gid, &scope)
+                    .map_err(|e| e.to_string())?
+                {
+                    if outcome == SyncOutcome::Duplicate {
+                        report.duplicate_count += 1;
+                    } else {
+                        report.success_count += 1;
+                    }
+                }
             }
             SyncOutcome::Rejected => {
-                let message = body_opt
+                let message: String = body
                     .as_ref()
                     .and_then(|b| b["message"].as_str())
                     .unwrap_or("Data tidak valid")
-                    .to_owned();
+                    .chars()
+                    .take(512)
+                    .collect();
                 let queue = client.queue.lock().unwrap_or_else(|e| e.into_inner());
-                queue.delete_item(item_id).map_err(|e| e.to_string())?;
-                report.rejected.push(RejectedItem {
-                    id: item_id,
-                    action: action.to_owned(),
-                    message,
-                });
+                if queue
+                    .reject_pending(id, gid, &scope, &message)
+                    .map_err(|e| e.to_string())?
+                {
+                    report.rejected.push(RejectedItem {
+                        id,
+                        action: action.to_owned(),
+                        message,
+                    });
+                }
             }
         }
     }
-
     Ok(report)
 }
 
@@ -611,7 +694,6 @@ pub fn build_set_payment_account(account: &PaymentAccount) -> Result<Value, &'st
 mod tests {
     use super::*;
     use crate::api_proxy::ApiProxy;
-    use crate::offline_queue::OfflineQueue;
     use crate::vault::MemoryVault;
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -620,6 +702,13 @@ mod tests {
     };
 
     fn spawn_server(responses: Vec<(String, String)>) -> (String, thread::JoinHandle<Vec<Value>>) {
+        spawn_server_with(responses, |_| {})
+    }
+
+    fn spawn_server_with(
+        responses: Vec<(String, String)>,
+        before_reply: impl Fn(usize) + Send + 'static,
+    ) -> (String, thread::JoinHandle<Vec<Value>>) {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", server.local_addr().unwrap());
         let handle = thread::spawn(move || {
@@ -633,11 +722,18 @@ mod tests {
                 }
                 let len: usize = headers
                     .lines()
-                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok())
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")?
+                            .trim()
+                            .parse()
+                            .ok()
+                    })
                     .unwrap_or(0);
                 let mut buf = vec![0u8; len];
                 reader.read_exact(&mut buf).unwrap();
                 bodies.push(serde_json::from_slice(&buf).unwrap());
+                before_reply(bodies.len());
                 write!(
                     socket,
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
@@ -648,6 +744,346 @@ mod tests {
             bodies
         });
         (origin, handle)
+    }
+
+    fn login_response(email: &str) -> (String, String) {
+        ("200 OK".into(), json!({"status":true,"data":{"sessionToken":"admin","role":"group_admin","email":email,"groupId":"grp"}}).to_string())
+    }
+
+    fn queued(client: &FinkasClient, action: &str) -> i64 {
+        queue_offline_payload(
+            client,
+            &stamp_mutation(json!({"action":action}), Some("grp")).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rejection_survives_reopen_and_only_its_owner_can_retry_or_dismiss() {
+        let (origin, handle) = spawn_server(vec![
+            login_response("owner"),
+            (
+                "400 Bad Request".into(),
+                r#"{"status":false,"message":"Invalid category"}"#.into(),
+            ),
+            ("200 OK".into(), r#"{"status":true}"#.into()),
+            login_response("other"),
+            login_response("owner"),
+            (
+                "200 OK".into(),
+                r#"{"status":false,"message":"Invalid category"}"#.into(),
+            ),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            FinkasClient::new(
+                ApiProxy::for_test(&origin).unwrap(),
+                Box::new(MemoryVault::default()),
+                OfflineQueue::open(dir.path().join("queue.db")).unwrap(),
+                dir.path().to_owned(),
+            )
+        };
+        let client = open();
+        assert!(client.login_admin("owner", "secret", "grp").await.status);
+        let id = queued(&client, "hapusKategori");
+        queued(&client, "editTransaksi");
+        let pending = list_group_queue(&client, "grp").unwrap().items.remove(0);
+        let report = sync_offline_queue(&client, "grp").await.unwrap();
+        assert_eq!(report.rejected[0].id, id);
+        assert_eq!(report.success_count, 1);
+        drop(client);
+        let client = open();
+        let row = || list_group_queue(&client, "grp").unwrap().items.remove(0);
+        assert_eq!(row()["status"], "rejected");
+        assert_eq!(row()["lastError"], "Invalid category");
+        assert!(row()["rejectedAt"].as_str().unwrap().ends_with('Z'));
+        assert!(client.login_admin("other", "secret", "grp").await.status);
+        assert!(!retry_rejected(&client, id, "grp").unwrap());
+        assert!(!dismiss_rejected(&client, id, "grp").unwrap());
+        let other = queued(&client, "tambahAnggota");
+        assert!(client.login_admin("owner", "secret", "grp").await.status);
+        assert!(!delete_group_queue_item(&client, other, "grp").unwrap());
+        assert!(!delete_group_queue_item(&client, id, "grp").unwrap());
+        assert!(!retry_rejected(&client, id, "other").unwrap());
+        assert!(!dismiss_rejected(&client, id, "").unwrap());
+        client.set_admin_view_mode("anggota");
+        assert!(!retry_rejected(&client, id, "grp").unwrap());
+        client.set_admin_view_mode("admin");
+        assert!(retry_rejected(&client, id, "grp").unwrap());
+        assert_eq!(row(), pending);
+        assert!(!dismiss_rejected(&client, id, "grp").unwrap());
+        assert!(!retry_rejected(&client, id, "grp").unwrap());
+        let report = sync_offline_queue(&client, "grp").await.unwrap();
+        assert_eq!(report.skipped_quarantined, 1);
+        assert!(dismiss_rejected(&client, id, "grp").unwrap());
+        assert!(!dismiss_rejected(&client, id, "grp").unwrap());
+        let id = queued(&client, "hapusTransaksi");
+        assert!(!delete_group_queue_item(&client, id, "").unwrap());
+        assert!(!delete_group_queue_item(&client, id, "other").unwrap());
+        assert!(delete_group_queue_item(&client, id, "grp").unwrap());
+        let sent = handle.join().unwrap();
+        assert_eq!(sent[1]["operationId"], sent[5]["operationId"]);
+    }
+
+    #[tokio::test]
+    async fn automatic_replay_stops_at_manual_fifo_barrier_and_aborts_on_generation_change() {
+        let ok = ("200 OK".into(), r#"{"status":true}"#.into());
+        let (origin, handle) = spawn_server(vec![
+            login_response("owner"),
+            ok.clone(),
+            ok.clone(),
+            ok.clone(),
+            (
+                "200 OK".into(),
+                r#"{"status":true,"data":{"duplicate":true}}"#.into(),
+            ),
+            ok,
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let client = FinkasClient::new(
+            ApiProxy::for_test(&origin).unwrap(),
+            Box::new(MemoryVault::default()),
+            OfflineQueue::open(":memory:").unwrap(),
+            dir.path().to_owned(),
+        );
+        assert!(client.login_admin("owner", "secret", "grp").await.status);
+        for action in [
+            "tambahTransaksi",
+            "tambahTransaksiMassal",
+            "editTransaksi",
+            "hapusTransaksi",
+            "tambahAnggota",
+            "editTransaksi",
+        ] {
+            queued(&client, action);
+        }
+        let generation = client.credential_generation();
+        let report =
+            sync_offline_queue_guarded(&client, "grp", ReplayMode::Automatic, generation, || true)
+                .await
+                .unwrap();
+        assert!(report.stopped_manual_required);
+        assert_eq!((report.success_count, report.duplicate_count), (3, 1));
+        assert_eq!(list_group_queue(&client, "grp").unwrap().items.len(), 2);
+        let mut checks = 0;
+        let report =
+            sync_offline_queue_guarded(&client, "grp", ReplayMode::Manual, generation, || {
+                checks += 1;
+                if checks == 3 {
+                    client.logout_local();
+                }
+                true
+            })
+            .await
+            .unwrap();
+        assert!(report.stopped_identity_changed);
+        assert_eq!(report.success_count, 1);
+        assert_eq!(list_group_queue(&client, "grp").unwrap().items.len(), 1);
+        let sent = handle.join().unwrap();
+        assert_eq!(sent[5]["action"], "tambahAnggota");
+        assert!(sent[1..].iter().all(|r| r["sessionToken"] == "admin"));
+    }
+
+    #[tokio::test]
+    async fn enqueue_uses_pre_request_identity_and_replay_checks_pending_after_http() {
+        use std::sync::{mpsc, Arc};
+        let (tx, rx) = mpsc::channel::<Arc<FinkasClient>>();
+        let (origin, handle) = spawn_server_with(
+            vec![
+                login_response("owner"),
+                ("503 Unavailable".into(), r#"{"status":false}"#.into()),
+                login_response("owner"),
+                ("200 OK".into(), r#"{"status":true}"#.into()),
+            ],
+            move |n| {
+                if n == 2 {
+                    rx.recv().unwrap().logout_local();
+                }
+                if n == 4 {
+                    let client = rx.recv().unwrap();
+                    let id = list_group_queue(&client, "grp").unwrap().items[0]["id"]
+                        .as_i64()
+                        .unwrap();
+                    assert!(delete_group_queue_item(&client, id, "grp").unwrap());
+                }
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let client = Arc::new(FinkasClient::new(
+            ApiProxy::for_test(&origin).unwrap(),
+            Box::new(MemoryVault::default()),
+            OfflineQueue::open(":memory:").unwrap(),
+            dir.path().to_owned(),
+        ));
+        assert!(client.login_admin("owner", "secret", "grp").await.status);
+        tx.send(client.clone()).unwrap();
+        assert!(
+            deliver_mutation(&client, "grp", build_delete_transaction("t"))
+                .await
+                .unwrap()
+                .queued
+        );
+        assert!(!client.is_admin_session());
+        let row = list_group_queue(&client, "grp").unwrap().items.remove(0);
+        assert_eq!(
+            row["initiatorScope"],
+            compute_initiator_scope("grp", "group_admin", "owner")
+        );
+        assert!(row["payload"].get("sessionToken").is_none());
+        assert!(client.login_admin("owner", "secret", "grp").await.status);
+        tx.send(client.clone()).unwrap();
+        assert_eq!(
+            sync_offline_queue(&client, "grp")
+                .await
+                .unwrap()
+                .success_count,
+            0
+        );
+        handle.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn quarantined_rows_are_skipped_and_missing_receipt_id_blocks_automatic_replay() {
+        let (origin, handle) = spawn_server(vec![login_response("owner")]);
+        let dir = tempfile::tempdir().unwrap();
+        let client = FinkasClient::new(
+            ApiProxy::for_test(&origin).unwrap(),
+            Box::new(MemoryVault::default()),
+            OfflineQueue::open(":memory:").unwrap(),
+            dir.path().to_owned(),
+        );
+        assert!(client.login_admin("owner", "secret", "grp").await.status);
+        let scope = compute_initiator_scope("grp", "group_admin", "owner");
+        for (gid, owner, action) in [
+            ("", scope.as_str(), "tambahAnggota"),
+            ("grp", "other", "tambahAnggota"),
+            ("grp", "", "editTransaksi"),
+            ("grp", &scope, "restoreSnapshot"),
+            ("grp", &scope, "editTransaksi"),
+        ] {
+            client
+                .queue
+                .lock()
+                .unwrap()
+                .add_item(&json!({"queuedAt":"then","initiatorScope":owner,
+                "payload":{"groupId":gid,"action":action}}))
+                .unwrap();
+        }
+        let report = sync_offline_queue_guarded(
+            &client,
+            "grp",
+            ReplayMode::Automatic,
+            client.credential_generation(),
+            || true,
+        )
+        .await
+        .unwrap();
+        assert!(report.stopped_manual_required);
+        assert_eq!(report.skipped_unscoped, 1);
+        assert_eq!(report.skipped_quarantined, 3);
+        assert_eq!(client.queue.lock().unwrap().count_items(None).unwrap(), 5);
+        handle.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_401_after_relogin_stops_replay_without_revoking_new_session() {
+        use std::sync::{mpsc, Arc};
+        let (tx, rx) = mpsc::channel::<(Arc<FinkasClient>, crate::session::PreparedLogin)>();
+        let (origin, handle) = spawn_server_with(
+            vec![
+                login_response("owner"),
+                login_response("replacement"),
+                ("401 Unauthorized".into(), r#"{"status":false}"#.into()),
+            ],
+            move |n| {
+                if n == 3 {
+                    let (client, login) = rx.recv().unwrap();
+                    client
+                        .commit_login(client.credential_generation(), login)
+                        .unwrap();
+                }
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let client = Arc::new(FinkasClient::new(
+            ApiProxy::for_test(&origin).unwrap(),
+            Box::new(MemoryVault::default()),
+            OfflineQueue::open(":memory:").unwrap(),
+            dir.path().to_owned(),
+        ));
+        assert!(client.login_admin("owner", "secret", "grp").await.status);
+        queued(&client, "editTransaksi");
+        let login = client
+            .prepare_admin_login("replacement", "secret", "grp")
+            .await;
+        tx.send((client.clone(), login.data.unwrap())).unwrap();
+        let report = sync_offline_queue(&client, "grp").await.unwrap();
+        assert!(report.stopped_identity_changed && !report.stopped_unauthorized);
+        assert_eq!(client.admin_email(), "replacement");
+        assert_eq!(list_group_queue(&client, "grp").unwrap().items.len(), 1);
+        handle.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn transient_malformed_and_auth_failures_leave_pending_intact() {
+        let (origin, handle) = spawn_server(vec![
+            login_response("owner"),
+            ("408 Request Timeout".into(), r#"{"status":true}"#.into()),
+            (
+                "429 Too Many Requests".into(),
+                r#"{"status":false,"message":"Wait"}"#.into(),
+            ),
+            (
+                "500 Server Error".into(),
+                r#"{"status":true,"data":{"duplicate":true}}"#.into(),
+            ),
+            ("200 OK".into(), r#"{"data":{"duplicate":true}}"#.into()),
+            ("200 OK".into(), "not json".into()),
+            ("200 OK".into(), r#"{"status":true,"data":[]}"#.into()),
+            (
+                "200 OK".into(),
+                r#"{"status":true,"data":{"duplicate":"true"}}"#.into(),
+            ),
+            ("403 Forbidden".into(), r#"{"status":false}"#.into()),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let client = FinkasClient::new(
+            ApiProxy::for_test(&origin).unwrap(),
+            Box::new(MemoryVault::default()),
+            OfflineQueue::open(":memory:").unwrap(),
+            dir.path().to_owned(),
+        );
+        assert!(client.login_admin("owner", "secret", "grp").await.status);
+        queued(&client, "editTransaksi");
+        let original = list_group_queue(&client, "grp").unwrap().items;
+        let stopped = sync_offline_queue_guarded(
+            &client,
+            "grp",
+            ReplayMode::Manual,
+            client.credential_generation(),
+            || false,
+        )
+        .await
+        .unwrap();
+        assert!(stopped.stopped_identity_changed);
+        for _ in 0..7 {
+            assert!(
+                sync_offline_queue(&client, "grp")
+                    .await
+                    .unwrap()
+                    .stopped_unreachable
+            );
+        }
+        assert!(
+            sync_offline_queue(&client, "grp")
+                .await
+                .unwrap()
+                .stopped_unauthorized
+        );
+        assert!(!client.is_admin_session());
+        assert_eq!(list_group_queue(&client, "grp").unwrap().items, original);
+        assert_eq!(classify_sync_response(None), SyncOutcome::Unreachable);
+        handle.join().unwrap();
     }
 
     #[test]

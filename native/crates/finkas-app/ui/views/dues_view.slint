@@ -20,6 +20,14 @@ export component DuesView inherits VerticalLayout {
     in property <string> selected-member-id: "";
     in property <[DuesRowItem]> rows: [];
 
+    in property <bool> ledger-ready: false;
+    in property <bool> ledger-unavailable: false;
+    in property <int> pending-queue-count: 0;
+    in property <int> rejected-queue-count: 0;
+    in property <string> confirmed-saldo-text: "Rp 0";
+    in property <string> pending-net-delta-text: "Rp 0";
+    in property <int> pending-net-delta-sign: 0;
+
     callback year-stepped(int);
     callback search-changed(string);
     callback filter-changed(int);
@@ -32,11 +40,130 @@ export component DuesView inherits VerticalLayout {
     callback print-annual-recap();
     callback copy-wa-reminder();
     callback open-priorities-sheet();
+    callback retry-load();
+    callback open-queue();
 
     property <[string]> month-names: ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 
     spacing: 14px;
     alignment: start;
+
+    // ── Ledger Unavailable Persistent Offline Banner ──────────────────────────
+    if root.ledger-unavailable : KineticCard {
+        entered: root.cascade-entered;
+        stagger-index: 0;
+        border-width: 1px;
+        border-color: Theme.warning-border;
+
+        VerticalLayout {
+            padding: root.is-desktop ? 20px : 15px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                Rectangle {
+                    horizontal-stretch: 0;
+                    y: 2px;
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 10px;
+                    background: Theme.warning-bg;
+                    border-width: 1px;
+                    border-color: Theme.warning-border;
+                    Icon {
+                        x: 10px;
+                        y: 10px;
+                        name: "warning";
+                        size: 18px;
+                        tint: Theme.warning;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text {
+                        text: "Data grup belum tersedia";
+                        font-family: Theme.font-display;
+                        font-size: root.is-desktop ? 16px : 14.5px;
+                        font-weight: 700;
+                        color: Theme.text-main;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Cache offline belum tersimpan untuk grup ini. Hubungkan ke internet lalu coba muat ulang untuk menampilkan buku kas dan mengaktifkan pencatatan.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    horizontal-stretch: 0;
+                    height: 34px;
+                    border-radius: 9px;
+                    background: ul-retry-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                    animate background { duration: Theme.t-fast; }
+                    HorizontalLayout {
+                        padding-left: 13px;
+                        padding-right: 13px;
+                        spacing: 6px;
+                        alignment: center;
+                        Icon { y: 10px; name: "sync"; size: 14px; tint: Theme.accent-ink; }
+                        Text {
+                            text: "Coba Lagi";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.accent-ink;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ul-retry-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.retry-load(); }
+                    }
+                }
+
+                if root.pending-queue-count + root.rejected-queue-count > 0 : Rectangle {
+                    horizontal-stretch: 0;
+                    height: 34px;
+                    border-radius: 9px;
+                    background: ul-q-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+                    border-width: 1px;
+                    border-color: root.rejected-queue-count > 0 ? Theme.danger-border : Theme.border;
+                    animate background { duration: Theme.t-fast; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        alignment: center;
+                        Icon {
+                            y: 10px;
+                            name: "cloud";
+                            size: 14px;
+                            tint: root.rejected-queue-count > 0 ? Theme.danger-strong : Theme.warning;
+                        }
+                        Text {
+                            text: "Buka Antrean (" + (root.pending-queue-count + root.rejected-queue-count) + ")";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: root.rejected-queue-count > 0 ? Theme.danger-strong : Theme.text-main;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ul-q-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-queue(); }
+                    }
+                }
+            }
+        }
+    }
 
     // ── UNIFIED CARD (Desktop: Header + Filters + 13-col Matrix; Mobile: Header + Filters) ──
     KineticCard {
@@ -69,14 +196,16 @@ export component DuesView inherits VerticalLayout {
                             color: Theme.text-main;
                         }
                         Text {
-                            text: root.active-count + " anggota aktif · " + root.paid-up-count + " lunas · " + root.unpaid-member-count + " menunggak (" + (Theme.privacy-mode ? "Rp ••••••" : root.total-arrears-text) + ")";
+                            text: root.ledger-unavailable
+                                ? "Cache offline belum tersedia untuk grup ini"
+                                : root.active-count + " anggota aktif · " + root.paid-up-count + " lunas · " + root.unpaid-member-count + " menunggak (" + (Theme.privacy-mode ? "Rp ••••••" : root.total-arrears-text) + ")";
                             font-size: 12px;
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
                     }
 
-                    if !root.is-desktop && root.is-admin && root.unpaid-member-count > 0 : Rectangle {
+                    if !root.is-desktop && root.is-admin && root.ledger-ready && root.unpaid-member-count > 0 : Rectangle {
                         horizontal-stretch: 0;
                         y: 2px;
                         height: 28px;
@@ -145,22 +274,35 @@ export component DuesView inherits VerticalLayout {
                         }
                     }
 
-                    if root.is-desktop : WaActionChip {
+                    if root.is-desktop : Rectangle {
                         y: (parent.height - self.height) / 2;
                         horizontal-stretch: 0;
-                        label: "Pengingat";
-                        done-label: "Tersalin";
-                        icon-name: "whatsapp";
-                        clicked => { root.copy-wa-reminder(); }
+                        height: 32px;
+                        width: d-wa-chip.preferred-width;
+                        opacity: root.ledger-ready ? 1.0 : 0.45;
+                        d-wa-chip := WaActionChip {
+                            width: 100%;
+                            height: 100%;
+                            label: "Pengingat";
+                            done-label: "Tersalin";
+                            icon-name: "whatsapp";
+                            clicked => {
+                                if (root.ledger-ready) { root.copy-wa-reminder(); }
+                            }
+                        }
+                        if !root.ledger-ready : TouchArea { width: 100%; height: 100%; mouse-cursor: default; }
                     }
 
                     if root.is-desktop : DownloadActionChip {
                         y: (parent.height - self.height) / 2;
                         horizontal-stretch: 0;
+                        chip-enabled: root.ledger-ready;
                         label: "Cetak";
                         done-label: "Terunduh";
                         icon-name: "print";
-                        clicked => { root.print-annual-recap(); }
+                        clicked => {
+                            if (root.ledger-ready) { root.print-annual-recap(); }
+                        }
                     }
                 }
 
@@ -206,20 +348,30 @@ export component DuesView inherits VerticalLayout {
                         }
                     }
 
-                    WaActionChip {
+                    Rectangle {
                         horizontal-stretch: 1;
-                        label: "Pengingat";
-                        done-label: "Tersalin";
-                        icon-name: "whatsapp";
-                        chip-height: 34px;
-                        corner-radius: 9px;
-                        idle-bg: Theme.surface-2;
-                        hover-bg: Theme.surface-3;
-                        clicked => { root.copy-wa-reminder(); }
+                        height: 34px;
+                        opacity: root.ledger-ready ? 1.0 : 0.45;
+                        WaActionChip {
+                            width: 100%;
+                            height: 100%;
+                            label: "Pengingat";
+                            done-label: "Tersalin";
+                            icon-name: "whatsapp";
+                            chip-height: 34px;
+                            corner-radius: 9px;
+                            idle-bg: Theme.surface-2;
+                            hover-bg: Theme.surface-3;
+                            clicked => {
+                                if (root.ledger-ready) { root.copy-wa-reminder(); }
+                            }
+                        }
+                        if !root.ledger-ready : TouchArea { width: 100%; height: 100%; mouse-cursor: default; }
                     }
 
                     DownloadActionChip {
                         horizontal-stretch: 0;
+                        chip-enabled: root.ledger-ready;
                         label: "Cetak";
                         done-label: "Terunduh";
                         icon-name: "print";
@@ -227,7 +379,9 @@ export component DuesView inherits VerticalLayout {
                         corner-radius: 9px;
                         idle-bg: Theme.surface-2;
                         hover-bg: Theme.surface-3;
-                        clicked => { root.print-annual-recap(); }
+                        clicked => {
+                            if (root.ledger-ready) { root.print-annual-recap(); }
+                        }
                     }
                 }
 
@@ -344,7 +498,12 @@ export component DuesView inherits VerticalLayout {
                                 background: Theme.surface;
                                 border-width: 1px;
                                 border-color: Theme.border-strong.with-alpha(0.7);
-                                TouchArea { mouse-cursor: pointer; clicked => { root.select-all-visible(); } }
+                                opacity: root.ledger-ready ? 1.0 : 0.4;
+                                TouchArea {
+                                    enabled: root.ledger-ready;
+                                    mouse-cursor: self.enabled ? pointer : default;
+                                    clicked => { root.select-all-visible(); }
+                                }
                             }
                         }
 
@@ -417,7 +576,7 @@ export component DuesView inherits VerticalLayout {
                     }
                 }
 
-                if !root.is-loading && root.rows.length == 0 : Rectangle {
+                if !root.ledger-unavailable && !root.is-loading && root.rows.length == 0 : Rectangle {
                     height: 120px;
                     Text {
                         text: "Tidak ada anggota yang cocok dengan filter.";
@@ -470,9 +629,11 @@ export component DuesView inherits VerticalLayout {
                                 background: row.checked ? Theme.accent : Theme.surface;
                                 border-width: 1px;
                                 border-color: row.checked ? Theme.accent : Theme.border-strong.with-alpha(0.7);
+                                opacity: root.ledger-ready ? 1.0 : 0.4;
                                 if row.checked : Icon { x: 2px; y: 2px; name: "check"; size: 12px; tint: Theme.accent-ink; }
                                 TouchArea {
-                                    mouse-cursor: pointer;
+                                    enabled: root.ledger-ready;
+                                    mouse-cursor: self.enabled ? pointer : default;
                                     clicked => { root.toggle-member-check(row.member-id); }
                                 }
                             }
@@ -577,7 +738,8 @@ export component DuesView inherits VerticalLayout {
                                 }
 
                                 cell-ta := TouchArea {
-                                    mouse-cursor: pointer;
+                                    enabled: root.ledger-ready;
+                                    mouse-cursor: self.enabled ? pointer : default;
                                     clicked => {
                                         root.cell-clicked(cell.member-id, cell.month-index, cell.year, cell.status-code);
                                     }
@@ -662,7 +824,7 @@ export component DuesView inherits VerticalLayout {
     }
 
     // ── Mobile Bulk Action Bar (admin + selected members) ──────────────────
-    if !root.is-desktop && root.is-admin && root.bulk-selected-count > 0 : Rectangle {
+    if !root.is-desktop && root.is-admin && root.ledger-ready && root.bulk-selected-count > 0 : Rectangle {
         vertical-stretch: 0;
         min-height: 44px;
         border-radius: 12px;
@@ -739,7 +901,7 @@ export component DuesView inherits VerticalLayout {
             }
         }
 
-        if !root.is-loading && root.rows.length == 0 : KineticCard {
+        if !root.ledger-unavailable && !root.is-loading && root.rows.length == 0 : KineticCard {
             entered: root.cascade-entered;
             stagger-index: 1;
             Rectangle {
@@ -781,9 +943,11 @@ export component DuesView inherits VerticalLayout {
                         background: row.checked ? Theme.accent : Theme.surface-2;
                         border-width: row.checked ? 0px : 1px;
                         border-color: Theme.border-strong.with-alpha(0.6);
+                        opacity: root.ledger-ready ? 1.0 : 0.4;
                         if row.checked : Icon { x: 4px; y: 4px; name: "check"; size: 12px; tint: Theme.accent-ink; }
                         TouchArea {
-                            mouse-cursor: pointer;
+                            enabled: root.ledger-ready;
+                            mouse-cursor: self.enabled ? pointer : default;
                             clicked => { root.toggle-member-check(row.member-id); }
                         }
                     }
@@ -882,7 +1046,8 @@ export component DuesView inherits VerticalLayout {
                             }
                         }
                         TouchArea {
-                            mouse-cursor: pointer;
+                            enabled: root.ledger-ready;
+                            mouse-cursor: self.enabled ? pointer : default;
                             clicked => {
                                 root.cell-clicked(row.cells[ci].member-id, row.cells[ci].month-index, row.cells[ci].year, row.cells[ci].status-code);
                             }
@@ -931,7 +1096,8 @@ export component DuesView inherits VerticalLayout {
                             }
                         }
                         TouchArea {
-                            mouse-cursor: pointer;
+                            enabled: root.ledger-ready;
+                            mouse-cursor: self.enabled ? pointer : default;
                             clicked => {
                                 root.cell-clicked(row.cells[ci].member-id, row.cells[ci].month-index, row.cells[ci].year, row.cells[ci].status-code);
                             }

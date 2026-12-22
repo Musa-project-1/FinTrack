@@ -186,6 +186,33 @@ jobs:
       NDK_VERSION: '28.2.13676358'
       BUILD_TOOLS: '36.0.0'
     steps:
+      - name: Preflight Android signing configuration
+        shell: bash
+        env:
+          IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref, '-native') }}
+          HAS_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          missing=()
+          [[ "$HAS_KEYSTORE_BASE64" == "true" ]] || missing+=("ANDROID_KEYSTORE_BASE64")
+          [[ "$HAS_KEYSTORE_PASSWORD" == "true" ]] || missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [[ "$HAS_KEY_ALIAS" == "true" ]] || missing+=("ANDROID_KEY_ALIAS")
+          [[ "$HAS_KEY_PASSWORD" == "true" ]] || missing+=("ANDROID_KEY_PASSWORD")
+
+          if ((${#missing[@]} == 0)); then
+            echo "SIGN_RELEASE=true" >> "$GITHUB_ENV"
+            echo "Android release signing secrets are all present."
+          elif [[ "$IS_TAG_RELEASE" == "true" ]]; then
+            echo "ERROR: Tagged release (${GITHUB_REF}) requires permanent Android release signing." >&2
+            echo "Missing GitHub Actions secrets: ${missing[*]}" >&2
+            echo "Refusing to fall back to debug signing on a release tag." >&2
+            exit 1
+          else
+            echo "SIGN_RELEASE=false" >> "$GITHUB_ENV"
+            echo "WARNING: Non-tag workflow_dispatch run without full Android signing secrets (missing: ${missing[*]}). Building explicit debug APKs only."
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -311,14 +338,12 @@ jobs:
       - name: Package APK (and AAB when signing secrets are set)
         shell: bash
         working-directory: native/packaging/android
-        env:
-          SIGN_RELEASE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
         run: |
-          echo "SIGN_RELEASE=$SIGN_RELEASE" >> "$GITHUB_ENV"
           if [[ "$SIGN_RELEASE" == "true" ]]; then
-            gradle --no-daemon -PfinkasVersion="$VERSION" assembleRelease bundleRelease
+            gradle --no-daemon -PfinkasVersion="$VERSION" -PfinkasAbiSplits=true assembleRelease
+            gradle --no-daemon -PfinkasVersion="$VERSION" -PfinkasAbiSplits=false bundleRelease
           else
-            gradle --no-daemon -PfinkasVersion="$VERSION" assembleDebug
+            gradle --no-daemon -PfinkasVersion="$VERSION" -PfinkasAbiSplits=true assembleDebug
           fi
       - name: Stage and sign Android artifacts
         shell: bash
@@ -327,10 +352,117 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_EXPECTED_CERT_SHA256 || vars.ANDROID_EXPECTED_CERT_SHA256 }}
         run: |
           mkdir -p native/target/release/bundle
           OUT_DIR="$(pwd)/native/target/release/bundle"
           APP_OUT="native/packaging/android/app/build/outputs"
+
+          core_ver="${VERSION%%-*}"
+          IFS='.' read -r ver_major ver_minor ver_patch ver_extra <<< "$core_ver"
+          if [[ -n "${ver_extra:-}" || ! "$ver_major" =~ ^[0-9]+$ || ! "$ver_minor" =~ ^[0-9]+$ || ! "$ver_patch" =~ ^[0-9]+$ ]]; then
+            echo "Invalid VERSION '$VERSION': expected semver major.minor.patch" >&2
+            exit 1
+          fi
+          major=$((10#$ver_major))
+          minor=$((10#$ver_minor))
+          patch=$((10#$ver_patch))
+          if (( minor > 99 || patch > 99 )); then
+            echo "Invalid VERSION '$VERSION': minor and patch must be in 0..99" >&2
+            exit 1
+          fi
+          BASE_CODE=$((major * 10000 + minor * 100 + patch))
+          if (( BASE_CODE <= 0 || BASE_CODE * 10 + 2 > 2100000000 )); then
+            echo "Invalid VERSION '$VERSION': computed versionCode out of range" >&2
+            exit 1
+          fi
+          AAB_CODE=$((BASE_CODE * 10))
+          ARM64_CODE=$((BASE_CODE * 10 + 1))
+          X86_64_CODE=$((BASE_CODE * 10 + 2))
+          echo "Expected Android versionCodes: AAB=$AAB_CODE, arm64-v8a=$ARM64_CODE, x86_64=$X86_64_CODE"
+
+          if [[ "$SIGN_RELEASE" == "true" ]]; then
+            apk_dir="$APP_OUT/apk/release"
+          else
+            apk_dir="$APP_OUT/apk/debug"
+          fi
+
+          resolved_apks="$(python3 - "$apk_dir" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          apk_dir = pathlib.Path(sys.argv[1])
+          if not apk_dir.is_dir():
+              raise SystemExit(f"APK output directory not found: {apk_dir}")
+
+          all_apks = sorted(p for p in apk_dir.rglob("*.apk") if p.is_file())
+          if len(all_apks) != 2:
+              names = ", ".join(str(p.relative_to(apk_dir)) for p in all_apks) or "<none>"
+              raise SystemExit(f"Expected exactly 2 split APKs in {apk_dir}, found {len(all_apks)}: {names}")
+
+          meta_path = apk_dir / "output-metadata.json"
+          if not meta_path.is_file():
+              raise SystemExit(f"Missing Gradle output-metadata.json in {apk_dir}")
+
+          meta = json.loads(meta_path.read_text(encoding="utf-8"))
+          elements = meta.get("elements")
+          if not isinstance(elements, list) or len(elements) != 2:
+              raise SystemExit(f"Expected exactly 2 elements in {meta_path}, found {len(elements) if isinstance(elements, list) else type(elements).__name__}")
+
+          expected_abis = {"arm64-v8a", "x86_64"}
+          found = {}
+          for el in elements:
+              filters = el.get("filters") or []
+              abi_values = [f.get("value") for f in filters if f.get("filterType") == "ABI"]
+              if len(abi_values) != 1:
+                  raise SystemExit(f"Rejected non-ABI-split or universal APK element: {el}")
+              abi = abi_values[0]
+              if abi not in expected_abis:
+                  raise SystemExit(f"Unexpected ABI filter '{abi}' in {meta_path}")
+              if abi in found:
+                  raise SystemExit(f"Duplicate ABI '{abi}' in {meta_path}")
+              out_file = el.get("outputFile")
+              if not out_file:
+                  raise SystemExit(f"Missing outputFile for ABI '{abi}' in {meta_path}")
+              apk_path = (apk_dir / out_file).resolve()
+              if not apk_path.is_file():
+                  raise SystemExit(f"Resolved APK file does not exist for '{abi}': {apk_path}")
+              found[abi] = str(apk_path)
+
+          if set(found.keys()) != expected_abis:
+              raise SystemExit(f"Missing required ABIs in {meta_path}: found {sorted(found.keys())}")
+
+          print(found["arm64-v8a"])
+          print(found["x86_64"])
+          PY
+          )"
+          arm64_src="$(printf '%s\n' "$resolved_apks" | sed -n '1p')"
+          x86_64_src="$(printf '%s\n' "$resolved_apks" | sed -n '2p')"
+
+          print_mib() {
+            local file="$1"
+            local bytes mib
+            bytes="$(stat -c%s "$file")"
+            mib="$(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1048576 }')"
+            echo "Staged $(basename "$file"): ${mib} MiB (${bytes} bytes)"
+          }
+
+          verify_abi_entries() {
+            local archive="$1"
+            local expected_abi="$2"
+            local other_abi="$3"
+            local entries
+            entries="$(unzip -Z1 "$archive")"
+            grep -qxF "lib/${expected_abi}/libfinkas_app.so" <<< "$entries" || {
+              echo "Missing lib/${expected_abi}/libfinkas_app.so in $archive" >&2
+              exit 1
+            }
+            if grep -qE "^lib/${other_abi}/" <<< "$entries"; then
+              echo "Unexpected other-ABI entries (lib/${other_abi}/) found in $archive" >&2
+              exit 1
+            fi
+          }
 
           if [[ "$SIGN_RELEASE" == "true" ]]; then
             keystore="$RUNNER_TEMP/finkas.jks"
@@ -339,26 +471,330 @@ jobs:
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
             signer="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
             zipalign="$ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign"
+            apkanalyzer="$(command -v apkanalyzer || true)"
+            if [[ -z "$apkanalyzer" ]]; then
+              apkanalyzer="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer -executable -print -quit)"
+            fi
+            [[ -x "$signer" ]] || { echo "Missing apksigner at $signer" >&2; exit 1; }
+            [[ -x "$zipalign" ]] || { echo "Missing zipalign at $zipalign" >&2; exit 1; }
+            [[ -x "$apkanalyzer" ]] || { echo "Missing apkanalyzer under $ANDROID_HOME/cmdline-tools" >&2; exit 1; }
 
-            apk_src="$(find "$APP_OUT/apk/release" -type f -name '*.apk' -print -quit)"
-            [[ -n "$apk_src" ]] || { echo "Missing release APK" >&2; exit 1; }
-            apk_dst="$OUT_DIR/Finkas_${VERSION}_android.apk"
-            "$zipalign" -p -f 4 "$apk_src" "$apk_dst"
-            "$signer" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
-              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD "$apk_dst"
-            "$signer" verify "$apk_dst"
+            signer_fp=""
+            for entry in \
+              "arm64-v8a:x86_64:${arm64_src}:Finkas_${VERSION}_android-arm64.apk:${ARM64_CODE}" \
+              "x86_64:arm64-v8a:${x86_64_src}:Finkas_${VERSION}_android-x86_64.apk:${X86_64_CODE}"; do
+              IFS=':' read -r abi other_abi apk_src dst_name expected_code <<< "$entry"
+              apk_dst="$OUT_DIR/$dst_name"
+              "$zipalign" -P 16 -f 4 "$apk_src" "$apk_dst"
+              "$signer" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+                --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD "$apk_dst"
+              verify_out="$("$signer" verify --verbose --print-certs "$apk_dst")"
+              echo "$verify_out"
+              cert_sha256="$(printf '%s\n' "$verify_out" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/ {print $2; exit}' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+              if [[ ! "$cert_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "Failed to extract valid SHA-256 cert fingerprint for $apk_dst" >&2
+                exit 1
+              fi
 
-            aab_src="$(find "$APP_OUT/bundle/release" -type f -name '*.aab' -print -quit)"
-            [[ -n "$aab_src" ]] || { echo "Missing release AAB" >&2; exit 1; }
+              debuggable="$("$apkanalyzer" manifest debuggable "$apk_dst" | tr -d '\r' | xargs)"
+              app_id="$("$apkanalyzer" manifest application-id "$apk_dst" | tr -d '\r' | xargs)"
+              ver_name="$("$apkanalyzer" manifest version-name "$apk_dst" | tr -d '\r' | xargs)"
+              ver_code="$("$apkanalyzer" manifest version-code "$apk_dst" | tr -d '\r' | xargs)"
+
+              [[ "$debuggable" == "false" ]] || { echo "Expected debuggable=false for $dst_name, got '$debuggable'" >&2; exit 1; }
+              [[ "$app_id" == "id.finkas.app" ]] || { echo "Expected application-id=id.finkas.app for $dst_name, got '$app_id'" >&2; exit 1; }
+              [[ "$ver_name" == "$VERSION" ]] || { echo "Expected version-name=$VERSION for $dst_name, got '$ver_name'" >&2; exit 1; }
+              [[ "$ver_code" == "$expected_code" ]] || { echo "Expected version-code=$expected_code for $dst_name, got '$ver_code'" >&2; exit 1; }
+
+              verify_abi_entries "$apk_dst" "$abi" "$other_abi"
+              print_mib "$apk_dst"
+
+              if [[ -z "$signer_fp" ]]; then
+                signer_fp="$cert_sha256"
+              elif [[ "$cert_sha256" != "$signer_fp" ]]; then
+                echo "Signer SHA-256 mismatch between APKs: $signer_fp vs $cert_sha256" >&2
+                exit 1
+              fi
+            done
+
+            echo "Android APK release signer SHA-256: $signer_fp"
+            if [[ -n "${ANDROID_EXPECTED_CERT_SHA256:-}" ]]; then
+              expected_norm="$(printf '%s' "$ANDROID_EXPECTED_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+              if [[ "$signer_fp" != "$expected_norm" ]]; then
+                echo "Signer SHA-256 ($signer_fp) does not match ANDROID_EXPECTED_CERT_SHA256 ($expected_norm)" >&2
+                exit 1
+              fi
+              echo "Verified signer SHA-256 matches ANDROID_EXPECTED_CERT_SHA256."
+            fi
+
+            mapfile -t aab_files < <(find "$APP_OUT/bundle/release" -type f -name '*.aab' | sort)
+            if ((${#aab_files[@]} != 1)); then
+              echo "Expected exactly 1 release AAB in $APP_OUT/bundle/release, found ${#aab_files[@]}" >&2
+              exit 1
+            fi
+            aab_src="${aab_files[0]}"
             aab_dst="$OUT_DIR/Finkas_${VERSION}_android.aab"
             cp "$aab_src" "$aab_dst"
             jarsigner -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD \
               -keypass:env ANDROID_KEY_PASSWORD "$aab_dst" "$ANDROID_KEY_ALIAS"
             jarsigner -verify "$aab_dst"
+
+            aab_cert_out="$(keytool -printcert -jarfile "$aab_dst")"
+            aab_cert_sha256="$(printf '%s\n' "$aab_cert_out" | awk -F'SHA256:' '/SHA256:/ {print $2; exit}' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "$aab_cert_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Failed to extract valid SHA-256 cert fingerprint for $aab_dst" >&2
+              exit 1
+            fi
+            if [[ "$aab_cert_sha256" != "$signer_fp" ]]; then
+              echo "AAB signer SHA-256 ($aab_cert_sha256) does not match APK signer SHA-256 ($signer_fp)" >&2
+              exit 1
+            fi
+
+            aab_entries="$(unzip -Z1 "$aab_dst")"
+            grep -qxF "base/lib/arm64-v8a/libfinkas_app.so" <<< "$aab_entries" || {
+              echo "Missing base/lib/arm64-v8a/libfinkas_app.so in $aab_dst" >&2
+              exit 1
+            }
+            grep -qxF "base/lib/x86_64/libfinkas_app.so" <<< "$aab_entries" || {
+              echo "Missing base/lib/x86_64/libfinkas_app.so in $aab_dst" >&2
+              exit 1
+            }
+            if command -v bundletool >/dev/null 2>&1; then
+              aab_manifest_xml="$(bundletool dump manifest --bundle="$aab_dst")"
+              AAB_MANIFEST_XML="$aab_manifest_xml" python3 - "id.finkas.app" "$VERSION" "$AAB_CODE" <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          expected_pkg, expected_ver_name, expected_ver_code_str = sys.argv[1:4]
+          expected_ver_code = str(int(expected_ver_code_str))
+          ANDROID_NS = "http://schemas.android.com/apk/res/android"
+          xml_text = os.environ["AAB_MANIFEST_XML"]
+
+          try:
+              root = ET.fromstring(xml_text)
+          except ET.ParseError as exc:
+              raise SystemExit(f"Malformed AAB manifest XML: {exc}")
+
+          if root.tag != "manifest":
+              raise SystemExit(f"Expected root <manifest> element in AAB manifest, got '{root.tag}'")
+
+          pkg = root.attrib.get("package")
+          ver_name = root.attrib.get(f"{{{ANDROID_NS}}}versionName")
+          ver_code = root.attrib.get(f"{{{ANDROID_NS}}}versionCode")
+
+          if pkg != expected_pkg:
+              raise SystemExit(f"Expected AAB package={expected_pkg}, got {pkg!r}")
+          if ver_name != expected_ver_name:
+              raise SystemExit(f"Expected AAB versionName={expected_ver_name}, got {ver_name!r}")
+          if ver_code != expected_ver_code:
+              raise SystemExit(f"Expected AAB versionCode={expected_ver_code}, got {ver_code!r}")
+
+          app = root.find("application")
+          if app is None:
+              raise SystemExit("Missing <application> element in AAB manifest")
+
+          debuggable = app.attrib.get(f"{{{ANDROID_NS}}}debuggable")
+          if debuggable is not None and debuggable != "false":
+              raise SystemExit(f"Expected AAB debuggable=false or absent, got {debuggable!r}")
+          PY
+            else
+              python3 - "$aab_dst" "id.finkas.app" "$VERSION" "$AAB_CODE" <<'PY'
+          import sys
+          import zipfile
+
+          aab_path, expected_pkg, expected_ver_name, expected_ver_code_str = sys.argv[1:5]
+          expected_ver_code = int(expected_ver_code_str)
+          ANDROID_NS = "http://schemas.android.com/apk/res/android"
+          RES_DEBUGGABLE = 0x0101000F
+          RES_VERSION_CODE = 0x0101021B
+          RES_VERSION_NAME = 0x0101021C
+
+          def read_varint(buf, pos):
+              val = 0
+              shift = 0
+              while True:
+                  if pos >= len(buf):
+                      raise SystemExit(f"Truncated protobuf varint at offset {pos}")
+                  b = buf[pos]
+                  pos += 1
+                  val |= (b & 0x7F) << shift
+                  if not (b & 0x80):
+                      return val, pos
+                  shift += 7
+                  if shift > 70:
+                      raise SystemExit(f"Invalid protobuf varint at offset {pos}")
+
+          def iter_fields(buf):
+              pos = 0
+              end = len(buf)
+              while pos < end:
+                  tag, pos = read_varint(buf, pos)
+                  field_num = tag >> 3
+                  wire_type = tag & 0x7
+                  if field_num == 0:
+                      raise SystemExit(f"Invalid protobuf field number 0 at offset {pos}")
+                  if wire_type == 0:
+                      val, pos = read_varint(buf, pos)
+                      yield field_num, wire_type, val
+                  elif wire_type == 1:
+                      if pos + 8 > end:
+                          raise SystemExit(f"Truncated 64-bit protobuf field at offset {pos}")
+                      yield field_num, wire_type, buf[pos:pos + 8]
+                      pos += 8
+                  elif wire_type == 2:
+                      length, pos = read_varint(buf, pos)
+                      if pos + length > end:
+                          raise SystemExit(f"Truncated length-delimited protobuf field at offset {pos}")
+                      yield field_num, wire_type, buf[pos:pos + length]
+                      pos += length
+                  elif wire_type == 5:
+                      if pos + 4 > end:
+                          raise SystemExit(f"Truncated 32-bit protobuf field at offset {pos}")
+                      yield field_num, wire_type, buf[pos:pos + 4]
+                      pos += 4
+                  else:
+                      raise SystemExit(f"Unsupported protobuf wire type {wire_type} at offset {pos}")
+
+          # aapt.pb.Primitive (Resources.proto): int_decimal_value=6, int_hexadecimal_value=7, boolean_value=8
+          def parse_primitive(buf):
+              prim = {}
+              for fnum, wtype, val in iter_fields(buf):
+                  if fnum == 6 and wtype == 0:
+                      v = val & 0xFFFFFFFF
+                      prim["int_decimal"] = v - 0x100000000 if v >= 0x80000000 else v
+                  elif fnum == 7 and wtype == 0:
+                      prim["int_hex"] = val & 0xFFFFFFFF
+                  elif fnum == 8 and wtype == 0:
+                      prim["bool"] = bool(val)
+                  else:
+                      prim.setdefault("other_fields", []).append(fnum)
+              return prim
+
+          # aapt.pb.Item (Resources.proto): prim=7
+          def parse_item(buf):
+              item = {}
+              for fnum, wtype, val in iter_fields(buf):
+                  if fnum == 7 and wtype == 2:
+                      item["prim"] = parse_primitive(val)
+                  elif fnum in (1, 2, 3, 4, 5, 6):
+                      item["non_prim_field"] = fnum
+              return item
+
+          # aapt.pb.XmlAttribute (Resources.proto): namespace_uri=1, name=2, value=3, resource_id=5, compiled_item=6
+          def parse_attr(buf):
+              attr = {"namespace_uri": "", "name": "", "value": None, "resource_id": 0, "compiled_item": None}
+              for fnum, wtype, val in iter_fields(buf):
+                  if fnum == 1 and wtype == 2:
+                      attr["namespace_uri"] = val.decode("utf-8")
+                  elif fnum == 2 and wtype == 2:
+                      attr["name"] = val.decode("utf-8")
+                  elif fnum == 3 and wtype == 2:
+                      attr["value"] = val.decode("utf-8")
+                  elif fnum == 5 and wtype == 0:
+                      attr["resource_id"] = val
+                  elif fnum == 6 and wtype == 2:
+                      attr["compiled_item"] = parse_item(val)
+              return attr
+
+          # aapt.pb.XmlElement (Resources.proto): namespace_uri=2, name=3, attribute=4, child=5
+          def parse_element(buf):
+              el = {"namespace_uri": "", "name": "", "attrs": [], "children": []}
+              for fnum, wtype, val in iter_fields(buf):
+                  if fnum == 2 and wtype == 2:
+                      el["namespace_uri"] = val.decode("utf-8")
+                  elif fnum == 3 and wtype == 2:
+                      el["name"] = val.decode("utf-8")
+                  elif fnum == 4 and wtype == 2:
+                      el["attrs"].append(parse_attr(val))
+                  elif fnum == 5 and wtype == 2:
+                      el["children"].append(val)
+              return el
+
+          # aapt.pb.XmlNode (Resources.proto): element=1
+          def parse_xml_node_element(buf):
+              for fnum, wtype, val in iter_fields(buf):
+                  if fnum == 1 and wtype == 2:
+                      return parse_element(val)
+              return None
+
+          with zipfile.ZipFile(aab_path, "r") as zf:
+              try:
+                  data = zf.read("base/manifest/AndroidManifest.xml")
+              except KeyError:
+                  raise SystemExit(f"Missing base/manifest/AndroidManifest.xml in {aab_path}")
+
+          root = parse_xml_node_element(data)
+          if root is None or root["name"] != "manifest":
+              got = root["name"] if root else "<none>"
+              raise SystemExit(f"Expected root <manifest> element in AAB manifest, got '{got}'")
+
+          pkg = None
+          ver_name = None
+          ver_code = None
+          for attr in root["attrs"]:
+              if attr["name"] == "package" and attr["namespace_uri"] == "":
+                  pkg = attr["value"]
+              elif attr["resource_id"] == RES_VERSION_NAME or (attr["name"] == "versionName" and attr["namespace_uri"] == ANDROID_NS):
+                  ver_name = attr["value"]
+              elif attr["resource_id"] == RES_VERSION_CODE or (attr["name"] == "versionCode" and attr["namespace_uri"] == ANDROID_NS):
+                  item = attr["compiled_item"]
+                  if item and "prim" in item:
+                      prim = item["prim"]
+                      if "int_decimal" in prim:
+                          ver_code = prim["int_decimal"]
+                      elif "int_hex" in prim:
+                          ver_code = prim["int_hex"]
+                  if ver_code is None and attr["value"] is not None:
+                      try:
+                          ver_code = int(attr["value"], 0)
+                      except ValueError:
+                          raise SystemExit(f"Invalid non-integer AAB versionCode value: {attr['value']!r}")
+
+          if pkg != expected_pkg:
+              raise SystemExit(f"Expected AAB package={expected_pkg}, got {pkg!r}")
+          if ver_name != expected_ver_name:
+              raise SystemExit(f"Expected AAB versionName={expected_ver_name}, got {ver_name!r}")
+          if ver_code != expected_ver_code:
+              raise SystemExit(f"Expected AAB versionCode={expected_ver_code}, got {ver_code!r}")
+
+          app_found = False
+          for child_buf in root["children"]:
+              child = parse_xml_node_element(child_buf)
+              if child is None or child["name"] != "application":
+                  continue
+              app_found = True
+              for attr in child["attrs"]:
+                  if attr["resource_id"] == RES_DEBUGGABLE or (attr["name"] == "debuggable" and attr["namespace_uri"] == ANDROID_NS):
+                      item = attr["compiled_item"]
+                      if item and "prim" in item:
+                          prim = item["prim"]
+                          if "bool" in prim:
+                              if prim["bool"]:
+                                  raise SystemExit("AAB manifest has android:debuggable=true")
+                          elif prim.get("int_decimal", 0) != 0 or prim.get("int_hex", 0) != 0 or prim.get("other_fields"):
+                              raise SystemExit(f"AAB manifest has unexpected android:debuggable primitive: {prim}")
+                      elif item and "non_prim_field" in item:
+                          raise SystemExit(f"AAB manifest has non-literal android:debuggable item (field {item['non_prim_field']})")
+                      elif attr["value"] is None or attr["value"].strip().lower() != "false":
+                          raise SystemExit(f"AAB manifest has unexpected android:debuggable={attr['value']!r}")
+
+          if not app_found:
+              raise SystemExit("Missing <application> element in AAB manifest")
+
+          print(f"Verified AAB manifest via protobuf: package={pkg}, versionName={ver_name}, versionCode={ver_code}, debuggable=false/absent")
+          PY
+            fi
+            print_mib "$aab_dst"
           else
-            apk_src="$(find "$APP_OUT/apk/debug" -type f -name '*.apk' -print -quit)"
-            [[ -n "$apk_src" ]] || { echo "Missing debug APK" >&2; exit 1; }
-            cp "$apk_src" "$OUT_DIR/Finkas_${VERSION}_android.apk"
+            arm64_dst="$OUT_DIR/Finkas_${VERSION}_android-debug-arm64.apk"
+            x86_64_dst="$OUT_DIR/Finkas_${VERSION}_android-debug-x86_64.apk"
+            cp "$arm64_src" "$arm64_dst"
+            cp "$x86_64_src" "$x86_64_dst"
+            verify_abi_entries "$arm64_dst" "arm64-v8a" "x86_64"
+            verify_abi_entries "$x86_64_dst" "x86_64" "arm64-v8a"
+            print_mib "$arm64_dst"
+            print_mib "$x86_64_dst"
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -372,8 +808,8 @@ jobs:
     needs: [verify-core, build-windows, build-linux, build-android]
     if: >-
       ${{ always() && startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref, '-native') &&
-      needs.verify-core.result == 'success' && (needs.build-windows.result == 'success' ||
-      needs.build-linux.result == 'success' || needs.build-android.result == 'success') }}
+      needs.verify-core.result == 'success' && needs.build-windows.result == 'success' &&
+      needs.build-linux.result == 'success' && needs.build-android.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -392,13 +828,25 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           shopt -s globstar nullglob
+          if [[ "$GITHUB_REF_NAME" =~ ^v(.+)-native$ ]]; then
+            VERSION="${BASH_REMATCH[1]}"
+          else
+            echo "Unexpected release tag format: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
           mkdir release-installers
           installers=()
           for file in release-assets/**/*.{exe,msi,deb,rpm,AppImage,tar.gz,apk,aab,sig}; do
             [[ -f "$file" ]] || continue
-            installer="release-installers/${file##*/}"
+            name="${file##*/}"
+            if [[ "$name" == *-debug-*.apk ]]; then
+              echo "Refusing to publish debug-signed APK on release tag: $name" >&2
+              exit 1
+            fi
+            installer="release-installers/$name"
             if [[ -e "$installer" ]]; then
-              echo "Duplicate installer name: ${file##*/}" >&2
+              echo "Duplicate installer name: $name" >&2
               exit 1
             fi
             cp -- "$file" "$installer"
@@ -408,6 +856,16 @@ jobs:
             echo "No installer files found in release-assets" >&2
             exit 1
           fi
+
+          for required in \
+            "Finkas_${VERSION}_android-arm64.apk" \
+            "Finkas_${VERSION}_android-x86_64.apk" \
+            "Finkas_${VERSION}_android.aab"; do
+            if [[ ! -f "release-installers/$required" ]]; then
+              echo "Missing required Android release artifact: $required" >&2
+              exit 1
+            fi
+          done
 
           notes_file="native/releases/${GITHUB_REF_NAME}.md"
           title="Finkas ${GITHUB_REF_NAME%-native}"

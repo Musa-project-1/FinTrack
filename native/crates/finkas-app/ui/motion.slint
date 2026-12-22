@@ -465,7 +465,7 @@ export component SlidingPillBar inherits Rectangle {
 // ── OdoAmount ─────────────────────────────────────────────────────────────────
 // KPI amount display with smooth count-up/rolling digit presentation in
 // Bricolage Grotesque (hero) or Geist Mono (tabular) and privacy-mode shimmer mask (Rp ••••••) crossfading in 220ms.
-// NOTE: Outflow amounts MUST pass Theme.text-main with true minus `−`, NEVER red!
+// NOTE: Since v2.1.3, outflow amounts use Rose-Red Theme.outflow* with true minus `−` (distinct from Deep Vermilion Theme.danger* reserved for destructive actions & errors).
 export component OdoAmount inherits Rectangle {
     in property <string> value-text: "Rp 0";
     in property <string> masked-text: "Rp ••••••";

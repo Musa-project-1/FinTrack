@@ -104,6 +104,7 @@ export component AppWindow inherits Window {
         - (root.is-desktop ? (root.sidebar-collapsed ? 60px : 224px) : 0px)
         - (root.dock-inspector && root.inspector-open ? 312px : 0px);
     in-out property <bool> sidebar-collapsed: false;
+    property <bool> show-desktop-kasi: root.is-desktop && (root.sidebar-collapsed || root.height >= 650px);
     in-out property <bool> inspector-open: true;
     in-out property <string> inspector-mode: "theme";
     // 0=Iuran, 1=Riwayat, 2=Statistik, 3=Laporan, 4=Master Data, 5=Antrean, 6=Audit, 7=Pengaturan
@@ -122,6 +123,12 @@ export component AppWindow inherits Window {
     in-out property <string> active-group-name: "Finkas";
     in-out property <[GroupItem]> groups: [];
     in-out property <int> pending-queue-count: 0;
+    in-out property <bool> ledger-ready: false;
+    in-out property <bool> ledger-unavailable: false;
+    in-out property <int> rejected-queue-count: 0;
+    in-out property <string> confirmed-saldo-text: "Rp 0";
+    in-out property <string> pending-net-delta-text: "Rp 0";
+    in-out property <int> pending-net-delta-sign: 0;
     in-out property <string> wib-clock: "12:00 WIB";
     in-out property <string> update-banner: "";
     in-out property <bool> is-mobile-toast: !root.is-desktop;
@@ -242,7 +249,7 @@ export component AppWindow inherits Window {
     in-out property <bool> backup-busy: false;
     in-out property <bool> snapshot-busy: false;
     in-out property <string> vault-mode: "os-keyring";
-    in-out property <string> update-status-text: "Versi terpasang: Finkas v2.1.3";
+    in-out property <string> update-status-text: "Versi terpasang: Finkas v2.1.4";
     in-out property <string> update-notes: "";
     in-out property <bool> update-available: false;
     in-out property <bool> update-checking: false;
@@ -572,6 +579,8 @@ export component AppWindow inherits Window {
     callback queue-refresh-requested();
     callback queue-sync-requested();
     callback queue-delete-item(int);
+    callback queue-retry-item(int);
+    callback queue-dismiss-item(int);
 
     // Audit Log (Phase 3B)
     callback audit-refresh-requested();
@@ -687,7 +696,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (ev.modifiers.control && (ev.text == "n" || ev.text == "N")) {
-                if (root.is-admin && root.admin-view-mode == "admin") {
+                if (root.is-admin && root.admin-view-mode == "admin" && root.ledger-ready) {
                     root.composer-is-edit = false;
                     root.composer-active-tab = 0;
                     if (!root.rust-connected) {
@@ -720,7 +729,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.is-desktop && root.kasi-visible && !root.workspace-gate-open && !root.composer-modal-open && !root.quickpay-open && !root.login-open && !root.pin-open && !root.confirm-open && !root.palette-open && !root.attachment-lightbox-open : TouchArea {
+    if root.show-desktop-kasi && root.kasi-visible && !root.workspace-gate-open && !root.composer-modal-open && !root.quickpay-open && !root.login-open && !root.pin-open && !root.confirm-open && !root.palette-open && !root.attachment-lightbox-open : TouchArea {
         width: 100%;
         height: 100%;
         moved => {
@@ -757,7 +766,7 @@ export component AppWindow inherits Window {
                     padding-right: root.sidebar-collapsed ? 8px : 12px;
                     padding-top: 12px;
                     padding-bottom: 12px;
-                    spacing: 6px;
+                    spacing: root.height < 580px ? 1px : root.height < 700px ? 4px : 6px;
 
                     // Brand Header
                     if !root.sidebar-collapsed : HorizontalLayout {
@@ -893,7 +902,7 @@ export component AppWindow inherits Window {
 
                     for nav2 in [
                         { id: 4, label: "Master Data", icon: "users", badge: 0 },
-                        { id: 5, label: "Antrean Offline", icon: "cloud", badge: root.pending-queue-count },
+                        { id: 5, label: "Antrean Offline", icon: "cloud", badge: root.pending-queue-count + root.rejected-queue-count },
                         { id: 6, label: "Audit Log", icon: "shield", badge: 0 },
                         { id: 7, label: "Pengaturan", icon: "settings", badge: 0 },
                     ] : Rectangle {
@@ -924,10 +933,17 @@ export component AppWindow inherits Window {
                                 y: 7px;
                                 min-width: 20px; height: 18px;
                                 border-radius: 9px;
-                                background: Theme.sidebar-badge-bg;
+                                background: (nav2.id == 5 && root.rejected-queue-count > 0) ? Theme.danger : Theme.sidebar-badge-bg;
                                 HorizontalLayout {
                                     padding-left: 6px; padding-right: 6px;
-                                    Text { text: nav2.badge; font-family: Theme.font-mono; font-size: 10.5px; font-weight: 600; color: Theme.sidebar-badge-text; vertical-alignment: center; }
+                                    Text {
+                                        text: nav2.badge;
+                                        font-family: Theme.font-mono;
+                                        font-size: 10.5px;
+                                        font-weight: 600;
+                                        color: (nav2.id == 5 && root.rejected-queue-count > 0) ? Theme.danger-ink : Theme.sidebar-badge-text;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }
@@ -1005,7 +1021,7 @@ export component AppWindow inherits Window {
                     }
 
                     // Bottom clearance for Kasi mascot docked at bottom-left of sidebar
-                    if !root.sidebar-collapsed : Rectangle { height: 76px; background: transparent; }
+                    if !root.sidebar-collapsed && root.show-desktop-kasi : Rectangle { height: 76px; background: transparent; }
 
                     if root.sidebar-collapsed : Rectangle { vertical-stretch: 1; }
                 }
@@ -1286,21 +1302,25 @@ export component AppWindow inherits Window {
                         // Single primary Theme.accent CTA
                         if root.is-admin && root.admin-view-mode == "admin" : Rectangle {
                             horizontal-stretch: 0;
-                            y: cta-ta.pressed ? 11px : 10px; height: 32px;
+                            y: (root.ledger-ready && cta-ta.pressed) ? 11px : 10px; height: 32px;
                             min-width: 32px;
                             border-radius: 8px;
-                            background: cta-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                            background: root.ledger-ready
+                                ? (cta-ta.has-hover ? Theme.accent-strong : Theme.accent)
+                                : Theme.surface-2;
+                            opacity: root.ledger-ready ? 1.0 : 0.48;
                             animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
                                 padding-left: root.is-desktop ? 12px : 8px;
                                 padding-right: root.is-desktop ? 12px : 8px;
                                 spacing: 5px;
                                 alignment: center;
-                                Icon { y: 8px; name: "plus"; size: 15px; tint: Theme.accent-ink; }
-                                if root.is-desktop : Text { text: "Catat"; font-size: 12.5px; font-weight: 600; color: Theme.accent-ink; vertical-alignment: center; }
+                                Icon { y: 8px; name: "plus"; size: 15px; tint: root.ledger-ready ? Theme.accent-ink : Theme.text-muted; }
+                                if root.is-desktop : Text { text: "Catat"; font-size: 12.5px; font-weight: 600; color: root.ledger-ready ? Theme.accent-ink : Theme.text-muted; vertical-alignment: center; }
                             }
                             cta-ta := TouchArea {
-                                mouse-cursor: pointer;
+                                enabled: root.ledger-ready;
+                                mouse-cursor: self.enabled ? pointer : default;
                                 clicked => {
                                     root.composer-is-edit = false;
                                     root.composer-active-tab = 0;
@@ -1407,13 +1427,72 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     OdoAmount {
-                                        value-text: root.kpi-saldo-text;
+                                        value-text: root.ledger-unavailable ? "—" : root.kpi-saldo-text;
+                                        privacy: !root.ledger-unavailable && Theme.privacy-mode;
                                         font-size: root.width >= 1400px ? 34px : 28px;
                                         font-weight: 700;
                                         use-sans: true;
                                         on-hero: true;
                                         value-color: Theme.hero-text;
                                         roll-phase: root.kpi-roll-phase;
+                                    }
+                                    if (root.ledger-ready && root.pending-queue-count > 0) || root.rejected-queue-count > 0 : HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        if root.ledger-ready && root.pending-queue-count > 0 : Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: 7px;
+                                            background: Theme.hero-chip-bg;
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                padding-top: 3px;
+                                                padding-bottom: 3px;
+                                                Text {
+                                                    text: Theme.privacy-mode
+                                                        ? ("Terkonfirmasi •••••• · " + root.pending-queue-count + " tertunda ••••••")
+                                                        : ("Terkonfirmasi " + root.confirmed-saldo-text + " · " + root.pending-queue-count + " tertunda " + root.pending-net-delta-text);
+                                                    font-family: Theme.font-mono;
+                                                    font-size: 10.5px;
+                                                    font-weight: 600;
+                                                    color: Theme.hero-muted;
+                                                    wrap: word-wrap;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        if root.rejected-queue-count > 0 : Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 22px;
+                                            border-radius: Theme.r-pill;
+                                            background: d-rej-ta.has-hover ? Theme.danger.darker(0.08) : Theme.danger;
+                                            animate background { duration: Theme.t-fast; }
+                                            HorizontalLayout {
+                                                padding-left: 9px;
+                                                padding-right: 9px;
+                                                spacing: 4px;
+                                                alignment: center;
+                                                Icon { y: 5px; name: "warning"; size: 12px; tint: Theme.danger-ink; }
+                                                Text {
+                                                    text: root.rejected-queue-count + " ditolak";
+                                                    font-family: Theme.font-mono;
+                                                    font-size: 10.5px;
+                                                    font-weight: 700;
+                                                    color: Theme.danger-ink;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            d-rej-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if (root.active-nav != 5) {
+                                                        root.active-nav = 5;
+                                                        root.trigger-cascade();
+                                                    }
+                                                    root.nav-selected(5);
+                                                }
+                                            }
+                                        }
                                     }
                                     VerticalLayout {
                                         spacing: 6px;
@@ -1486,7 +1565,8 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     OdoAmount {
-                                        value-text: root.kpi-masuk-text;
+                                        value-text: root.ledger-unavailable ? "—" : root.kpi-masuk-text;
+                                        privacy: !root.ledger-unavailable && Theme.privacy-mode;
                                         font-size: root.width >= 1400px ? 24px : 20px;
                                         font-weight: 700;
                                         use-sans: true;
@@ -1554,7 +1634,8 @@ export component AppWindow inherits Window {
                                     }
                                     // Rose-red Theme.outflow + true minus (−)
                                     OdoAmount {
-                                        value-text: root.kpi-keluar-text;
+                                        value-text: root.ledger-unavailable ? "—" : root.kpi-keluar-text;
+                                        privacy: !root.ledger-unavailable && Theme.privacy-mode;
                                         font-size: root.width >= 1400px ? 24px : 20px;
                                         font-weight: 700;
                                         use-sans: true;
@@ -1632,13 +1713,70 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     OdoAmount {
-                                        value-text: root.kpi-saldo-text;
+                                        value-text: root.ledger-unavailable ? "—" : root.kpi-saldo-text;
+                                        privacy: !root.ledger-unavailable && Theme.privacy-mode;
                                         font-size: 26px;
                                         font-weight: 700;
                                         use-sans: true;
                                         on-hero: true;
                                         value-color: Theme.hero-text;
                                         roll-phase: root.kpi-roll-phase;
+                                    }
+                                    if root.ledger-ready && root.pending-queue-count > 0 : Rectangle {
+                                        border-radius: 7px;
+                                        background: Theme.hero-chip-bg;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            padding-top: 4px;
+                                            padding-bottom: 4px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: Theme.privacy-mode
+                                                    ? ("Terkonfirmasi •••••• · " + root.pending-queue-count + " tertunda ••••••")
+                                                    : ("Terkonfirmasi " + root.confirmed-saldo-text + " · " + root.pending-queue-count + " tertunda " + root.pending-net-delta-text);
+                                                font-family: Theme.font-mono;
+                                                font-size: 10.5px;
+                                                font-weight: 600;
+                                                color: Theme.hero-muted;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                    if root.rejected-queue-count > 0 : HorizontalLayout {
+                                        alignment: start;
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 24px;
+                                            border-radius: Theme.r-pill;
+                                            background: m-rej-ta.has-hover ? Theme.danger.darker(0.08) : Theme.danger;
+                                            animate background { duration: Theme.t-fast; }
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                spacing: 4px;
+                                                alignment: center;
+                                                Icon { y: 6px; name: "warning"; size: 12px; tint: Theme.danger-ink; }
+                                                Text {
+                                                    text: root.rejected-queue-count + " ditolak";
+                                                    font-family: Theme.font-mono;
+                                                    font-size: 10.5px;
+                                                    font-weight: 700;
+                                                    color: Theme.danger-ink;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            m-rej-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if (root.active-nav != 5) {
+                                                        root.active-nav = 5;
+                                                        root.trigger-cascade();
+                                                    }
+                                                    root.nav-selected(5);
+                                                }
+                                            }
+                                        }
                                     }
                                     Rectangle {
                                         height: 4px;
@@ -1677,7 +1815,8 @@ export component AppWindow inherits Window {
                                             Text { text: "Pemasukan"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
                                         }
                                         OdoAmount {
-                                            value-text: root.kpi-masuk-text;
+                                            value-text: root.ledger-unavailable ? "—" : root.kpi-masuk-text;
+                                            privacy: !root.ledger-unavailable && Theme.privacy-mode;
                                             font-size: 15.5px;
                                             font-weight: 700;
                                             use-sans: true;
@@ -1707,7 +1846,8 @@ export component AppWindow inherits Window {
                                             Text { text: "Pengeluaran"; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
                                         }
                                         OdoAmount {
-                                            value-text: root.kpi-keluar-text;
+                                            value-text: root.ledger-unavailable ? "—" : root.kpi-keluar-text;
+                                            privacy: !root.ledger-unavailable && Theme.privacy-mode;
                                             font-size: 15.5px;
                                             font-weight: 700;
                                             use-sans: true;
@@ -1736,20 +1876,35 @@ export component AppWindow inherits Window {
                             bulk-selected-count: root.bulk-selected-count;
                             selected-member-id: (root.inspector-open && root.inspector-mode == "member") ? root.mem-id : "";
                             rows: root.dues-rows;
+                            ledger-ready: root.ledger-ready;
+                            ledger-unavailable: root.ledger-unavailable;
+                            pending-queue-count: root.pending-queue-count;
+                            rejected-queue-count: root.rejected-queue-count;
+                            confirmed-saldo-text: root.confirmed-saldo-text;
+                            pending-net-delta-text: root.pending-net-delta-text;
+                            pending-net-delta-sign: root.pending-net-delta-sign;
 
                             year-stepped(d) => { root.dues-year-stepped(d); }
                             search-changed(q) => { root.dues-search-changed(q); }
                             filter-changed(f) => { root.dues-filter-changed(f); }
-                            toggle-member-check(id) => { root.toggle-member-check(id); }
-                            select-all-visible() => { root.select-all-visible-members(); }
+                            toggle-member-check(id) => {
+                                if (root.ledger-ready) { root.toggle-member-check(id); }
+                            }
+                            select-all-visible() => {
+                                if (root.ledger-ready) { root.select-all-visible-members(); }
+                            }
                             clear-bulk-selection() => { root.clear-bulk-selection(); }
-                            open-bulk-composer() => { root.open-bulk-composer(); }
+                            open-bulk-composer() => {
+                                if (root.ledger-ready) { root.open-bulk-composer(); }
+                            }
                             cell-clicked(mid, m, y, sc) => {
-                                if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
-                                    root.quickpay-year = y;
-                                    root.quickpay-open = true;
+                                if (root.ledger-ready) {
+                                    if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
+                                        root.quickpay-year = y;
+                                        root.quickpay-open = true;
+                                    }
+                                    root.dues-cell-clicked(mid, m, y, sc);
                                 }
-                                root.dues-cell-clicked(mid, m, y, sc);
                             }
                             member-clicked(mid) => {
                                 root.mem-id = mid;
@@ -1757,11 +1912,23 @@ export component AppWindow inherits Window {
                                 root.inspector-open = true;
                                 root.dues-member-clicked(mid);
                             }
-                            print-annual-recap() => { root.print-annual-recap(); }
-                            copy-wa-reminder() => { root.copy-wa-reminder(); }
+                            print-annual-recap() => {
+                                if (root.ledger-ready) { root.print-annual-recap(); }
+                            }
+                            copy-wa-reminder() => {
+                                if (root.ledger-ready) { root.copy-wa-reminder(); }
+                            }
                             open-priorities-sheet() => {
                                 root.inspector-mode = "priorities";
                                 root.inspector-open = true;
+                            }
+                            retry-load() => { root.refresh-requested(); }
+                            open-queue() => {
+                                if (root.active-nav != 5) {
+                                    root.active-nav = 5;
+                                    root.trigger-cascade();
+                                }
+                                root.nav-selected(5);
                             }
                         }
 
@@ -1771,6 +1938,7 @@ export component AppWindow inherits Window {
                             cascade-entered: root.cascade-entered;
                             is-admin: root.is-admin && root.admin-view-mode == "admin";
                             is-loading: root.is-loading;
+                            ledger-ready: root.ledger-ready;
                             search-query <=> root.history-search;
                             flow-filter <=> root.history-flow-filter;
                             category-options: root.category-options;
@@ -1795,12 +1963,14 @@ export component AppWindow inherits Window {
                                 root.inspector-open = true;
                                 root.history-row-clicked(id);
                             }
-                            export-csv() => { root.export-history-csv(); }
+                            export-csv() => { if (root.ledger-ready) { root.export-history-csv(); } }
                             open-new-composer() => {
-                                root.composer-is-edit = false;
-                                root.composer-active-tab = 1;
-                                root.composer-modal-open = true;
-                                root.open-new-composer();
+                                if (root.ledger-ready) {
+                                    root.composer-is-edit = false;
+                                    root.composer-active-tab = 1;
+                                    root.composer-modal-open = true;
+                                    root.open-new-composer();
+                                }
                             }
                         }
 
@@ -1822,6 +1992,7 @@ export component AppWindow inherits Window {
                         // ── LIVE VIEW 3: Laporan Kas Bulanan ────────────────
                         if root.active-nav == 3 : CashReportView {
                             is-desktop: root.is-desktop;
+                            ledger-ready: root.ledger-ready;
                             cascade-entered: root.cascade-entered;
                             month-label: root.report-month-label;
                             opening-text: root.report-opening;
@@ -1834,8 +2005,8 @@ export component AppWindow inherits Window {
                             rows: root.report-rows;
 
                             month-stepped(d) => { root.report-month-stepped(d); }
-                            export-csv() => { root.export-report-csv(); }
-                            print-html() => { root.print-report-html(); }
+                            export-csv() => { if (root.ledger-ready) { root.export-report-csv(); } }
+                            print-html() => { if (root.ledger-ready) { root.print-report-html(); } }
                         }
 
                         // ── LIVE VIEW 4: Master Data ────────────────────────
@@ -1926,10 +2097,18 @@ export component AppWindow inherits Window {
                             other-group-count: root.queue-other-group-count;
                             unscoped-count: root.queue-unscoped-count;
                             items: root.queue-items;
+                            pending-count: root.pending-queue-count;
+                            rejected-count: root.rejected-queue-count;
+                            confirmed-saldo-text: root.confirmed-saldo-text;
+                            pending-net-delta-text: root.pending-net-delta-text;
+                            pending-net-delta-sign: root.pending-net-delta-sign;
+                            ledger-ready: root.ledger-ready;
 
                             refresh-queue() => { root.queue-refresh-requested(); }
                             sync-now() => { root.queue-sync-requested(); }
                             delete-item(id) => { root.queue-delete-item(id); }
+                            retry-item(id) => { root.queue-retry-item(id); }
+                            dismiss-item(id) => { root.queue-dismiss-item(id); }
                         }
 
                         // ── LIVE VIEW 6: Audit Log Super Admin ──────────────
@@ -2259,21 +2438,25 @@ export component AppWindow inherits Window {
                 copy-member-wa() => { root.inspector-copy-member-wa(); }
                 copy-self-pay-draft() => { root.inspector-copy-self-pay(); }
                 quick-pay-member() => {
-                    if (!root.rust-connected) {
-                        root.quickpay-member-name = root.mem-name;
-                        root.quickpay-member-initials = root.mem-initials;
-                        root.quickpay-arrears-text = root.mem-arrears;
-                        root.quickpay-year = root.dues-year;
-                        root.quickpay-open = true;
+                    if (root.ledger-ready) {
+                        if (!root.rust-connected) {
+                            root.quickpay-member-name = root.mem-name;
+                            root.quickpay-member-initials = root.mem-initials;
+                            root.quickpay-arrears-text = root.mem-arrears;
+                            root.quickpay-year = root.dues-year;
+                            root.quickpay-open = true;
+                        }
+                        root.inspector-quick-pay-member();
                     }
-                    root.inspector-quick-pay-member();
                 }
                 member-cell-clicked(mid, m, y, sc) => {
-                    if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
-                        root.quickpay-year = y;
-                        root.quickpay-open = true;
+                    if (root.ledger-ready) {
+                        if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
+                            root.quickpay-year = y;
+                            root.quickpay-open = true;
+                        }
+                        root.inspector-member-cell-clicked(mid, m, y, sc);
                     }
-                    root.inspector-member-cell-clicked(mid, m, y, sc);
                 }
                 member-trx-clicked(tid) => {
                     root.selected-trx-id = tid;
@@ -2282,11 +2465,13 @@ export component AppWindow inherits Window {
                     root.inspector-member-trx-clicked(tid);
                 }
                 quickpay-priority(mid, m, y) => {
-                    if (!root.rust-connected) {
-                        root.quickpay-year = y;
-                        root.quickpay-open = true;
+                    if (root.ledger-ready) {
+                        if (!root.rust-connected) {
+                            root.quickpay-year = y;
+                            root.quickpay-open = true;
+                        }
+                        root.priority-quickpay(mid, m, y);
                     }
-                    root.priority-quickpay(mid, m, y);
                 }
                 open-priority-member(mid) => {
                     root.mem-id = mid;
@@ -2295,13 +2480,17 @@ export component AppWindow inherits Window {
                     root.dues-member-clicked(mid);
                 }
                 open-composer-tab(tab, inc) => {
-                    root.composer-is-edit = false;
-                    root.composer-active-tab = tab;
-                    root.form-is-income = inc;
-                    root.composer-modal-open = true;
-                    root.priority-open-composer-tab(tab, inc);
+                    if (root.ledger-ready) {
+                        root.composer-is-edit = false;
+                        root.composer-active-tab = tab;
+                        root.form-is-income = inc;
+                        root.composer-modal-open = true;
+                        root.priority-open-composer-tab(tab, inc);
+                    }
                 }
-                open-dues-reminder() => { root.copy-wa-reminder(); }
+                open-dues-reminder() => {
+                    if (root.ledger-ready) { root.copy-wa-reminder(); }
+                }
                 open-cash-report() => {
                     root.active-nav = 3;
                     root.nav-selected(3);
@@ -2360,10 +2549,42 @@ export component AppWindow inherits Window {
                     color: root.pending-queue-count > 0 ? Theme.warning : Theme.text-faint;
                     vertical-alignment: center;
                 }
+                if root.rejected-queue-count > 0 : Rectangle {
+                    horizontal-stretch: 0;
+                    y: 5px;
+                    height: 20px;
+                    border-radius: Theme.r-pill;
+                    background: sb-rej-ta.has-hover ? Theme.danger.darker(0.08) : Theme.danger;
+                    animate background { duration: Theme.t-fast; }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 4px;
+                        alignment: center;
+                        Text {
+                            text: root.rejected-queue-count + " ditolak";
+                            font-family: Theme.font-mono;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            color: Theme.danger-ink;
+                            vertical-alignment: center;
+                        }
+                    }
+                    sb-rej-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.active-nav != 5) {
+                                root.active-nav = 5;
+                                root.trigger-cascade();
+                            }
+                            root.nav-selected(5);
+                        }
+                    }
+                }
                 Rectangle { horizontal-stretch: 1; }
                 Text { horizontal-stretch: 0; text: root.wib-clock; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
                 Text { horizontal-stretch: 0; text: "SQLite WAL · Slint 1.19"; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 500; color: Theme.text-faint; vertical-alignment: center; }
-                Text { horizontal-stretch: 0; text: "v2.1.3"; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.accent-strong; vertical-alignment: center; }
+                Text { horizontal-stretch: 0; text: "v2.1.4"; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.accent-strong; vertical-alignment: center; }
             }
         }
 
@@ -2423,12 +2644,12 @@ export component AppWindow inherits Window {
                     }
                     Text { text: "Lainnya"; font-size: 10.5px; font-weight: root.active-nav >= 4 || root.mobile-more-open ? 600 : 500; color: root.active-nav >= 4 || root.mobile-more-open ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
                 }
-                if root.pending-queue-count > 0 : Rectangle {
+                if root.pending-queue-count + root.rejected-queue-count > 0 : Rectangle {
                     x: parent.width / 2 + 8px;
                     y: 10px;
                     width: 8px; height: 8px;
                     border-radius: 4px;
-                    background: Theme.warning;
+                    background: root.rejected-queue-count > 0 ? Theme.danger : Theme.warning;
                 }
                 TouchArea {
                     mouse-cursor: pointer;
@@ -2439,7 +2660,7 @@ export component AppWindow inherits Window {
     }
 
     // ── Floating Vector Animated Kasi Mascot (Desktop >= 860px) ────────────
-    if root.is-desktop : KasiMascot {
+    if root.show-desktop-kasi : KasiMascot {
         property <bool> in-sidebar: root.is-desktop && !root.sidebar-collapsed;
         align-left: self.in-sidebar;
         x: self.in-sidebar
@@ -2590,21 +2811,25 @@ export component AppWindow inherits Window {
             copy-member-wa() => { root.inspector-copy-member-wa(); }
             copy-self-pay-draft() => { root.inspector-copy-self-pay(); }
             quick-pay-member() => {
-                if (!root.rust-connected) {
-                    root.quickpay-member-name = root.mem-name;
-                    root.quickpay-member-initials = root.mem-initials;
-                    root.quickpay-arrears-text = root.mem-arrears;
-                    root.quickpay-year = root.dues-year;
-                    root.quickpay-open = true;
+                if (root.ledger-ready) {
+                    if (!root.rust-connected) {
+                        root.quickpay-member-name = root.mem-name;
+                        root.quickpay-member-initials = root.mem-initials;
+                        root.quickpay-arrears-text = root.mem-arrears;
+                        root.quickpay-year = root.dues-year;
+                        root.quickpay-open = true;
+                    }
+                    root.inspector-quick-pay-member();
                 }
-                root.inspector-quick-pay-member();
             }
             member-cell-clicked(mid, m, y, sc) => {
-                if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
-                    root.quickpay-year = y;
-                    root.quickpay-open = true;
+                if (root.ledger-ready) {
+                    if (!root.rust-connected && root.is-admin && root.admin-view-mode == "admin" && (sc == 2 || sc == 3)) {
+                        root.quickpay-year = y;
+                        root.quickpay-open = true;
+                    }
+                    root.inspector-member-cell-clicked(mid, m, y, sc);
                 }
-                root.inspector-member-cell-clicked(mid, m, y, sc);
             }
             member-trx-clicked(tid) => {
                 root.selected-trx-id = tid;
@@ -2613,11 +2838,13 @@ export component AppWindow inherits Window {
                 root.inspector-member-trx-clicked(tid);
             }
             quickpay-priority(mid, m, y) => {
-                if (!root.rust-connected) {
-                    root.quickpay-year = y;
-                    root.quickpay-open = true;
+                if (root.ledger-ready) {
+                    if (!root.rust-connected) {
+                        root.quickpay-year = y;
+                        root.quickpay-open = true;
+                    }
+                    root.priority-quickpay(mid, m, y);
                 }
-                root.priority-quickpay(mid, m, y);
             }
             open-priority-member(mid) => {
                 root.mem-id = mid;
@@ -2626,13 +2853,17 @@ export component AppWindow inherits Window {
                 root.dues-member-clicked(mid);
             }
             open-composer-tab(tab, inc) => {
-                root.composer-is-edit = false;
-                root.composer-active-tab = tab;
-                root.form-is-income = inc;
-                root.composer-modal-open = true;
-                root.priority-open-composer-tab(tab, inc);
+                if (root.ledger-ready) {
+                    root.composer-is-edit = false;
+                    root.composer-active-tab = tab;
+                    root.form-is-income = inc;
+                    root.composer-modal-open = true;
+                    root.priority-open-composer-tab(tab, inc);
+                }
             }
-            open-dues-reminder() => { root.copy-wa-reminder(); }
+            open-dues-reminder() => {
+                if (root.ledger-ready) { root.copy-wa-reminder(); }
+            }
             open-cash-report() => {
                 root.active-nav = 3;
                 root.nav-selected(3);
@@ -2725,10 +2956,12 @@ export component AppWindow inherits Window {
             root.nav-selected(id);
         }
         open-new-composer() => {
-            root.composer-is-edit = false;
-            root.composer-active-tab = 0;
-            root.composer-modal-open = true;
-            root.open-new-composer();
+            if (root.ledger-ready) {
+                root.composer-is-edit = false;
+                root.composer-active-tab = 0;
+                root.composer-modal-open = true;
+                root.open-new-composer();
+            }
         }
         toggle-dark-mode() => {
             Theme.dark-mode = !Theme.dark-mode;
@@ -2790,7 +3023,7 @@ export component AppWindow inherits Window {
     }
 
     // ── Bottom-Center Floating Frosted Bulk Dock (Spring Slide-Up) ──────────
-    if root.is-admin && root.admin-view-mode == "admin" && root.bulk-selected-count > 0 && root.active-nav == 0 && !root.composer-modal-open && !root.quickpay-open && !root.confirm-open : Rectangle {
+    if root.is-admin && root.admin-view-mode == "admin" && root.ledger-ready && root.bulk-selected-count > 0 && root.active-nav == 0 && !root.composer-modal-open && !root.quickpay-open && !root.confirm-open : Rectangle {
         property <bool> dock-entered: Theme.reduced-motion;
         Timer {
             interval: 16ms;
@@ -3033,7 +3266,7 @@ export component AppWindow inherits Window {
     }
 
     // ── Bottom-Center Floating Frosted Bulk Dock (Riwayat Bulk Delete Spring)
-    if root.is-admin && root.admin-view-mode == "admin" && root.history-bulk-count > 0 && root.active-nav == 1 && !root.composer-modal-open && !root.quickpay-open && !root.confirm-open : Rectangle {
+    if root.is-admin && root.admin-view-mode == "admin" && root.ledger-ready && root.history-bulk-count > 0 && root.active-nav == 1 && !root.composer-modal-open && !root.quickpay-open && !root.confirm-open : Rectangle {
         property <bool> hdock-entered: Theme.reduced-motion;
         Timer {
             interval: 16ms;

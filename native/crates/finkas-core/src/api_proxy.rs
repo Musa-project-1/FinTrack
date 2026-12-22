@@ -64,7 +64,15 @@ impl ApiProxy {
     }
 
     fn new(raw: &str) -> Result<Self, String> {
-        let base = parse_origin(raw)?;
+        Self::with_base(parse_origin(raw)?)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn loopback_for_test(port: u16) -> Result<Self, String> {
+        Self::with_base(Url::parse(&format!("http://127.0.0.1:{port}")).unwrap())
+    }
+
+    fn with_base(base: Url) -> Result<Self, String> {
         // Never forward session-bearing POSTs to redirect targets.
         let client = Client::builder()
             .redirect(Policy::none())

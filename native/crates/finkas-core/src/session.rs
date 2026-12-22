@@ -46,6 +46,14 @@ pub struct ApiResult<T> {
 }
 
 impl<T> ApiResult<T> {
+    fn invalid(message: &str) -> Self {
+        Self {
+            http_status: 400,
+            message: message.to_owned(),
+            ..Self::transport_error()
+        }
+    }
+
     pub fn transport_error() -> Self {
         Self {
             status: false,
@@ -84,8 +92,30 @@ pub struct UpdateCheckResult {
     pub http_status: u16,
 }
 
-#[derive(Debug, Clone, Default)]
+/// Uncommitted credentials. Hand these to commit_login only after UI request checks.
+#[derive(Clone)]
+pub struct PreparedLogin {
+    token: String,
+    role: String,
+    email: String,
+    group_id: String,
+}
+
+impl std::fmt::Debug for PreparedLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PreparedLogin(REDACTED)")
+    }
+}
+
+pub(crate) struct Credential {
+    pub generation: u64,
+    token: String,
+}
+
+#[derive(Default)]
 struct SessionState {
+    generation: u64,
+    admin_group_id: String,
     admin_session: String,
     admin_role: String,
     admin_email: String,
@@ -108,8 +138,33 @@ impl SessionState {
         !self.admin_session.is_empty() && self.admin_role == "superadmin"
     }
 
+    fn admin_for(&self, gid: &str) -> bool {
+        self.is_super_admin()
+            || (!self.admin_session.is_empty() && !gid.is_empty() && self.admin_group_id == gid)
+    }
+
+    fn credential(&self, gid: &str, write: bool) -> Option<Credential> {
+        let admin = self.admin_for(gid).then_some(&self.admin_session);
+        let pin = self.group_sessions.get(gid);
+        let token = match (write, self.normalized_view_mode()) {
+            (true, "admin") => admin?,
+            (true, _) => return None,
+            (false, "admin") => admin.or(pin)?,
+            (false, _) => pin.or(admin)?,
+        };
+        Some(Credential {
+            generation: self.generation,
+            token: token.clone(),
+        })
+    }
+
     fn snapshot(&self) -> SessionSnapshot {
         let mut unlocked_group_ids: Vec<String> = self.group_sessions.keys().cloned().collect();
+        if !self.admin_group_id.is_empty()
+            && !self.group_sessions.contains_key(&self.admin_group_id)
+        {
+            unlocked_group_ids.push(self.admin_group_id.clone());
+        }
         unlocked_group_ids.sort();
         SessionSnapshot {
             is_admin: !self.admin_session.is_empty(),
@@ -177,6 +232,79 @@ fn json_updated_at(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn ledger_amount(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(s) => s.trim().parse().ok(),
+        Value::Number(n) => n.as_i64().or_else(|| {
+            n.as_f64()
+                .filter(|v| v.is_finite() && v.fract() == 0.0)
+                .map(|v| v as i64)
+        }),
+        _ => None,
+    }
+}
+
+fn parse_ledger(data: &Value, gid: &str, settings: &Value) -> Option<LedgerState> {
+    let matches_group = |value: &Value| match value.get("groupId") {
+        None | Some(Value::Null) => true,
+        Some(id) => id.as_str().is_some_and(|id| id.is_empty() || id == gid),
+    };
+    if !data.is_object()
+        || !(settings.is_null() || settings.is_object())
+        || !matches_group(data)
+        || !matches_group(settings)
+    {
+        return None;
+    }
+    for (key, id) in [
+        ("anggota", "ID_Anggota"),
+        ("kategori", "ID_Kategori"),
+        ("transaksi", "ID_Transaksi"),
+    ] {
+        for row in data[key].as_array()? {
+            if row[id].as_str()?.trim().is_empty() || !matches_group(row) {
+                return None;
+            }
+            if key == "transaksi" {
+                let nominal = ledger_amount(&row["Nominal"])?;
+                if !(1..=1_000_000_000_000).contains(&nominal)
+                    || !matches!(row["Tipe_Arus"].as_str()?, "Masuk" | "Keluar")
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    let skipped_months = match settings.get("skippedMonths") {
+        None => Vec::new(),
+        Some(raw) => {
+            let mut months = Vec::new();
+            for value in raw.as_array()? {
+                let month = value.as_str()?.trim();
+                crate::dues::parse_kas_start(month)?;
+                months.push(month.to_owned());
+            }
+            months
+        }
+    };
+    let monthly_fee = match &settings["monthlyFee"] {
+        Value::Null => DEFAULT_MONTHLY_FEE,
+        fee => normalize_monthly_fee(ledger_amount(fee)?),
+    };
+    Some(LedgerState {
+        anggota: Deserialize::deserialize(&data["anggota"]).ok()?,
+        kategori: Deserialize::deserialize(&data["kategori"]).ok()?,
+        transaksi: Deserialize::deserialize(&data["transaksi"]).ok()?,
+        skipped_months,
+        kas_start: settings["kasStart"].as_str().unwrap_or_default().to_owned(),
+        monthly_fee,
+        payment_account: settings
+            .get("paymentAccount")
+            .filter(|v| v.is_object())
+            .map(normalize_payment_account_value),
+    })
+}
+
 impl FinkasClient {
     /// Construct a new `FinkasClient` and hydrate persisted session tokens from the vault.
     pub fn new(
@@ -198,16 +326,49 @@ impl FinkasClient {
     fn hydrate_state(vault: &dyn SecretVault) -> SessionState {
         let read = |k: &str| vault.get(k).ok().flatten().unwrap_or_default();
         let mode = read("admin_view_mode");
+        let mut group_sessions = parse_group_sessions(&read("group_sessions"));
+        let raw = read("admin_session");
+        let admin_role = read("admin_role");
+        // Older vaults duplicated the group admin token in the PIN map.
+        let (admin_group_id, mut admin_session) = serde_json::from_str::<(String, String)>(&raw)
+            .unwrap_or_else(|_| {
+                let mut matches = group_sessions.iter().filter(|(_, token)| **token == raw);
+                let gid = matches
+                    .next()
+                    .map(|(gid, _)| gid.clone())
+                    .unwrap_or_default();
+                (
+                    if matches.next().is_none() {
+                        gid
+                    } else {
+                        String::new()
+                    },
+                    raw,
+                )
+            });
+        group_sessions.retain(|_, token| *token != admin_session);
+        if !matches!(admin_role.as_str(), "superadmin" | "group_admin")
+            || (admin_role == "group_admin" && !is_valid_group_id(&admin_group_id))
+            || (admin_role == "superadmin" && !admin_group_id.is_empty())
+        {
+            admin_session.clear();
+        }
         SessionState {
-            admin_session: read("admin_session"),
-            admin_role: read("admin_role"),
+            generation: 0,
+            admin_group_id: if admin_session.is_empty() {
+                String::new()
+            } else {
+                admin_group_id
+            },
+            admin_session,
+            admin_role,
             admin_email: read("admin_email"),
             admin_view_mode: if mode == "anggota" {
                 "anggota".to_owned()
             } else {
                 "admin".to_owned()
             },
-            group_sessions: parse_group_sessions(&read("group_sessions")),
+            group_sessions,
         }
     }
 
@@ -220,7 +381,10 @@ impl FinkasClient {
     }
 
     pub fn session_snapshot(&self) -> SessionSnapshot {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot()
     }
 
     pub fn is_admin_session(&self) -> bool {
@@ -263,161 +427,190 @@ impl FinkasClient {
             .clone()
     }
 
+    pub fn credential_generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    pub fn is_effective_admin_for(&self, group_id: &str) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        is_valid_group_id(group_id)
+            && st.admin_for(group_id)
+            && st.normalized_view_mode() == "admin"
+    }
+
+    pub(crate) fn with_admin<T>(
+        &self,
+        gid: &str,
+        f: impl FnOnce(Credential, &str, &str) -> T,
+    ) -> Option<T> {
+        if !is_valid_group_id(gid) {
+            return None;
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Some(f(
+            st.credential(gid, true)?,
+            &st.admin_role,
+            &st.admin_email,
+        ))
+    }
+
     pub fn set_admin_view_mode(&self, mode: &str) {
         let normalized = if mode == "anggota" {
             "anggota"
         } else {
             "admin"
         };
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.admin_view_mode != normalized {
+            st.generation += 1;
             st.admin_view_mode = normalized.to_owned();
+            let mut vault = self.vault.lock().unwrap_or_else(|e| e.into_inner());
+            persist_field(
+                vault.as_mut(),
+                "admin_view_mode",
+                if normalized == "anggota" {
+                    "anggota"
+                } else {
+                    ""
+                },
+            );
         }
-        let mut vault = self.vault.lock().unwrap_or_else(|e| e.into_inner());
-        persist_field(
-            vault.as_mut(),
-            "admin_view_mode",
-            if normalized == "anggota" {
-                "anggota"
-            } else {
-                ""
-            },
-        );
     }
 
-    /// Resolve the least-privilege session token for a request against `group_id`.
-    /// - Superadmin always uses `admin_session`.
-    /// - Writes always require `admin_session`.
-    /// - Reads prefer `group_sessions[group_id]`, falling back to `admin_session`.
     pub fn resolve_session_token(&self, group_id: &str, needs_write: bool) -> Option<String> {
-        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.is_super_admin() {
-            return Some(st.admin_session.clone());
-        }
-        if needs_write {
-            return (!st.admin_session.is_empty()).then(|| st.admin_session.clone());
-        }
-        if is_valid_group_id(group_id) {
-            if let Some(tok) = st.group_sessions.get(group_id) {
-                if !tok.is_empty() {
-                    return Some(tok.clone());
-                }
-            }
-        }
-        (!st.admin_session.is_empty()).then(|| st.admin_session.clone())
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .credential(group_id, needs_write)
+            .map(|c| c.token)
     }
 
-    fn apply_admin_login(
-        &self,
-        session_token: &str,
-        role: &str,
-        email: &str,
-        group_id: Option<&str>,
-    ) {
-        let serialized_groups = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.admin_session = session_token.to_owned();
-            st.admin_role = role.to_owned();
-            st.admin_email = email.to_owned();
-            st.admin_view_mode = "admin".to_owned();
-            // Least-privilege boundary: never store superadmin tokens in group_sessions.
-            if let Some(gid) = group_id {
-                if role != "superadmin" && is_valid_group_id(gid) && !session_token.is_empty() {
-                    st.group_sessions
-                        .insert(gid.to_owned(), session_token.to_owned());
-                }
-            }
-            if st.group_sessions.is_empty() {
-                String::new()
-            } else {
-                serde_json::to_string(&st.group_sessions).unwrap_or_default()
-            }
-        };
+    // Serialize persistence under the state lock so a late vault write cannot undo logout.
+    fn persist_session(&self, st: &mut SessionState, admin_changed: bool) {
+        st.generation += 1;
         let mut vault = self.vault.lock().unwrap_or_else(|e| e.into_inner());
-        persist_field(vault.as_mut(), "admin_session", session_token);
-        persist_field(vault.as_mut(), "admin_role", role);
-        persist_field(vault.as_mut(), "admin_email", email);
-        persist_field(vault.as_mut(), "admin_view_mode", "");
-        persist_field(vault.as_mut(), "group_sessions", &serialized_groups);
+        let vault = vault.as_mut();
+        let groups = if st.group_sessions.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&st.group_sessions).unwrap_or_default()
+        };
+        persist_field(vault, "group_sessions", &groups);
+        if admin_changed || !st.admin_group_id.is_empty() {
+            // Bind token and group atomically in one existing vault slot.
+            let stored = if st.admin_group_id.is_empty() {
+                st.admin_session.clone()
+            } else {
+                json!([st.admin_group_id, st.admin_session]).to_string()
+            };
+            persist_field(vault, "admin_session", &stored);
+        }
+        if admin_changed {
+            persist_field(vault, "admin_role", &st.admin_role);
+            persist_field(vault, "admin_email", &st.admin_email);
+            persist_field(vault, "admin_view_mode", "");
+        }
+    }
+
+    pub fn commit_login(
+        &self,
+        expected_generation: u64,
+        login: PreparedLogin,
+    ) -> Option<SessionSnapshot> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != expected_generation {
+            return None;
+        }
+        let admin = !login.role.is_empty();
+        if admin {
+            st.admin_session = login.token;
+            st.admin_role = login.role;
+            st.admin_email = login.email;
+            st.admin_group_id = login.group_id;
+            st.admin_view_mode = "admin".to_owned();
+        } else {
+            st.group_sessions.insert(login.group_id, login.token);
+        }
+        self.persist_session(&mut st, admin);
+        Some(st.snapshot())
     }
 
     pub fn set_group_session(&self, group_id: &str, token: &str) {
-        if !is_valid_group_id(group_id) || token.is_empty() {
-            return;
-        }
-        let serialized = {
+        if is_valid_group_id(group_id) && !token.trim().is_empty() {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.group_sessions
                 .insert(group_id.to_owned(), token.to_owned());
-            serde_json::to_string(&st.group_sessions).unwrap_or_default()
-        };
-        let mut vault = self.vault.lock().unwrap_or_else(|e| e.into_inner());
-        persist_field(vault.as_mut(), "group_sessions", &serialized);
+            self.persist_session(&mut st, false);
+        }
     }
 
     pub fn clear_group_session(&self, group_id: &str) {
-        if !is_valid_group_id(group_id) {
-            return;
+        self.clear_group_session_if_generation(group_id, self.credential_generation());
+    }
+
+    pub fn clear_group_session_if_generation(
+        &self,
+        group_id: &str,
+        expected_generation: u64,
+    ) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != expected_generation || st.group_sessions.remove(group_id).is_none() {
+            return false;
         }
-        let serialized = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.group_sessions.remove(group_id);
-            if st.group_sessions.is_empty() {
-                String::new()
-            } else {
-                serde_json::to_string(&st.group_sessions).unwrap_or_default()
-            }
-        };
-        let mut vault = self.vault.lock().unwrap_or_else(|e| e.into_inner());
-        persist_field(vault.as_mut(), "group_sessions", &serialized);
+        self.persist_session(&mut st, false);
+        true
+    }
+
+    fn take_admin(&self, st: &mut SessionState, preserve_groups: bool) -> String {
+        let token = std::mem::take(&mut st.admin_session);
+        st.admin_role.clear();
+        st.admin_email.clear();
+        st.admin_group_id.clear();
+        st.admin_view_mode = "admin".to_owned();
+        if !preserve_groups {
+            st.group_sessions.clear();
+        }
+        self.persist_session(st, true);
+        token
     }
 
     pub fn clear_admin_session(&self, preserve_group_sessions: bool) {
-        let serialized_groups = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.admin_session.clear();
-            st.admin_role.clear();
-            st.admin_email.clear();
-            st.admin_view_mode = "admin".to_owned();
-            if !preserve_group_sessions {
-                st.group_sessions.clear();
-                String::new()
-            } else if st.group_sessions.is_empty() {
-                String::new()
-            } else {
-                serde_json::to_string(&st.group_sessions).unwrap_or_default()
-            }
-        };
-        let mut vault = self.vault.lock().unwrap_or_else(|e| e.into_inner());
-        persist_field(vault.as_mut(), "admin_session", "");
-        persist_field(vault.as_mut(), "admin_role", "");
-        persist_field(vault.as_mut(), "admin_email", "");
-        persist_field(vault.as_mut(), "admin_view_mode", "");
-        if !preserve_group_sessions {
-            persist_field(vault.as_mut(), "group_sessions", &serialized_groups);
-        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.take_admin(&mut st, preserve_group_sessions);
     }
 
-    fn handle_auth_rejection(&self, group_id: &str, sent_token: &str, http_status: u16) {
-        if http_status != 401 && http_status != 403 {
+    pub fn clear_admin_session_if_generation(
+        &self,
+        expected_generation: u64,
+        preserve_group_sessions: bool,
+    ) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != expected_generation {
+            return false;
+        }
+        self.take_admin(&mut st, preserve_group_sessions);
+        true
+    }
+
+    pub fn logout_local(&self) -> String {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.take_admin(&mut st, false)
+    }
+
+    pub(crate) fn handle_auth_rejection(&self, gid: &str, sent: &Credential) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if sent.generation != st.generation || sent.token.is_empty() {
             return;
         }
-        // Only clear the token if it is still the active token post-await
-        // so late responses from before logout/relogin never clobber a fresh session.
-        let (drop_group, drop_admin, preserve_groups) = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let drop_group = is_valid_group_id(group_id)
-                && st.group_sessions.get(group_id).map(String::as_str) == Some(sent_token);
-            let is_current_admin = !sent_token.is_empty() && sent_token == st.admin_session;
-            let is_super = st.is_super_admin();
-            let drop_admin = is_current_admin && (http_status == 401 || (http_status == 403 && is_super));
-            (drop_group, drop_admin, !is_super)
-        };
-        if drop_group {
-            self.clear_group_session(group_id);
-        }
-        if drop_admin {
-            self.clear_admin_session(preserve_groups);
+        if st.admin_session == sent.token {
+            let preserve = !st.is_super_admin();
+            self.take_admin(&mut st, preserve);
+        } else if st.group_sessions.get(gid) == Some(&sent.token) {
+            st.group_sessions.remove(gid);
+            self.persist_session(&mut st, false);
         }
     }
 
@@ -426,7 +619,7 @@ impl FinkasClient {
         &self,
         action: &str,
         group_id: &str,
-        mut payload: Value,
+        payload: Value,
         needs_write: bool,
         requires_auth: bool,
     ) -> ApiResponse {
@@ -439,9 +632,14 @@ impl FinkasClient {
                 "message": "ID grup wajib diisi."
             }));
         }
-        let session_token = if requires_auth {
-            match self.resolve_session_token(gid, needs_write) {
-                Some(tok) => tok,
+        let credential = if requires_auth {
+            match self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .credential(gid, needs_write)
+            {
+                Some(c) => Some(c),
                 None => {
                     return ApiResponse::Http(json!({
                         "status": false,
@@ -452,9 +650,36 @@ impl FinkasClient {
                 }
             }
         } else {
-            String::new()
+            None
         };
+        self.post_data(action, gid, payload, credential.as_ref())
+            .await
+    }
 
+    pub(crate) async fn post_data(
+        &self,
+        action: &str,
+        gid: &str,
+        payload: Value,
+        credential: Option<&Credential>,
+    ) -> ApiResponse {
+        let mut res = self.send_data(action, gid, payload, credential).await;
+        if let ApiResponse::Http(body) = &mut res {
+            if let Some(sent) = credential.filter(|_| matches!(json_http_status(body), 401 | 403)) {
+                self.handle_auth_rejection(gid, sent);
+                body["unauthorized"] = json!(true);
+            }
+        }
+        res
+    }
+
+    pub(crate) async fn send_data(
+        &self,
+        action: &str,
+        gid: &str,
+        mut payload: Value,
+        credential: Option<&Credential>,
+    ) -> ApiResponse {
         if !payload.is_object() {
             payload = json!({});
         }
@@ -463,43 +688,37 @@ impl FinkasClient {
             if !gid.is_empty() {
                 obj.insert("groupId".into(), json!(gid));
             }
-            if requires_auth {
-                obj.insert("sessionToken".into(), json!(session_token));
+            if let Some(sent) = credential {
+                obj.insert("sessionToken".into(), json!(sent.token));
             }
         }
 
-        let res = match self.api.post(API_DATA, &payload).await {
+        match self.api.post(API_DATA, &payload).await {
             Ok(r) => r,
-            Err(msg) => {
-                return ApiResponse::Http(json!({
-                    "status": false,
-                    "httpStatus": 400,
-                    "message": msg
-                }));
-            }
-        };
-
-        if let ApiResponse::Http(mut body) = res {
-            let http_status = json_http_status(&body);
-            if requires_auth && (http_status == 401 || http_status == 403) {
-                self.handle_auth_rejection(gid, &session_token, http_status);
-                body["unauthorized"] = json!(true);
-            }
-            return ApiResponse::Http(body);
+            Err(msg) => ApiResponse::Http(json!({
+                "status": false,
+                "httpStatus": 400,
+                "message": msg
+            })),
         }
-        res
     }
 
     async fn admin_post(&self, endpoint: &str, mut body: Value) -> ApiResponse {
-        let token = self.admin_session_token();
+        let sent = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            Credential {
+                generation: st.generation,
+                token: st.admin_session.clone(),
+            }
+        };
         if let Some(obj) = body.as_object_mut() {
-            obj.insert("sessionToken".into(), json!(token));
+            obj.insert("sessionToken".into(), json!(sent.token));
         }
         match self.api.post(endpoint, &body).await {
             Ok(ApiResponse::Http(mut resp)) => {
                 let status = json_http_status(&resp);
                 if status == 401 || status == 403 {
-                    self.handle_auth_rejection("", &token, status);
+                    self.handle_auth_rejection("", &sent);
                     resp["unauthorized"] = json!(true);
                 }
                 ApiResponse::Http(resp)
@@ -541,183 +760,177 @@ impl FinkasClient {
         }
     }
 
-    /// Verify a 4-digit group PIN (`/api/verify-group-pin`) and store the read session token.
-    pub async fn verify_group_pin(&self, group_id: &str, pin: &str) -> ApiResult<String> {
+    pub async fn prepare_group_pin(&self, group_id: &str, pin: &str) -> ApiResult<PreparedLogin> {
         let gid = group_id.trim();
         let clean: String = pin.chars().filter(|c| c.is_ascii_digit()).take(4).collect();
-        if clean.len() != 4 {
-            return ApiResult {
-                status: false,
-                http_status: 400,
-                message: "Ketik 4 angka PIN grup.".to_owned(),
-                unauthorized: false,
-                updated_at: None,
-                data: None,
-            };
+        if clean.len() != 4 || !is_valid_group_id(gid) {
+            return ApiResult::invalid("Ketik 4 angka PIN grup.");
         }
-        let payload = json!({ "groupId": gid, "pin": clean });
-        match self.api.post(API_VERIFY_PIN, &payload).await {
-            Ok(ApiResponse::Http(body)) => {
-                let ok = json_bool_status(&body);
-                let tok = body["data"]["sessionToken"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                if ok && !tok.is_empty() {
-                    self.set_group_session(gid, &tok);
-                }
-                ApiResult {
-                    status: ok,
-                    http_status: json_http_status(&body),
-                    message: json_message(&body, if ok { "PIN benar." } else { "PIN salah." }),
-                    unauthorized: false,
-                    updated_at: None,
-                    data: (ok && !tok.is_empty()).then_some(tok),
-                }
+        self.prepare_login(API_VERIFY_PIN, gid, json!({"groupId":gid,"pin":clean}))
+            .await
+    }
+
+    pub async fn prepare_admin_login(
+        &self,
+        email: &str,
+        password: &str,
+        group_id: &str,
+    ) -> ApiResult<PreparedLogin> {
+        if password.trim().is_empty() {
+            return ApiResult::invalid("Password tidak boleh kosong.");
+        }
+        let gid = group_id.trim();
+        self.prepare_login(
+            API_LOGIN,
+            gid,
+            json!({
+                "email": email.trim().to_lowercase(), "password": password, "groupId": gid,
+            }),
+        )
+        .await
+    }
+
+    pub async fn prepare_google_login(&self, token: &str) -> ApiResult<PreparedLogin> {
+        let token = token.trim();
+        if token.is_empty() {
+            return ApiResult::invalid("Token otentikasi Google diperlukan.");
+        }
+        self.prepare_login(
+            API_LOGIN_GOOGLE,
+            "",
+            json!({
+                "action": "login", "idToken": token, "accessToken": token,
+            }),
+        )
+        .await
+    }
+
+    async fn prepare_login(
+        &self,
+        endpoint: &str,
+        gid: &str,
+        payload: Value,
+    ) -> ApiResult<PreparedLogin> {
+        let body = match self.api.post(endpoint, &payload).await {
+            Ok(ApiResponse::Http(body)) => body,
+            Ok(ApiResponse::TransportError) => return ApiResult::transport_error(),
+            Err(msg) => return ApiResult::invalid(msg),
+        };
+        let http_status = json_http_status(&body);
+        let data = &body["data"];
+        let token = data["sessionToken"].as_str().unwrap_or_default();
+        let role = if endpoint == API_VERIFY_PIN {
+            ""
+        } else {
+            data["role"].as_str().unwrap_or_default()
+        };
+        let binding_matches = match data.get("groupId") {
+            None | Some(Value::Null) => true,
+            Some(value) => value.as_str().is_some_and(|id| id.is_empty() || id == gid),
+        };
+        let valid = match (endpoint, role) {
+            (API_LOGIN | API_LOGIN_GOOGLE, "superadmin") => true,
+            (API_LOGIN, "group_admin") | (API_VERIFY_PIN, "") => {
+                is_valid_group_id(gid) && binding_matches
             }
-            Ok(ApiResponse::TransportError) => ApiResult::transport_error(),
-            Err(msg) => ApiResult {
-                status: false,
-                http_status: 400,
-                message: msg.to_owned(),
-                unauthorized: false,
-                updated_at: None,
-                data: None,
+            _ => false,
+        };
+        let ok = (200..300).contains(&http_status)
+            && json_bool_status(&body)
+            && !token.trim().is_empty()
+            && valid;
+        ApiResult {
+            status: ok,
+            http_status,
+            message: if !ok && json_bool_status(&body) {
+                "Respons autentikasi tidak valid.".to_owned()
+            } else {
+                json_message(&body, if ok { "Login sukses." } else { "Login gagal." })
             },
+            unauthorized: false,
+            updated_at: None,
+            data: ok.then(|| PreparedLogin {
+                token: token.to_owned(),
+                role: role.to_owned(),
+                email: data["email"].as_str().unwrap_or_default().to_owned(),
+                group_id: if role == "superadmin" {
+                    String::new()
+                } else {
+                    gid.to_owned()
+                },
+            }),
         }
     }
 
-    /// Authenticate as a Group Admin or Master Super Admin (`/api/login`).
+    fn finish_login<T>(
+        &self,
+        generation: u64,
+        result: ApiResult<PreparedLogin>,
+        project: impl FnOnce(SessionSnapshot, String) -> T,
+    ) -> ApiResult<T> {
+        let data = result.data.and_then(|login| {
+            let token = login.token.clone();
+            self.commit_login(generation, login)
+                .map(|snap| project(snap, token))
+        });
+        ApiResult {
+            status: data.is_some(),
+            http_status: result.http_status,
+            message: if result.status && data.is_none() {
+                "Sesi telah berubah.".to_owned()
+            } else {
+                result.message
+            },
+            unauthorized: result.unauthorized,
+            updated_at: result.updated_at,
+            data,
+        }
+    }
+
+    pub async fn verify_group_pin(&self, group_id: &str, pin: &str) -> ApiResult<String> {
+        let generation = self.credential_generation();
+        self.finish_login(
+            generation,
+            self.prepare_group_pin(group_id, pin).await,
+            |_, token| token,
+        )
+    }
+
     pub async fn login_admin(
         &self,
         email: &str,
         password: &str,
         group_id: &str,
     ) -> ApiResult<SessionSnapshot> {
-        if password.trim().is_empty() {
-            return ApiResult {
-                status: false,
-                http_status: 400,
-                message: "Password tidak boleh kosong.".to_owned(),
-                unauthorized: false,
-                updated_at: None,
-                data: None,
-            };
-        }
-        let payload = json!({
-            "email": email.trim().to_lowercase(),
-            "password": password,
-            "groupId": group_id.trim(),
-        });
-        match self.api.post(API_LOGIN, &payload).await {
-            Ok(ApiResponse::Http(body)) => {
-                let ok = json_bool_status(&body);
-                let tok = body["data"]["sessionToken"].as_str().unwrap_or_default();
-                if ok && !tok.is_empty() {
-                    let role = body["data"]["role"].as_str().unwrap_or_default();
-                    let resp_email = body["data"]["email"].as_str().unwrap_or_default();
-                    let resp_gid = body["data"]["groupId"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            let g = group_id.trim();
-                            (!g.is_empty()).then_some(g)
-                        });
-                    self.apply_admin_login(tok, role, resp_email, resp_gid);
-                }
-                ApiResult {
-                    status: ok,
-                    http_status: json_http_status(&body),
-                    message: json_message(&body, if ok { "Login sukses." } else { "Login gagal." }),
-                    unauthorized: false,
-                    updated_at: None,
-                    data: ok.then(|| self.session_snapshot()),
-                }
-            }
-            Ok(ApiResponse::TransportError) => ApiResult {
-                status: false,
-                http_status: 0,
-                message: "Tidak dapat terhubung ke server autentikasi.".to_owned(),
-                unauthorized: false,
-                updated_at: None,
-                data: None,
-            },
-            Err(msg) => ApiResult {
-                status: false,
-                http_status: 400,
-                message: msg.to_owned(),
-                unauthorized: false,
-                updated_at: None,
-                data: None,
-            },
-        }
+        let generation = self.credential_generation();
+        self.finish_login(
+            generation,
+            self.prepare_admin_login(email, password, group_id).await,
+            |snap, _| snap,
+        )
     }
 
-    /// Authenticate as Super Admin using a Google ID or OAuth2 access token (`/api/login-google`).
     pub async fn login_google_super_admin(&self, token: &str) -> ApiResult<SessionSnapshot> {
-        let trimmed = token.trim();
-        if trimmed.is_empty() {
-            return ApiResult {
-                status: false,
-                http_status: 400,
-                message: "Token otentikasi Google diperlukan.".to_owned(),
-                unauthorized: false,
-                updated_at: None,
-                data: None,
-            };
-        }
-        let payload = json!({
-            "action": "login",
-            "idToken": trimmed,
-            "accessToken": trimmed,
-        });
-        match self.api.post(API_LOGIN_GOOGLE, &payload).await {
-            Ok(ApiResponse::Http(body)) => {
-                let ok = json_bool_status(&body);
-                let tok = body["data"]["sessionToken"].as_str().unwrap_or_default();
-                if ok && !tok.is_empty() {
-                    let role = body["data"]["role"].as_str().unwrap_or("superadmin");
-                    let resp_email = body["data"]["email"].as_str().unwrap_or_default();
-                    self.apply_admin_login(tok, role, resp_email, None);
-                }
-                ApiResult {
-                    status: ok,
-                    http_status: json_http_status(&body),
-                    message: json_message(&body, if ok { "Login sukses." } else { "Login gagal." }),
-                    unauthorized: false,
-                    updated_at: None,
-                    data: ok.then(|| self.session_snapshot()),
-                }
-            }
-            Ok(ApiResponse::TransportError) => ApiResult {
-                status: false,
-                http_status: 0,
-                message: "Tidak dapat terhubung ke server autentikasi.".to_owned(),
-                unauthorized: false,
-                updated_at: None,
-                data: None,
-            },
-            Err(msg) => ApiResult {
-                status: false,
-                http_status: 400,
-                message: msg.to_owned(),
-                unauthorized: false,
-                updated_at: None,
-                data: None,
-            },
-        }
+        let generation = self.credential_generation();
+        self.finish_login(
+            generation,
+            self.prepare_google_login(token).await,
+            |snap, _| snap,
+        )
     }
 
-    /// Revoke the active admin session server-side (`/api/logout`) and always clear local vault.
-    pub async fn logout_admin(&self) -> ApiResult<()> {
-        let token = self.admin_session_token();
+    pub async fn revoke_admin_token(&self, token: &str) {
         if !token.is_empty() {
             let _ = self
                 .api
                 .post(API_LOGOUT, &json!({ "sessionToken": token }))
                 .await;
         }
-        self.clear_admin_session(false);
+    }
+
+    pub async fn logout_admin(&self) -> ApiResult<()> {
+        let token = self.logout_local();
+        self.revoke_admin_token(&token).await;
         ApiResult {
             status: true,
             http_status: 200,
@@ -737,7 +950,11 @@ impl FinkasClient {
         Ok(self.cache_dir.join(format!("{group_id}.json")))
     }
 
-    pub fn save_cached_group_data(&self, group_id: &str, state: &LedgerState) -> Result<(), String> {
+    pub fn save_cached_group_data(
+        &self,
+        group_id: &str,
+        state: &LedgerState,
+    ) -> Result<(), String> {
         let path = self.cache_path(group_id).map_err(str::to_owned)?;
         let bytes = serde_json::to_vec(state).map_err(|e| e.to_string())?;
         write_atomic_file(&self.cache_dir, &path, &bytes)
@@ -746,7 +963,22 @@ impl FinkasClient {
     pub fn load_cached_group_data(&self, group_id: &str) -> Option<LedgerState> {
         let path = self.cache_path(group_id).ok()?;
         let bytes = fs::read(path).ok()?;
-        serde_json::from_slice::<LedgerState>(&bytes).ok()
+        let data: Value = serde_json::from_slice(&bytes).ok()?;
+        // LedgerState caches store settings at the root.
+        let mut state = parse_ledger(&data, group_id, &data)?;
+        self.redact_for_viewer(group_id, &mut state);
+        Some(state)
+    }
+
+    fn redact_for_viewer(&self, gid: &str, state: &mut LedgerState) {
+        if !self.is_effective_admin_for(gid) {
+            for member in &mut state.anggota {
+                member.nomor_wa.clear();
+            }
+            for transaction in &mut state.transaksi {
+                transaction.operation_id.clear();
+            }
+        }
     }
 
     pub fn clear_cached_group_data(&self, group_id: &str) -> bool {
@@ -760,7 +992,7 @@ impl FinkasClient {
         }
     }
 
-    /// Fetch a group's full ledger (`/api/data`, `action: "read"`) and persist atomically to cache.
+    /// Fetch a group's full ledger (`/api/data`, `action: "read"`) without caching until the caller accepts the response.
     pub async fn fetch_group_data(&self, group_id: &str) -> ApiResult<GroupDataResponse> {
         let gid = group_id.trim();
         let read_started_at = now_iso_utc();
@@ -773,7 +1005,7 @@ impl FinkasClient {
                 let ok = json_bool_status(&body);
                 let http_status = json_http_status(&body);
                 let unauthorized = body["unauthorized"].as_bool().unwrap_or(false);
-                if !ok {
+                if !ok || unauthorized || !(200..300).contains(&http_status) {
                     return ApiResult {
                         status: false,
                         http_status,
@@ -784,36 +1016,18 @@ impl FinkasClient {
                     };
                 }
                 let data = &body["data"];
-                let settings = &data["settings"];
-                let payment_account = settings
-                    .get("paymentAccount")
-                    .filter(|v| v.is_object())
-                    .map(normalize_payment_account_value);
-                let monthly_fee = settings
-                    .get("monthlyFee")
-                    .and_then(|v| {
-                        v.as_i64()
-                            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-                    })
-                    .map(normalize_monthly_fee)
-                    .unwrap_or(DEFAULT_MONTHLY_FEE);
-                let state = LedgerState {
-                    anggota: serde_json::from_value(data["anggota"].clone()).unwrap_or_default(),
-                    kategori: serde_json::from_value(data["kategori"].clone()).unwrap_or_default(),
-                    transaksi: serde_json::from_value(data["transaksi"].clone())
-                        .unwrap_or_default(),
-                    skipped_months: serde_json::from_value(settings["skippedMonths"].clone())
-                        .unwrap_or_default(),
-                    kas_start: settings["kasStart"].as_str().unwrap_or_default().to_owned(),
-                    monthly_fee,
-                    payment_account,
+                let Some(mut state) = parse_ledger(data, gid, &data["settings"]) else {
+                    return ApiResult {
+                        http_status,
+                        ..ApiResult::invalid("Data grup dari server tidak valid.")
+                    };
                 };
+                self.redact_for_viewer(gid, &mut state);
                 let updated_at = data["updatedAt"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
                 let read_marker = updated_at.clone().unwrap_or(read_started_at);
-                let _ = self.save_cached_group_data(gid, &state);
                 ApiResult {
                     status: true,
                     http_status,
@@ -1186,28 +1400,304 @@ mod tests {
         (origin, handle)
     }
 
+    #[test]
+    fn monthly_fee_accepts_whole_amounts_and_defaults_only_absent_or_null_inputs() {
+        let data = json!({"anggota":[], "kategori":[], "transaksi":[]});
+        let fee = |settings| parse_ledger(&data, "grp", &settings).map(|state| state.monthly_fee);
+        for value in [json!(25000), json!(25000.0), json!(" 25000 ")] {
+            assert_eq!(fee(json!({"monthlyFee":value})), Some(25000));
+        }
+        for settings in [json!({}), json!({"monthlyFee":null})] {
+            assert_eq!(fee(settings), Some(DEFAULT_MONTHLY_FEE));
+        }
+        for value in [
+            json!(25000.5),
+            json!(true),
+            json!("bad"),
+            json!([]),
+            json!({}),
+        ] {
+            assert_eq!(fee(json!({"monthlyFee":value})), None);
+        }
+    }
+
+    #[test]
+    fn strict_ledger_requires_complete_collections_and_valid_money_before_conversion() {
+        let parse = |data: &Value| parse_ledger(data, "grp", &data["settings"]);
+        let empty = json!({"anggota":[], "kategori":[], "transaksi":[]});
+        assert_eq!(parse(&empty), Some(LedgerState::default()));
+        let mut data = empty.clone();
+        data["settings"] = Value::Null;
+        assert_eq!(parse(&data), Some(LedgerState::default()));
+        assert!(parse(&json!([])).is_none());
+        for key in ["anggota", "kategori", "transaksi"] {
+            let mut bad = empty.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(parse(&bad).is_none());
+            for invalid in [
+                json!(null),
+                json!({}),
+                json!([null]),
+                json!([{}]),
+                json!([1]),
+            ] {
+                bad[key] = invalid;
+                assert!(parse(&bad).is_none());
+            }
+        }
+        for invalid in [
+            json!([]),
+            json!({"skippedMonths":null}),
+            json!({"skippedMonths":["13-2026"]}),
+            json!({"skippedMonths":[4]}),
+        ] {
+            data["settings"] = invalid;
+            assert!(parse(&data).is_none());
+        }
+        let mut valid = empty;
+        valid["transaksi"] =
+            json!([{"ID_Transaksi":"T","Nominal":" 12000 ","Tipe_Arus":"Masuk","groupId":"grp"}]);
+        assert_eq!(parse(&valid).unwrap().transaksi[0].nominal, 12000);
+        for bad in [
+            json!(""),
+            json!(null),
+            json!(true),
+            json!("x"),
+            json!(0),
+            json!(-1),
+            json!(1.1),
+            json!(1_000_000_000_001_i64),
+        ] {
+            let mut data = valid.clone();
+            data["transaksi"][0]["Nominal"] = bad;
+            assert!(parse(&data).is_none());
+        }
+        for (key, value) in [
+            ("groupId", "other"),
+            ("Tipe_Arus", "unknown"),
+            ("ID_Transaksi", " "),
+        ] {
+            let mut data = valid.clone();
+            data["transaksi"][0][key] = value.into();
+            assert!(parse(&data).is_none());
+        }
+        valid["groupId"] = "other".into();
+        assert!(parse(&valid).is_none());
+    }
+
+    #[tokio::test]
+    async fn prepare_commit_generation_rejection_logout_and_legacy_vault_isolation() {
+        let (origin, handle) = spawn_mock_server(vec![
+            ("200 OK".into(), r#"{"status":true,"data":{"sessionToken":"pin"}}"#.into()),
+            ("200 OK".into(), r#"{"status":true,"data":{"sessionToken":"admin","role":"group_admin","groupId":"grp-a"}}"#.into()),
+            ("200 OK".into(), r#"{"status":true,"data":{"sessionToken":"super","role":"superadmin"}}"#.into()),
+            ("200 OK".into(), r#"{"status":true}"#.into()),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = MemoryVault::default();
+        vault.set("admin_session", "legacy").unwrap();
+        vault.set("admin_role", "group_admin").unwrap();
+        vault
+            .set("group_sessions", r#"{"grp-b":"legacy"}"#)
+            .unwrap();
+        let client = FinkasClient::new(
+            ApiProxy::for_test(&origin).unwrap(),
+            Box::new(vault),
+            OfflineQueue::open(":memory:").unwrap(),
+            dir.path().to_owned(),
+        );
+        assert!(client.is_effective_admin_for("grp-b"));
+        assert!(client.resolve_session_token("grp-a", false).is_none());
+        client.clear_admin_session(true);
+        assert!(client.resolve_session_token("grp-b", false).is_none());
+        let first = client.credential_generation();
+        let pin = client
+            .prepare_group_pin("grp-b", "1234")
+            .await
+            .data
+            .unwrap();
+        let login = client
+            .prepare_admin_login("a", "pass", "grp-a")
+            .await
+            .data
+            .unwrap();
+        assert_eq!(client.credential_generation(), first);
+        assert!(!client.is_admin_session());
+        assert!(client.resolve_session_token("grp-b", false).is_none());
+        client.commit_login(first, pin).unwrap();
+        assert!(!client.clear_group_session_if_generation("grp-b", first));
+        assert!(client.commit_login(first, login.clone()).is_none());
+        client
+            .commit_login(client.credential_generation(), login.clone())
+            .unwrap();
+        let hydrated = FinkasClient::hydrate_state(client.vault.lock().unwrap().as_ref());
+        assert!(hydrated.admin_for("grp-a"));
+        assert!(!hydrated.admin_for("grp-b"));
+        assert_eq!(hydrated.group_sessions["grp-b"], "pin");
+        let old = client
+            .state
+            .lock()
+            .unwrap()
+            .credential("grp-a", true)
+            .unwrap();
+        let previous = client.credential_generation();
+        client.commit_login(previous, login).unwrap();
+        client.handle_auth_rejection("grp-a", &old);
+        assert!(!client.clear_admin_session_if_generation(previous, false));
+        assert!(client.is_admin_session());
+        let google = client.prepare_google_login("oauth").await.data.unwrap();
+        assert!(!client.is_super_admin());
+        let token = client.logout_local();
+        assert_eq!(token, "admin");
+        assert!(!client.is_admin_session());
+        assert!(client.session_snapshot().unlocked_group_ids.is_empty());
+        assert!(client
+            .vault
+            .lock()
+            .unwrap()
+            .get("admin_session")
+            .unwrap()
+            .is_none());
+        client
+            .commit_login(client.credential_generation(), google)
+            .unwrap();
+        client.revoke_admin_token(&token).await;
+        assert!(client.is_super_admin());
+        assert!(client.clear_admin_session_if_generation(client.credential_generation(), false));
+        assert!(!client.is_admin_session());
+        assert_eq!(
+            serde_json::from_str::<Value>(&handle.join().unwrap()[3]).unwrap()["sessionToken"],
+            "admin"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_bad_network_and_cache_data_and_redacts_admin_fields_for_viewers() {
+        let (origin, handle) = spawn_mock_server(vec![
+            (
+                "200 OK".into(),
+                r#"{"status":true,"data":{"anggota":[],"kategori":[]}}"#.into(),
+            ),
+            (
+                "200 OK".into(),
+                r#"{"status":true,"data":{"anggota":[],"kategori":[],"transaksi":[]}}"#.into(),
+            ),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let client = FinkasClient::new(
+            ApiProxy::for_test(&origin).unwrap(),
+            Box::new(MemoryVault::default()),
+            OfflineQueue::open(":memory:").unwrap(),
+            dir.path().to_owned(),
+        );
+        client.set_group_session("grp", "viewer");
+        let missing = client.fetch_group_data("grp").await;
+        assert!(!missing.status && missing.data.is_none());
+        assert!(client.fetch_group_data("grp").await.status);
+        handle.join().unwrap();
+        let path = client.cache_path("grp").unwrap();
+        for data in [
+            json!({}),
+            json!({"anggota":[],"kategori":null,"transaksi":[]}),
+            json!({"anggota":[{"ID_Anggota":"A","groupId":"other"}],"kategori":[],"transaksi":[]}),
+            json!({"anggota":[],"kategori":[],"transaksi":[{"ID_Transaksi":"T","Nominal":"bad","Tipe_Arus":"Masuk"}]}),
+        ] {
+            fs::write(&path, data.to_string()).unwrap();
+            assert!(client.load_cached_group_data("grp").is_none());
+        }
+        let data = json!({"anggota":[{"ID_Anggota":"A","Nomor_WA":"123"}],"kategori":[],
+            "transaksi":[{"ID_Transaksi":"T","Nominal":42,"Tipe_Arus":"Keluar","operationId":"private"}]});
+        fs::write(path, data.to_string()).unwrap();
+        let viewer = client.load_cached_group_data("grp").unwrap();
+        assert!(viewer.anggota[0].nomor_wa.is_empty());
+        assert!(viewer.transaksi[0].operation_id.is_empty());
+        client
+            .commit_login(
+                client.credential_generation(),
+                PreparedLogin {
+                    token: "admin".into(),
+                    role: "group_admin".into(),
+                    email: String::new(),
+                    group_id: "grp".into(),
+                },
+            )
+            .unwrap();
+        let admin = client.load_cached_group_data("grp").unwrap();
+        assert_eq!(admin.anggota[0].nomor_wa, "123");
+        assert_eq!(admin.transaksi[0].operation_id, "private");
+        client.set_admin_view_mode("anggota");
+        assert_eq!(client.load_cached_group_data("grp"), Some(viewer));
+    }
+
     #[tokio::test]
     async fn session_token_precedence_and_least_privilege_superadmin() {
         let dir = tempfile::tempdir().unwrap();
         let api = ApiProxy::for_test("http://127.0.0.1:0").unwrap();
         let queue = OfflineQueue::open(":memory:").unwrap();
-        let client = FinkasClient::new(api, Box::new(MemoryVault::default()), queue, dir.path().to_owned());
+        let client = FinkasClient::new(
+            api,
+            Box::new(MemoryVault::default()),
+            queue,
+            dir.path().to_owned(),
+        );
 
         client.set_group_session("grp-a", "pin-tok-a");
-        assert_eq!(client.resolve_session_token("grp-a", false).as_deref(), Some("pin-tok-a"));
+        assert_eq!(
+            client.resolve_session_token("grp-a", false).as_deref(),
+            Some("pin-tok-a")
+        );
         assert_eq!(client.resolve_session_token("grp-a", true), None);
 
-        client.apply_admin_login("admin-tok", "group_admin", "a@b.c", Some("grp-a"));
-        // Writes use admin token, reads still prefer group session when present
-        assert_eq!(client.resolve_session_token("grp-a", true).as_deref(), Some("admin-tok"));
+        let login = PreparedLogin {
+            token: "admin-tok".into(),
+            role: "group_admin".into(),
+            email: "a@b.c".into(),
+            group_id: "grp-a".into(),
+        };
+        client
+            .commit_login(client.credential_generation(), login)
+            .unwrap();
+        assert_eq!(client.resolve_session_token("grp-b", false), None);
+        assert_eq!(client.resolve_session_token("grp-b", true), None);
+        assert_eq!(
+            client.resolve_session_token("grp-a", true).as_deref(),
+            Some("admin-tok")
+        );
+        client.set_admin_view_mode("anggota");
+        assert_eq!(
+            client.resolve_session_token("grp-a", false).as_deref(),
+            Some("pin-tok-a")
+        );
+        assert!(client.resolve_session_token("grp-a", true).is_none());
+        client.set_admin_view_mode("admin");
         client.set_group_session("grp-b", "pin-tok-b");
-        assert_eq!(client.resolve_session_token("grp-b", false).as_deref(), Some("pin-tok-b"));
+        assert_eq!(
+            client.resolve_session_token("grp-b", false).as_deref(),
+            Some("pin-tok-b")
+        );
 
         // Superadmin token always used and never stored in group_sessions
-        client.apply_admin_login("super-tok", "superadmin", "owner@b.c", Some("grp-c"));
-        assert_eq!(client.resolve_session_token("grp-b", false).as_deref(), Some("super-tok"));
-        assert_eq!(client.resolve_session_token("grp-c", true).as_deref(), Some("super-tok"));
-        assert!(!client.session_snapshot().unlocked_group_ids.contains(&"grp-c".to_owned()));
+        let login = PreparedLogin {
+            token: "super-tok".into(),
+            role: "superadmin".into(),
+            email: "owner@b.c".into(),
+            group_id: String::new(),
+        };
+        client
+            .commit_login(client.credential_generation(), login)
+            .unwrap();
+        assert_eq!(
+            client.resolve_session_token("grp-b", false).as_deref(),
+            Some("super-tok")
+        );
+        assert_eq!(
+            client.resolve_session_token("grp-c", true).as_deref(),
+            Some("super-tok")
+        );
+        assert!(!client
+            .session_snapshot()
+            .unlocked_group_ids
+            .contains(&"grp-c".to_owned()));
     }
 
     #[tokio::test]
@@ -1229,18 +1719,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let api = ApiProxy::for_test(&origin).unwrap();
         let queue = OfflineQueue::open(":memory:").unwrap();
-        let client = FinkasClient::new(api, Box::new(MemoryVault::default()), queue, dir.path().to_owned());
+        let client = FinkasClient::new(
+            api,
+            Box::new(MemoryVault::default()),
+            queue,
+            dir.path().to_owned(),
+        );
 
         let login = client.login_admin("adm@ex.com", "secret", "grp-1").await;
         assert!(login.status);
         assert!(client.is_admin_session());
 
+        client
+            .save_cached_group_data("grp-1", &LedgerState::default())
+            .unwrap();
         let fetched = client.fetch_group_data("grp-1").await;
         assert!(fetched.status);
         let data = fetched.data.unwrap();
         assert_eq!(data.state.anggota.len(), 1);
         assert_eq!(data.state.kas_start, "01-2026");
-        assert!(client.load_cached_group_data("grp-1").is_some());
+        assert_eq!(
+            client.load_cached_group_data("grp-1"),
+            Some(LedgerState::default())
+        );
+        client.save_cached_group_data("grp-1", &data.state).unwrap();
+        assert_eq!(client.load_cached_group_data("grp-1"), Some(data.state));
         assert!(client.clear_cached_group_data("grp-1"));
         assert!(client.load_cached_group_data("grp-1").is_none());
 

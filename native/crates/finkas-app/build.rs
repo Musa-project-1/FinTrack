@@ -154,8 +154,9 @@ fn embed_windows_resources() {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=ui");
-    println!("cargo:rerun-if-changed=assets");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        // Reject unresolved native symbols before NativeActivity tries to load the library.
+        println!("cargo:rustc-link-arg-cdylib=-Wl,--no-undefined");
+    }
     embed_windows_resources();
-    slint_build::compile("ui/app.slint").expect("failed to compile Slint UI");
 }

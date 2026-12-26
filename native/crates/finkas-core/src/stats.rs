@@ -134,13 +134,7 @@ impl StatsSummary {
 
         let ledger = DuesLedger::compute(state, now_utc, Some(active_year), state.effective_monthly_fee())
             .expect("effective fee valid");
-        let expected: i64 = ledger.members.iter().map(|m| m.expected_total).sum();
-        let paid: i64 = ledger.members.iter().map(|m| m.paid_total).sum();
-        let compliance_pct = if expected > 0 {
-            ((100.0 * paid as f64) / expected as f64).round() as i64
-        } else {
-            0
-        };
+        let (paid, compliance_pct) = ledger.collection_progress();
 
         let mut breakdown = vec![CategoryBreakdown {
             label: "Kepatuhan Iuran Grup".to_owned(),

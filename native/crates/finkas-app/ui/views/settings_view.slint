@@ -232,8 +232,6 @@ export component SettingsView inherits VerticalLayout {
     in-out property <bool> auto-privacy-blur: false;
     in property <bool> show-splash-screen: true;
     in-out property <bool> kasi-visible: true;
-    in property <bool> low-ram-mode: false;
-    in property <bool> low-ram-restart-needed: false;
 
     // Auto-Backup
     in-out property <bool> backup-enabled: false;
@@ -266,8 +264,6 @@ export component SettingsView inherits VerticalLayout {
     callback toggle-show-splash-screen();
     callback preview-splash-requested();
     callback toggle-kasi();
-    callback toggle-low-ram-mode();
-    callback restart-app-requested();
 
     callback pick-backup-folder();
     callback save-backup-config(bool, string, string);
@@ -856,54 +852,8 @@ export component SettingsView inherits VerticalLayout {
                     icon: "heart";
                     icon-fg: Theme.dark-mode ? #FB7185 : #BE123C;
                     checked: root.kasi-visible;
-                    show-divider: root.is-desktop;
-                    toggled => { root.toggle-kasi(); }
-                }
-                if root.is-desktop : SettingToggleRow {
-                    title: "Mode Hemat RAM (Software Renderer)";
-                    subtitle: "Matikan akselerasi GPU agar konsumsi RAM ekstra rendah. Blur kaca dinonaktifkan; berlaku setelah mulai ulang.";
-                    icon: "settings";
-                    icon-fg: Theme.dark-mode ? #34D399 : #047857;
-                    badge: "~15 MB";
-                    checked: root.low-ram-mode;
                     show-divider: false;
-                    toggled => { root.toggle-low-ram-mode(); }
-                }
-            }
-
-            if root.is-desktop && root.low-ram-restart-needed : Rectangle {
-                border-radius: 11px;
-                background: Theme.accent-tint;
-                border-width: 1px;
-                border-color: Theme.accent-border.with-alpha(0.65);
-
-                HorizontalLayout {
-                    padding: 12px;
-                    spacing: 10px;
-
-                    Icon {
-                        y: (parent.height - self.height) / 2;
-                        name: "sync";
-                        size: 16px;
-                        tint: Theme.accent-strong;
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.low-ram-mode
-                            ? "Mode Hemat RAM aktif untuk sesi berikutnya. Mulai ulang aplikasi untuk menerapkan."
-                            : "Akselerasi GPU 60 FPS aktif untuk sesi berikutnya. Mulai ulang aplikasi untuk menerapkan.";
-                        font-size: 12px;
-                        font-weight: 500;
-                        color: Theme.text-main;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
-                    SettingBtn {
-                        label: "Mulai Ulang Sekarang";
-                        icon: "sync";
-                        primary: true;
-                        clicked => { root.restart-app-requested(); }
-                    }
+                    toggled => { root.toggle-kasi(); }
                 }
             }
         }
@@ -1298,7 +1248,7 @@ export component SettingsView inherits VerticalLayout {
                         }
                     }
                     Text {
-                        text: "100% Pure Rust + Slint GUI · Offline-First · Tanpa WebView";
+                        text: "Rust · SQLite WAL · Slint 1.19";
                         font-size: 12px;
                         color: Theme.text-muted;
                     }

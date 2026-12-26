@@ -158,6 +158,7 @@ impl EventSender {
             generation: self.generation,
             event,
         });
+        crate::wake_ui_timer_async();
     }
 }
 
@@ -573,7 +574,6 @@ pub struct AppController {
     pub vault_mode: String,
     pub prefs: AppPreferences,
     pub prefs_path: PathBuf,
-    pub boot_low_ram: bool,
     pub auto_privacy: AutoPrivacyState,
     pub os_dark_mode: bool,
     pub backup_store: AutoBackupStore,
@@ -661,6 +661,7 @@ pub struct AppController {
     pub medallion_settled_sub: Option<String>,
     pub toasts: ToastQueue,
     pub toasts_model: Rc<VecModel<ToastItem>>,
+    pub dues_rows_model: Rc<VecModel<DuesRowItem>>,
     pub kasi: KasiEngine,
     pub kasi_particles_model: Rc<VecModel<KasiParticle>>,
     pub kasi_particles_had_active: bool,
@@ -811,7 +812,6 @@ impl AppController {
             vault_mode,
             prefs,
             prefs_path,
-            boot_low_ram: false,
             auto_privacy: AutoPrivacyState::default(),
             os_dark_mode: false,
             backup_store,
@@ -881,6 +881,7 @@ impl AppController {
             medallion_settled_sub: None,
             toasts: ToastQueue::default(),
             toasts_model: Rc::new(VecModel::default()),
+            dues_rows_model: Rc::new(VecModel::default()),
             kasi: KasiEngine::default(),
             kasi_particles_model: Rc::new(VecModel::from(vec![KasiParticle::default(); 6])),
             kasi_particles_had_active: false,
@@ -965,6 +966,7 @@ impl AppController {
     ) -> i32 {
         let id = self.toasts.push(kind, title, message, action);
         sync_toasts_to_ui(&self.toasts_model, &self.toasts);
+        crate::wake_ui_timer_on_main_thread();
         id
     }
 
@@ -1164,6 +1166,7 @@ impl AppController {
         ui.set_medallion_sub(sub_text.into());
         ui.set_medallion_halo_progress(0.0);
         ui.set_medallion_stage(1);
+        crate::wake_ui_timer_on_main_thread();
     }
 
     pub fn settle_medallion(
@@ -1185,6 +1188,7 @@ impl AppController {
             ui.set_medallion_halo_progress(0.0);
             ui.set_medallion_stage(2);
         }
+        crate::wake_ui_timer_on_main_thread();
     }
 
     pub fn clear_medallion(&mut self, ui: &AppWindow) {
@@ -1245,8 +1249,6 @@ impl AppController {
         self.kasi.visible = self.prefs.kasi_visible;
         self.kasi_ui_cache.visible = self.prefs.kasi_visible;
         ui.set_kasi_visible(self.prefs.kasi_visible);
-        ui.set_low_ram_mode(self.prefs.low_ram_mode);
-        ui.set_low_ram_restart_needed(self.prefs.low_ram_mode != self.boot_low_ram);
         ui.set_show_splash_screen(self.prefs.show_splash_screen);
         ui.set_sidebar_collapsed(self.prefs.sidebar_collapsed);
         self.refresh_settings_ui(ui);
@@ -1353,6 +1355,9 @@ impl AppController {
             self.masuk_roll.roll_to(masuk);
             self.keluar_roll.roll_to(-keluar);
         }
+        if self.saldo_roll.active || self.masuk_roll.active || self.keluar_roll.active {
+            crate::wake_ui_timer_on_main_thread();
+        }
         ui.set_kpi_saldo_text(self.format_kpi_amount(self.saldo_roll.current).into());
         ui.set_kpi_masuk_text(self.format_kpi_amount(self.masuk_roll.current).into());
         ui.set_kpi_keluar_text(self.format_kpi_amount(self.keluar_roll.current).into());
@@ -1421,6 +1426,7 @@ impl AppController {
         ui.set_dues_year(payload.year);
         ui.set_dues_active_count(payload.active_count);
         ui.set_dues_paid_up_count(payload.paid_up_count);
+        ui.set_dues_collected_pct(payload.collected_pct);
         ui.set_dues_unpaid_member_count(payload.unpaid_member_count);
         ui.set_dues_total_arrears_text(payload.total_arrears_text.into());
         ui.set_dues_skipped_note(payload.skipped_note.into());
@@ -1428,8 +1434,23 @@ impl AppController {
             format!("{}/bln", format_rupiah(self.ledger.effective_monthly_fee())).into(),
         );
         ui.set_bulk_selected_count(self.bulk_selection.len() as i32);
-        ui.set_dues_rows(ModelRc::new(VecModel::from(rows)));
+        self.dues_rows_model.set_vec(rows);
         self.refresh_priority_members_ui(ui);
+    }
+
+    pub fn toggle_dues_row_check(&mut self, ui: &AppWindow, member_id: &str) {
+        let checked = self.bulk_selection.toggle(member_id);
+        ui.set_bulk_selected_count(self.bulk_selection.len() as i32);
+        if !toggle_dues_row_in_model(&self.dues_rows_model, member_id, checked) {
+            self.refresh_dues_ui(ui);
+        }
+    }
+
+    pub fn clear_attachment_preview(&mut self, ui: &AppWindow) {
+        self.attachment_preview_req_id = self.attachment_preview_req_id.wrapping_add(1);
+        ui.set_attachment_lightbox_open(false);
+        ui.set_rec_has_preview_image(false);
+        ui.set_rec_attachment_image(slint::Image::default());
     }
 
     pub fn refresh_priority_members_ui(&self, ui: &AppWindow) {
@@ -3844,6 +3865,7 @@ fn spawn_fetch_group_data_inner(
     };
     if !silent {
         ui.set_is_loading(true);
+        crate::wake_ui_timer_on_main_thread();
     }
     rt.spawn(async move {
         if !tx.current(&client) {
@@ -4050,7 +4072,6 @@ pub fn handle_cancel_google_login(ctrl: &SharedController, ui: &AppWindow) {
     ui.set_login_google_busy(false);
 }
 
-#[cfg(not(target_os = "android"))]
 pub fn handle_request_google_login(ctrl: &SharedController, ui: &AppWindow) {
     if ui.get_login_google_busy() || ui.get_login_busy() {
         return;
@@ -4093,8 +4114,7 @@ pub fn handle_request_google_login(ctrl: &SharedController, ui: &AppWindow) {
         if cancel.load(Ordering::SeqCst) || !tx.current(&client) {
             return;
         }
-        let auth_url = session.auth_url.clone();
-        if let Err(err) = open::that(&auth_url) {
+        if let Err(err) = open_external_safe(&session.auth_url, &origin) {
             tx.send(UiEvent::GoogleLoginFinished {
                 seq,
                 group_id: gid,
@@ -4143,13 +4163,6 @@ pub fn handle_request_google_login(ctrl: &SharedController, ui: &AppWindow) {
     });
 }
 
-#[cfg(target_os = "android")]
-pub fn handle_request_google_login(_ctrl: &SharedController, ui: &AppWindow) {
-    ui.set_login_error(
-        "Login Google Super Admin saat ini tersedia melalui aplikasi desktop Finkas.".into(),
-    );
-}
-
 pub fn spawn_logout(ctrl: &SharedController, ui: &AppWindow) {
     let mut c = ctrl.borrow_mut();
     let token = c.client.logout_local();
@@ -4172,13 +4185,14 @@ pub fn spawn_deliver_mutation(
     if !ctrl.borrow().can_write() {
         return;
     }
-    let (gid, epoch_val, rt, client, tx) = {
+    let (gid, epoch_val, rt, client, tx, should_wake_save_btn) = {
         let mut c = ctrl.borrow_mut();
         if c.active_group_id.is_empty() {
             return;
         }
         // Only animate inline LiquidSaveButton when full-stage VerifiedMedallionOverlay is not active
-        if c.medallion_stage == 0 {
+        let should_wake_save_btn = c.medallion_stage == 0;
+        if should_wake_save_btn {
             c.save_btn.trigger(false);
         } else {
             c.save_btn = LiquidSaveMachine::default();
@@ -4189,8 +4203,12 @@ pub fn spawn_deliver_mutation(
             c.rt.clone(),
             c.client.clone(),
             c.event_sender(),
+            should_wake_save_btn,
         )
     };
+    if should_wake_save_btn {
+        crate::wake_ui_timer_on_main_thread();
+    }
     let payload_to_send = payload.clone();
     rt.spawn(async move {
         if !tx.current(&client) {
@@ -9505,4 +9523,48 @@ mod tests {
         assert_eq!(dropped_part, 1);
         assert!(shrank_part);
     }
+
+    #[test]
+    fn toggle_dues_row_in_model_updates_only_matching_row() {
+        let row = |id: &str, name: &str, checked: bool| DuesRowItem {
+            member_id: id.into(),
+            member_name: name.into(),
+            nomor_wa: "".into(),
+            arrears_text: "Rp 0".into(),
+            arrears_raw: 0,
+            paid_total_text: "Rp 0".into(),
+            expected_total_text: "Rp 0".into(),
+            unpaid_months: 0,
+            partial_months: 0,
+            checked,
+            cells: ModelRc::default(),
+        };
+        let model = VecModel::from(vec![
+            row("m1", "Budi", false),
+            row("m2", "Siti", false),
+        ]);
+        assert!(toggle_dues_row_in_model(&model, "m2", true));
+        assert!(!model.row_data(0).unwrap().checked);
+        assert!(model.row_data(1).unwrap().checked);
+        assert!(!toggle_dues_row_in_model(&model, "missing", true));
+        assert!(toggle_dues_row_in_model(&model, "m2", false));
+        assert!(!model.row_data(1).unwrap().checked);
+    }
+}
+
+pub(crate) fn toggle_dues_row_in_model(
+    model: &VecModel<DuesRowItem>,
+    member_id: &str,
+    checked: bool,
+) -> bool {
+    for idx in 0..model.row_count() {
+        if let Some(mut row) = model.row_data(idx) {
+            if row.member_id.as_str() == member_id {
+                row.checked = checked;
+                model.set_row_data(idx, row);
+                return true;
+            }
+        }
+    }
+    false
 }

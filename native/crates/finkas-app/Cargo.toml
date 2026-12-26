@@ -1,6 +1,6 @@
 [package]
 name = "finkas-app"
-version = "2.1.4"
+version = "2.1.5"
 edition.workspace = true
 license = "MIT"
 description = "Finkas Native v2 — Pure Rust + Slint GUI"
@@ -13,22 +13,19 @@ crate-type = ["rlib", "cdylib"]
 name = "finkas"
 path = "src/main.rs"
 
-[features]
-desktop-skia = ["slint/renderer-skia"]
-
 [dependencies]
 finkas-core = { path = "../finkas-core" }
-slint = { version = "1.19", default-features = false, features = ["compat-1-2", "std", "renderer-software", "software-renderer-path"] }
+finkas-ui = { path = "../finkas-ui" }
+slint = { version = "1.19", default-features = false, features = ["compat-1-2", "std"] }
 tempfile.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-slint = { version = "1.19", default-features = false, features = ["backend-winit", "unstable-winit-030", "renderer-femtovg"] }
-tokio = { version = "1", features = ["net", "io-util"] }
+slint = { version = "1.19", default-features = false, features = ["backend-winit", "unstable-winit-030", "renderer-software", "software-renderer-path"] }
 rfd = "0.15"
 arboard = "3"
 open = "5"
@@ -36,12 +33,11 @@ notify-rust = "4"
 tray-icon = "0.27"
 
 [target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
 slint = { version = "1.19", default-features = false, features = ["backend-android-activity-06"] }
 
 [dev-dependencies]
 finkas-core = { path = "../finkas-core", features = ["test-support"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros"] }
-
-[build-dependencies]
-slint-build = "1.19"

@@ -80,9 +80,12 @@ pub fn app_data_dir() -> PathBuf {
         }
     }
 
-    let dir = std::env::temp_dir().join(APP_IDENTIFIER);
-    ensure_private_dir(&dir);
-    dir
+    #[cfg(not(target_os = "android"))]
+    {
+        let dir = std::env::temp_dir().join(APP_IDENTIFIER);
+        ensure_private_dir(&dir);
+        return dir;
+    }
 }
 
 /// Private cache directory under `app_data_dir()/cache` (mode `0o700` on Unix).
@@ -394,9 +397,65 @@ pub fn open_external_safe(raw_url: &str, public_origin: &str) -> Result<(), Stri
     }
     #[cfg(target_os = "android")]
     {
-        let _ = parsed;
-        Err("Pembuka tautan eksternal belum tersedia di perangkat ini.".to_owned())
+        open_android_url(parsed.as_str())
+            .map_err(|_| "Tidak dapat membuka tautan. Pastikan browser sudah terpasang.".to_owned())
     }
+}
+
+#[cfg(target_os = "android")]
+fn open_android_url(url: &str) -> jni::errors::Result<()> {
+    use jni::objects::{JObject, JValue};
+
+    const FLAG_ACTIVITY_NEW_TASK: i32 = 0x1000_0000;
+
+    let context = ndk_context::android_context();
+    // android-activity 0.6 initializes ndk_context with the JVM and process-lifetime Application global ref.
+    let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast())? };
+    let mut env = vm.attach_current_thread()?;
+    let result = env.with_local_frame(16, |env| {
+        let app_context = unsafe { JObject::from_raw(context.context().cast()) };
+        let url_str = env.new_string(url)?;
+        let uri = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&url_str)],
+            )?
+            .l()?;
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        let category = env.new_string("android.intent.category.BROWSABLE")?;
+        env.call_method(
+            &intent,
+            "addCategory",
+            "(Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&category)],
+        )?;
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(FLAG_ACTIVITY_NEW_TASK)],
+        )?;
+        env.call_method(
+            &app_context,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    });
+    if result.is_err() && matches!(env.exception_check(), Ok(true)) {
+        #[cfg(debug_assertions)]
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    result
 }
 
 pub fn save_text_dialog(

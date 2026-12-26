@@ -1,4 +1,4 @@
-//! Desktop-only 1-click Google Super Admin loopback bridge.
+//! Native Google Super Admin loopback bridge.
 //!
 //! Binds an ephemeral IPv4 loopback listener (`127.0.0.1:0`), opens the official
 //! Finkas Web `/native-auth` page with `{port, state}` (256-bit CSPRNG hex),
@@ -6,29 +6,20 @@
 //! body (never via URL query string), verifies `state` in constant time, and
 //! closes the listener immediately.
 
-#[cfg(not(target_os = "android"))]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-#[cfg(not(target_os = "android"))]
 use std::time::{Duration, Instant};
 
-#[cfg(not(target_os = "android"))]
 use finkas_core::mutations::{constant_time_eq, generate_hex_nonce};
-#[cfg(not(target_os = "android"))]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(not(target_os = "android"))]
 use tokio::net::{TcpListener, TcpStream};
 
-#[cfg(not(target_os = "android"))]
 const MAX_HTTP_BYTES: usize = 16 * 1024;
-#[cfg(not(target_os = "android"))]
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
-#[cfg(not(target_os = "android"))]
 const POLL_SLICE: Duration = Duration::from_millis(150);
 
-#[cfg(not(target_os = "android"))]
 pub struct GoogleLoopbackSession {
     pub auth_url: String,
     pub cancel: Arc<AtomicBool>,
@@ -36,7 +27,6 @@ pub struct GoogleLoopbackSession {
     listener: TcpListener,
 }
 
-#[cfg(not(target_os = "android"))]
 impl GoogleLoopbackSession {
     pub async fn bind(origin: &str, cancel: Arc<AtomicBool>) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -81,7 +71,6 @@ impl GoogleLoopbackSession {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 async fn handle_connection(mut stream: TcpStream, expected_state: &str) -> Option<String> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 1024];
@@ -189,14 +178,12 @@ async fn handle_connection(mut stream: TcpStream, expected_state: &str) -> Optio
     Some(token)
 }
 
-#[cfg(not(target_os = "android"))]
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|i| i + 4)
 }
 
-#[cfg(not(target_os = "android"))]
 fn parse_header_value<'a>(head: &'a str, target: &str) -> Option<&'a str> {
     head.lines().skip(1).find_map(|line| {
         let (name, val) = line.split_once(':')?;
@@ -208,7 +195,6 @@ fn parse_header_value<'a>(head: &'a str, target: &str) -> Option<&'a str> {
     })
 }
 
-#[cfg(not(target_os = "android"))]
 fn parse_content_length(header_bytes: &[u8]) -> usize {
     let head = String::from_utf8_lossy(header_bytes);
     head.lines()
@@ -223,7 +209,6 @@ fn parse_content_length(header_bytes: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
-#[cfg(not(target_os = "android"))]
 fn is_valid_google_token(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= 4096
@@ -232,7 +217,6 @@ fn is_valid_google_token(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-#[cfg(not(target_os = "android"))]
 fn percent_decode_form(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -263,7 +247,6 @@ fn percent_decode_form(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[cfg(not(target_os = "android"))]
 pub(crate) fn parse_form_token_and_state(body: &str) -> (String, String) {
     let mut token = String::new();
     let mut state = String::new();
@@ -281,7 +264,6 @@ pub(crate) fn parse_form_token_and_state(body: &str) -> (String, String) {
     (token, state)
 }
 
-#[cfg(not(target_os = "android"))]
 async fn write_html_response(
     stream: &mut TcpStream,
     status: &str,
@@ -306,7 +288,7 @@ async fn write_html_response(
     stream.flush().await
 }
 
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -332,6 +314,11 @@ mod tests {
         assert!(session
             .auth_url
             .starts_with(&format!("https://finkas.vercel.app/native-auth?port={port}&state=")));
+
+        assert!(finkas_core::external_url::validate_external_url(
+            &session.auth_url,
+            "https://finkas.vercel.app",
+        ).is_ok());
 
         let waiter = tokio::spawn(async move { session.wait_for_token().await });
 

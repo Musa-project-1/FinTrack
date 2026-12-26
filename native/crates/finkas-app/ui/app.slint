@@ -1,4 +1,4 @@
-import { Palette, ScrollView } from "std-widgets.slint";
+import { Button, Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "tokens.slint";
 import { Icon } from "icons.slint";
 import {
@@ -80,6 +80,7 @@ export {
 }
 
 export component AppWindow inherits Window {
+    forward-focus: key-scope;
     title: "Finkas — Kas Organisasi";
     icon: @image-url("../assets/finkas-icon.png");
     default-font-family: "IBM Plex Sans";
@@ -100,11 +101,21 @@ export component AppWindow inherits Window {
 
     out property <bool> is-desktop: root.width >= 860px;
     property <bool> dock-inspector: root.is-desktop && root.width >= 1340px;
+    property <bool> narrow-desktop: root.is-desktop && root.width < 1024px;
+    property <bool> narrow-expanded: false;
+    out property <bool> sidebar-folded: root.narrow-desktop ? !root.narrow-expanded : root.sidebar-collapsed;
+    function toggle-sidebar() {
+        if (root.narrow-desktop) {
+            root.narrow-expanded = !root.narrow-expanded;
+        } else {
+            root.toggle-sidebar-collapsed();
+        }
+    }
     property <length> center-w: root.width
-        - (root.is-desktop ? (root.sidebar-collapsed ? 60px : 224px) : 0px)
+        - (root.is-desktop ? (root.sidebar-folded ? 60px : 224px) : 0px)
         - (root.dock-inspector && root.inspector-open ? 312px : 0px);
     in-out property <bool> sidebar-collapsed: false;
-    property <bool> show-desktop-kasi: root.is-desktop && (root.sidebar-collapsed || root.height >= 650px);
+    property <bool> show-desktop-kasi: root.is-desktop && (root.sidebar-folded ? root.kasi-visible : root.height >= 650px);
     in-out property <bool> inspector-open: true;
     in-out property <string> inspector-mode: "theme";
     // 0=Iuran, 1=Riwayat, 2=Statistik, 3=Laporan, 4=Master Data, 5=Antrean, 6=Audit, 7=Pengaturan
@@ -144,6 +155,7 @@ export component AppWindow inherits Window {
     in-out property <string> dues-search: "";
     in-out property <int> dues-filter-mode: 0;
     in-out property <int> dues-active-count: 0;
+    in property <int> dues-collected-pct: 0;
     in-out property <int> dues-paid-up-count: 0;
     in-out property <int> dues-unpaid-member-count: 0;
     in-out property <string> dues-total-arrears-text: "Rp 0";
@@ -234,8 +246,6 @@ export component AppWindow inherits Window {
     in-out property <int> compact-mode: 0; // 0=Lengkap, 1=Ringkas
     in-out property <bool> privacy-persisted: false;
     in-out property <bool> auto-privacy-blur: false;
-    in-out property <bool> low-ram-mode: false;
-    in-out property <bool> low-ram-restart-needed: false;
     in-out property <bool> show-splash-screen: true;
     in-out property <bool> splash-visible: false;
     in-out property <float> splash-exit-progress: 0.0;
@@ -249,7 +259,7 @@ export component AppWindow inherits Window {
     in-out property <bool> backup-busy: false;
     in-out property <bool> snapshot-busy: false;
     in-out property <string> vault-mode: "os-keyring";
-    in-out property <string> update-status-text: "Versi terpasang: Finkas v2.1.4";
+    in-out property <string> update-status-text: "Versi terpasang: Finkas v2.1.5";
     in-out property <string> update-notes: "";
     in-out property <bool> update-available: false;
     in-out property <bool> update-checking: false;
@@ -591,8 +601,8 @@ export component AppWindow inherits Window {
     callback set-theme-mode(int);
     callback set-compact-mode(int);
     callback toggle-auto-privacy-blur();
-    callback toggle-low-ram-mode();
-    callback restart-app-requested();
+    callback inspector-closed();
+    callback modal-closed();
     callback settings-pick-backup-folder();
     callback settings-save-backup-config(bool, string, string);
     callback settings-run-backup-now();
@@ -673,6 +683,7 @@ export component AppWindow inherits Window {
 
     // ── Background Aurora ───────────────────────────────────────────────────
     AmbientAurora {
+        cache-rendering-hint: !root.is-desktop && Theme.ambient-enabled;
         width: 100%;
         height: 100%;
     }
@@ -749,7 +760,7 @@ export component AppWindow inherits Window {
 
             // ── ZONE 1: Desktop Sidebar ─────────────────────────────────────
             if root.is-desktop : Rectangle {
-                width: root.sidebar-collapsed ? 60px : 224px;
+                width: root.sidebar-folded ? 60px : 224px;
                 background: Theme.sidebar-bg;
                 animate width { duration: Theme.t-tab; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                 animate background { duration: Theme.t-color; }
@@ -762,14 +773,14 @@ export component AppWindow inherits Window {
                 }
 
                 VerticalLayout {
-                    padding-left: root.sidebar-collapsed ? 8px : 12px;
-                    padding-right: root.sidebar-collapsed ? 8px : 12px;
+                    padding-left: root.sidebar-folded ? 8px : 12px;
+                    padding-right: root.sidebar-folded ? 8px : 12px;
                     padding-top: 12px;
                     padding-bottom: 12px;
                     spacing: root.height < 580px ? 1px : root.height < 700px ? 4px : 6px;
 
                     // Brand Header
-                    if !root.sidebar-collapsed : HorizontalLayout {
+                    if !root.sidebar-folded : HorizontalLayout {
                         spacing: 8px;
                         height: 38px;
                         Rectangle {
@@ -795,12 +806,12 @@ export component AppWindow inherits Window {
                             Icon { x: 7px; y: 7px; name: "sidebar"; size: 14px; tint: Theme.sidebar-muted; }
                             sb-ta := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.toggle-sidebar-collapsed(); }
+                                clicked => { root.toggle-sidebar(); }
                             }
                         }
                     }
 
-                    if root.sidebar-collapsed : VerticalLayout {
+                    if root.sidebar-folded : VerticalLayout {
                         spacing: 6px;
                         HorizontalLayout {
                             alignment: center;
@@ -814,7 +825,7 @@ export component AppWindow inherits Window {
                                 }
                                 TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { root.toggle-sidebar-collapsed(); }
+                                    clicked => { root.toggle-sidebar(); }
                                 }
                             }
                         }
@@ -826,9 +837,9 @@ export component AppWindow inherits Window {
                                 background: sb-exp-ta.has-hover ? Theme.sidebar-hover : transparent;
                                 animate background { duration: Theme.t-fast; }
                                 Icon { x: 9px; y: 7px; name: "sidebar"; size: 14px; tint: Theme.sidebar-muted; }
-                                sb-exp-ta := TouchArea {
+                                sb-exp-ta := TouchArea { Tooltip { text: @markdown("Perluas sidebar"); }
                                     mouse-cursor: pointer;
-                                    clicked => { root.toggle-sidebar-collapsed(); }
+                                    clicked => { root.toggle-sidebar(); }
                                 }
                             }
                         }
@@ -837,7 +848,7 @@ export component AppWindow inherits Window {
                     Rectangle { height: 6px; background: transparent; }
 
                     // Primary Navigation
-                    if !root.sidebar-collapsed : Text {
+                    if !root.sidebar-folded : Text {
                         text: "RUANG KERJA";
                         font-family: Theme.font-mono;
                         font-size: 10.5px;
@@ -857,17 +868,17 @@ export component AppWindow inherits Window {
                         background: root.active-nav == nav.id ? Theme.sidebar-active-bg : (nv-ta.has-hover ? Theme.sidebar-hover : transparent);
                         animate background { duration: Theme.t-fast; }
                         HorizontalLayout {
-                            padding-left: root.sidebar-collapsed ? 0px : 10px;
-                            padding-right: root.sidebar-collapsed ? 0px : 10px;
-                            spacing: root.sidebar-collapsed ? 0px : 9px;
-                            alignment: root.sidebar-collapsed ? center : start;
+                            padding-left: root.sidebar-folded ? 0px : 10px;
+                            padding-right: root.sidebar-folded ? 0px : 10px;
+                            spacing: root.sidebar-folded ? 0px : 9px;
+                            alignment: root.sidebar-folded ? center : start;
                             Icon {
                                 y: 9px;
                                 name: nav.icon;
                                 size: 16px;
                                 tint: root.active-nav == nav.id ? Theme.sidebar-active-text : Theme.sidebar-muted;
                             }
-                            if !root.sidebar-collapsed : Text {
+                            if !root.sidebar-folded : Text {
                                 text: nav.label;
                                 font-size: 13px;
                                 font-weight: root.active-nav == nav.id ? 600 : 500;
@@ -875,7 +886,7 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         }
-                        nv-ta := TouchArea {
+                        nv-ta := TouchArea { Tooltip { text: @markdown("\{nav.label}"); }
                             mouse-cursor: pointer;
                             clicked => {
                                 if (root.active-nav != nav.id) {
@@ -891,7 +902,7 @@ export component AppWindow inherits Window {
                     Rectangle { height: 1px; background: Theme.sidebar-border; }
                     Rectangle { height: 4px; background: transparent; }
 
-                    if !root.sidebar-collapsed : Text {
+                    if !root.sidebar-folded : Text {
                         text: "KELOLA & SISTEM";
                         font-family: Theme.font-mono;
                         font-size: 10.5px;
@@ -911,17 +922,17 @@ export component AppWindow inherits Window {
                         background: root.active-nav == nav2.id ? Theme.sidebar-active-bg : (nv2-ta.has-hover ? Theme.sidebar-hover : transparent);
                         animate background { duration: Theme.t-fast; }
                         HorizontalLayout {
-                            padding-left: root.sidebar-collapsed ? 0px : 10px;
-                            padding-right: root.sidebar-collapsed ? 0px : 8px;
-                            spacing: root.sidebar-collapsed ? 0px : 9px;
-                            alignment: root.sidebar-collapsed ? center : start;
+                            padding-left: root.sidebar-folded ? 0px : 10px;
+                            padding-right: root.sidebar-folded ? 0px : 8px;
+                            spacing: root.sidebar-folded ? 0px : 9px;
+                            alignment: root.sidebar-folded ? center : start;
                             Icon {
                                 y: 8px;
                                 name: nav2.icon;
                                 size: 15px;
                                 tint: root.active-nav == nav2.id ? Theme.sidebar-active-text : Theme.sidebar-muted;
                             }
-                            if !root.sidebar-collapsed : Text {
+                            if !root.sidebar-folded : Text {
                                 horizontal-stretch: 1;
                                 text: nav2.label;
                                 font-size: 13px;
@@ -929,7 +940,7 @@ export component AppWindow inherits Window {
                                 color: root.active-nav == nav2.id ? Theme.sidebar-active-text : Theme.sidebar-muted;
                                 vertical-alignment: center;
                             }
-                            if !root.sidebar-collapsed && nav2.badge > 0 : Rectangle {
+                            if !root.sidebar-folded && nav2.badge > 0 : Rectangle {
                                 y: 7px;
                                 min-width: 20px; height: 18px;
                                 border-radius: 9px;
@@ -947,7 +958,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        nv2-ta := TouchArea {
+                        nv2-ta := TouchArea { Tooltip { text: @markdown("\{nav2.label}"); }
                             mouse-cursor: pointer;
                             clicked => {
                                 if (root.active-nav != nav2.id) {
@@ -967,7 +978,7 @@ export component AppWindow inherits Window {
                     Rectangle { height: 4px; background: transparent; }
 
                     // Group list
-                    if !root.sidebar-collapsed : Text {
+                    if !root.sidebar-folded : Text {
                         text: "GRUP KAS";
                         font-family: Theme.font-mono;
                         font-size: 10.5px;
@@ -976,7 +987,7 @@ export component AppWindow inherits Window {
                         color: Theme.sidebar-faint;
                     }
 
-                    if !root.sidebar-collapsed : ScrollView {
+                    if !root.sidebar-folded : ScrollView {
                         vertical-stretch: 1;
                         content-width: self.visible-width;
                         VerticalLayout {
@@ -1021,9 +1032,9 @@ export component AppWindow inherits Window {
                     }
 
                     // Bottom clearance for Kasi mascot docked at bottom-left of sidebar
-                    if !root.sidebar-collapsed && root.show-desktop-kasi : Rectangle { height: 76px; background: transparent; }
+                    if !root.sidebar-folded && root.show-desktop-kasi : Rectangle { height: 76px; background: transparent; }
 
-                    if root.sidebar-collapsed : Rectangle { vertical-stretch: 1; }
+                    if root.sidebar-folded : Rectangle { vertical-stretch: 1; }
                 }
             }
 
@@ -1070,14 +1081,6 @@ export component AppWindow inherits Window {
                                 border-radius: 3px;
                                 background: root.is-loading ? Theme.accent : (root.is-online ? Theme.income : Theme.warning);
                             }
-                            if root.center-w >= 900px : Text {
-                                horizontal-stretch: 0;
-                                text: root.is-loading ? "Menyinkronkan..." : root.connection-label;
-                                font-size: 11.5px;
-                                font-weight: 500;
-                                color: Theme.text-faint;
-                                vertical-alignment: center;
-                            }
                         }
 
                         // Mobile Group Picker pill button
@@ -1085,7 +1088,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 0;
                             y: 8px;
                             height: 36px;
-                            max-width: 170px;
+                            max-width: min(170px, root.width - 246px);
                             border-radius: 10px;
                             background: mgp-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
                             HorizontalLayout {
@@ -1143,7 +1146,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            cp-ta := TouchArea {
+                            cp-ta := TouchArea { Tooltip { text: @markdown("Cari (Ctrl+K)"); }
                                 mouse-cursor: pointer;
                                 clicked => {
                                     root.palette-open = true;
@@ -1160,7 +1163,7 @@ export component AppWindow inherits Window {
                             background: rf-ta.has-hover ? Theme.surface-2 : transparent;
                             animate background { duration: Theme.t-fast; }
                             Icon { x: 8px; y: 8px; name: "sync"; size: 16px; tint: Theme.text-muted; }
-                            rf-ta := TouchArea { mouse-cursor: pointer; clicked => { root.refresh-requested(); } }
+                            rf-ta := TouchArea { Tooltip { text: @markdown("Sinkronkan"); } mouse-cursor: pointer; clicked => { root.refresh-requested(); } }
                         }
 
                         // Privacy toggle (ghost 32×32)
@@ -1171,79 +1174,34 @@ export component AppWindow inherits Window {
                             background: Theme.privacy-mode ? Theme.accent-tint : (pr-ta.has-hover ? Theme.surface-2 : transparent);
                             animate background { duration: Theme.t-fast; }
                             Icon { x: 8px; y: 8px; name: Theme.privacy-mode ? "eye-off" : "eye"; size: 16px; tint: Theme.privacy-mode ? Theme.accent-strong : Theme.text-muted; }
-                            pr-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-privacy-mode(); } }
+                            pr-ta := TouchArea { Tooltip { text: @markdown("Mode Privasi"); } mouse-cursor: pointer; clicked => { root.toggle-privacy-mode(); } }
                         }
 
-                        // Dark mode toggle (ghost 32×32)
+                        // The appearance inspector already groups theme, palette, ambient and Kasi.
                         if root.is-desktop : Rectangle {
                             horizontal-stretch: 0;
-                            y: 10px; width: 32px; height: 32px;
+                            y: 10px; height: 32px;
                             border-radius: 8px;
-                            background: dm-ta.has-hover ? Theme.surface-2 : transparent;
-                            animate background { duration: Theme.t-fast; }
-                            Icon { x: 8px; y: 8px; name: Theme.dark-mode ? "sun" : "moon"; size: 16px; tint: Theme.text-muted; }
-                            dm-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    Theme.dark-mode = !Theme.dark-mode;
-                                    root.sync-color-scheme(Theme.dark-mode);
-                                    root.trigger-theme-wipe();
-                                    root.toggle-dark-mode();
-                                }
-                            }
-                        }
-
-                        // 1-Click Theme Picker (ghost 32×32 dual-tone swatch)
-                        if root.is-desktop : Rectangle {
-                            horizontal-stretch: 0;
-                            y: 10px; width: 32px; height: 32px;
-                            border-radius: 8px;
-                            background: (root.inspector-open && root.inspector-mode == "theme") ? Theme.accent-tint : (tp-ta.has-hover ? Theme.surface-2 : transparent);
-                            animate background { duration: Theme.t-fast; }
-                            Rectangle {
-                                x: 9px; y: 9px;
-                                width: 14px; height: 14px;
-                                border-radius: 7px;
-                                background: Theme.sidebar-bg;
-                                border-width: 1px;
-                                border-color: Theme.border-strong;
-                                Rectangle {
-                                    x: 3px; y: 3px;
-                                    width: 8px; height: 8px;
-                                    border-radius: 4px;
-                                    background: Theme.hero-grad-end;
-                                }
+                            background: tp-ta.has-hover ? Theme.surface-2 : transparent;
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px; spacing: 6px;
+                                Icon { y: 8px; name: "settings"; size: 16px; tint: Theme.text-muted; }
+                                Text { text: "Tampilan"; font-size: 12px; color: Theme.text-main; vertical-alignment: center; }
                             }
                             tp-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
-                                    if (root.inspector-open && root.inspector-mode == "theme") {
-                                        root.inspector-open = false;
-                                    } else {
-                                        root.inspector-mode = "theme";
-                                        root.inspector-open = true;
-                                    }
+                                    root.inspector-open = !root.inspector-open || root.inspector-mode != "theme";
+                                    root.inspector-mode = "theme";
                                 }
                             }
                         }
 
-                        // Inspector toggle (ghost 32×32)
-                        if root.is-desktop : Rectangle {
-                            horizontal-stretch: 0;
-                            y: 10px; width: 32px; height: 32px;
-                            border-radius: 8px;
-                            background: root.inspector-open ? Theme.accent-tint : (in-ta.has-hover ? Theme.surface-2 : transparent);
-                            animate background { duration: Theme.t-fast; }
-                            Icon { x: 8px; y: 8px; name: "settings"; size: 15px; tint: root.inspector-open ? Theme.accent-strong : Theme.text-muted; }
-                            in-ta := TouchArea { mouse-cursor: pointer; clicked => { root.inspector-open = !root.inspector-open; } }
-                        }
-
-                        if root.is-desktop : Rectangle { y: 18px; width: 1px; height: 16px; background: Theme.border.with-alpha(0.6); }
-
                         // Role-preview badge pill
-                        if root.is-desktop && root.is-admin : Rectangle {
+                        if root.is-admin : Rectangle {
                             horizontal-stretch: 0;
-                            y: 10px; height: 32px;
+                            y: root.is-desktop ? 10px : 2px; height: root.is-desktop ? 32px : 48px;
+                            min-width: root.is-desktop ? 0px : 40px;
                             border-radius: 8px;
                             background: root.admin-view-mode == "admin"
                                 ? (rp-ta.has-hover ? Theme.accent-tint.darker(0.05) : Theme.accent-tint)
@@ -1252,14 +1210,14 @@ export component AppWindow inherits Window {
                             border-color: root.admin-view-mode == "admin" ? Theme.accent-border : Theme.warning-border;
                             animate background { duration: Theme.t-fast; }
                             HorizontalLayout {
-                                padding-left: 9px; padding-right: 9px; spacing: 5px;
+                                padding-left: 9px; padding-right: 9px; spacing: 5px; alignment: center;
                                 Icon {
-                                    y: 9px;
+                                    y: (parent.height - self.height) / 2;
                                     name: root.admin-view-mode == "admin" ? (root.is-super-admin ? "crown" : "shield") : "eye";
                                     size: 13px;
                                     tint: root.admin-view-mode == "admin" ? Theme.accent-strong : Theme.warning;
                                 }
-                                Text {
+                                if root.is-desktop : Text {
                                     text: root.admin-view-mode == "admin"
                                         ? (root.is-super-admin ? "Super Admin" : (root.center-w >= 800px ? "Mode Admin" : "Admin"))
                                         : (root.center-w >= 820px ? "Pratinjau Anggota" : "Anggota");
@@ -1269,41 +1227,44 @@ export component AppWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                             }
-                            rp-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-role-preview(); } }
-                        }
-
-                        // Keluar pill with icon
-                        if root.is-admin : Rectangle {
-                            horizontal-stretch: 0;
-                            y: 10px; height: 32px;
-                            min-width: 32px;
-                            border-radius: 8px;
-                            background: lo-ta.has-hover ? Theme.surface-2 : transparent;
-                            border-width: lo-ta.has-hover ? 1px : 0px;
-                            border-color: Theme.border.with-alpha(0.6);
-                            animate background { duration: Theme.t-fast; }
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 5px;
-                                alignment: center;
-                                Icon { y: 8px; name: "sign-out"; size: 14px; tint: Theme.text-muted; }
-                                if root.is-desktop && root.center-w >= 840px : Text {
-                                    text: "Keluar";
-                                    font-size: 11.5px;
-                                    font-weight: 600;
-                                    color: Theme.text-muted;
-                                    vertical-alignment: center;
+                            rp-ta := TouchArea {
+                                Tooltip { text: @markdown("Menu akun"); }
+                                mouse-cursor: pointer;
+                                clicked => { account.show(); }
+                            }
+                            account := PopupWindow {
+                                x: parent.width - self.width;
+                                y: parent.height + 5px;
+                                width: 196px;
+                                height: 100px;
+                                close-policy: close-on-click-outside;
+                                Rectangle {
+                                    background: Theme.surface;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        spacing: 4px;
+                                        Button {
+                                            text: root.admin-view-mode == "admin" ? "Pratinjau Anggota" : "Kembali ke Admin";
+                                            clicked => { account.close(); root.toggle-role-preview(); }
+                                        }
+                                        Button {
+                                            text: "Keluar";
+                                            clicked => { account.close(); root.logout-requested(); }
+                                        }
+                                    }
                                 }
                             }
-                            lo-ta := TouchArea { mouse-cursor: pointer; clicked => { root.logout-requested(); } }
                         }
 
                         // Single primary Theme.accent CTA
                         if root.is-admin && root.admin-view-mode == "admin" : Rectangle {
                             horizontal-stretch: 0;
-                            y: (root.ledger-ready && cta-ta.pressed) ? 11px : 10px; height: 32px;
-                            min-width: 32px;
+                            y: (root.is-desktop ? 10px : 2px) + (root.ledger-ready && cta-ta.pressed ? 1px : 0px);
+                            height: root.is-desktop ? 32px : 48px;
+                            min-width: root.is-desktop ? 32px : 48px;
                             border-radius: 8px;
                             background: root.ledger-ready
                                 ? (cta-ta.has-hover ? Theme.accent-strong : Theme.accent)
@@ -1315,7 +1276,7 @@ export component AppWindow inherits Window {
                                 padding-right: root.is-desktop ? 12px : 8px;
                                 spacing: 5px;
                                 alignment: center;
-                                Icon { y: 8px; name: "plus"; size: 15px; tint: root.ledger-ready ? Theme.accent-ink : Theme.text-muted; }
+                                Icon { y: (parent.height - self.height) / 2; name: "plus"; size: 15px; tint: root.ledger-ready ? Theme.accent-ink : Theme.text-muted; }
                                 if root.is-desktop : Text { text: "Catat"; font-size: 12.5px; font-weight: 600; color: root.ledger-ready ? Theme.accent-ink : Theme.text-muted; vertical-alignment: center; }
                             }
                             cta-ta := TouchArea {
@@ -1384,8 +1345,19 @@ export component AppWindow inherits Window {
                         padding-bottom: 32px;
                         spacing: 18px;
 
-                        // Desktop Hero Bento KPI Strip (shown on 4 primary ledger views)
-                        if root.active-nav <= 3 && root.is-desktop : HorizontalLayout {
+                        if root.active-nav == 1 : HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Saldo kas aktif"; font-size: 13px; color: Theme.text-muted; vertical-alignment: center; }
+                            OdoAmount {
+                                horizontal-stretch: 1;
+                                value-text: root.ledger-unavailable ? "—" : root.kpi-saldo-text;
+                                privacy: !root.ledger-unavailable && Theme.privacy-mode;
+                                font-size: 18px;
+                                use-sans: true;
+                            }
+                        }
+
+                        if root.active-nav == 0 && root.center-w >= 800px : HorizontalLayout {
                             vertical-stretch: 0;
                             spacing: 14px;
 
@@ -1396,7 +1368,7 @@ export component AppWindow inherits Window {
                                 stagger-index: 0;
                                 sweep-nonce: root.hero-sweep-nonce;
                                 VerticalLayout {
-                                    padding: 20px;
+                                    padding: root.center-w < 940px ? 12px : 20px;
                                     spacing: 10px;
                                     HorizontalLayout {
                                         spacing: 8px;
@@ -1416,7 +1388,7 @@ export component AppWindow inherits Window {
                                             HorizontalLayout {
                                                 padding-left: 9px; padding-right: 9px;
                                                 Text {
-                                                    text: root.stats-compliance-pct + "% Lunas";
+                                                    text: root.dues-collected-pct + "% iuran terkumpul";
                                                     font-family: Theme.font-mono;
                                                     font-size: 11px;
                                                     font-weight: 600;
@@ -1429,7 +1401,7 @@ export component AppWindow inherits Window {
                                     OdoAmount {
                                         value-text: root.ledger-unavailable ? "—" : root.kpi-saldo-text;
                                         privacy: !root.ledger-unavailable && Theme.privacy-mode;
-                                        font-size: root.width >= 1400px ? 34px : 28px;
+                                        font-size: root.center-w >= 1100px ? 34px : 28px;
                                         font-weight: 700;
                                         use-sans: true;
                                         on-hero: true;
@@ -1501,14 +1473,14 @@ export component AppWindow inherits Window {
                                             Text {
                                                 horizontal-stretch: 1;
                                                 overflow: elide;
-                                                text: root.dues-paid-up-count + "/" + root.dues-active-count + " anggota lunas · " + root.stats-year;
+                                                text: root.dues-paid-up-count + " dari " + root.dues-active-count + " anggota lunas";
                                                 font-size: 12px;
                                                 font-weight: 500;
                                                 color: Theme.hero-muted;
                                             }
                                             Text {
                                                 horizontal-stretch: 0;
-                                                text: root.monthly-fee-text;
+                                                text: Theme.privacy-mode ? "Rp •••/bln" : root.monthly-fee-text;
                                                 font-family: Theme.font-mono;
                                                 font-size: 11px;
                                                 font-weight: 500;
@@ -1521,7 +1493,7 @@ export component AppWindow inherits Window {
                                             background: Theme.hero-track;
                                             Rectangle {
                                                 x: 0px;
-                                                width: parent.width * max(0.0, min(1.0, root.stats-compliance-pct / 100.0));
+                                                width: parent.width * max(0.0, min(1.0, root.dues-collected-pct / 100.0));
                                                 height: 5px;
                                                 border-radius: 3px;
                                                 background: Theme.hero-fill;
@@ -1544,7 +1516,7 @@ export component AppWindow inherits Window {
                                     root.nav-selected(1);
                                 }
                                 VerticalLayout {
-                                    padding: 20px;
+                                    padding: root.center-w < 940px ? 12px : 20px;
                                     spacing: 10px;
                                     HorizontalLayout {
                                         spacing: 8px;
@@ -1567,7 +1539,7 @@ export component AppWindow inherits Window {
                                     OdoAmount {
                                         value-text: root.ledger-unavailable ? "—" : root.kpi-masuk-text;
                                         privacy: !root.ledger-unavailable && Theme.privacy-mode;
-                                        font-size: root.width >= 1400px ? 24px : 20px;
+                                        font-size: root.center-w >= 1100px ? 24px : 20px;
                                         font-weight: 700;
                                         use-sans: true;
                                         value-color: Theme.income;
@@ -1612,7 +1584,7 @@ export component AppWindow inherits Window {
                                     root.nav-selected(1);
                                 }
                                 VerticalLayout {
-                                    padding: 20px;
+                                    padding: root.center-w < 940px ? 12px : 20px;
                                     spacing: 10px;
                                     HorizontalLayout {
                                         spacing: 8px;
@@ -1636,7 +1608,7 @@ export component AppWindow inherits Window {
                                     OdoAmount {
                                         value-text: root.ledger-unavailable ? "—" : root.kpi-keluar-text;
                                         privacy: !root.ledger-unavailable && Theme.privacy-mode;
-                                        font-size: root.width >= 1400px ? 24px : 20px;
+                                        font-size: root.center-w >= 1100px ? 24px : 20px;
                                         font-weight: 700;
                                         use-sans: true;
                                         value-color: Theme.outflow;
@@ -1671,12 +1643,14 @@ export component AppWindow inherits Window {
                         }
 
                         // Mobile Stacked Bento KPI Strip
-                        if root.active-nav <= 3 && !root.is-desktop : VerticalLayout {
+                        if root.active-nav == 0 && root.center-w < 800px : VerticalLayout {
                             vertical-stretch: 0;
                             spacing: 10px;
 
                             KineticCard {
                                 hero-wash: true;
+                                hover-glow: false;
+                                flat-shadow: true;
                                 entered: root.cascade-entered;
                                 stagger-index: 0;
                                 sweep-nonce: root.hero-sweep-nonce;
@@ -1702,7 +1676,7 @@ export component AppWindow inherits Window {
                                             HorizontalLayout {
                                                 padding-left: 8px; padding-right: 8px;
                                                 Text {
-                                                    text: root.stats-compliance-pct + "%";
+                                                    text: root.dues-collected-pct + "% iuran terkumpul";
                                                     font-family: Theme.font-mono;
                                                     font-size: 10.5px;
                                                     font-weight: 600;
@@ -1784,7 +1758,7 @@ export component AppWindow inherits Window {
                                         background: Theme.hero-track;
                                         Rectangle {
                                             x: 0px;
-                                            width: parent.width * max(0.0, min(1.0, root.stats-compliance-pct / 100.0));
+                                            width: parent.width * max(0.0, min(1.0, root.dues-collected-pct / 100.0));
                                             height: 4px;
                                             border-radius: 2px;
                                             background: Theme.hero-fill;
@@ -1861,7 +1835,8 @@ export component AppWindow inherits Window {
 
                         // ── LIVE VIEW 0: Matriks Iuran ──────────────────────
                         if root.active-nav == 0 : DuesView {
-                            is-desktop: root.is-desktop;
+                            is-desktop: root.center-w >= 800px;
+                            month-columns: root.center-w < 390px ? 4 : 6;
                             cascade-entered: root.cascade-entered;
                             active-year: root.dues-year;
                             is-admin: root.is-admin && root.admin-view-mode == "admin";
@@ -1873,7 +1848,6 @@ export component AppWindow inherits Window {
                             unpaid-member-count: root.dues-unpaid-member-count;
                             total-arrears-text: root.dues-total-arrears-text;
                             skipped-note: root.dues-skipped-note;
-                            bulk-selected-count: root.bulk-selected-count;
                             selected-member-id: (root.inspector-open && root.inspector-mode == "member") ? root.mem-id : "";
                             rows: root.dues-rows;
                             ledger-ready: root.ledger-ready;
@@ -1892,10 +1866,6 @@ export component AppWindow inherits Window {
                             }
                             select-all-visible() => {
                                 if (root.ledger-ready) { root.select-all-visible-members(); }
-                            }
-                            clear-bulk-selection() => { root.clear-bulk-selection(); }
-                            open-bulk-composer() => {
-                                if (root.ledger-ready) { root.open-bulk-composer(); }
                             }
                             cell-clicked(mid, m, y, sc) => {
                                 if (root.ledger-ready) {
@@ -2139,8 +2109,6 @@ export component AppWindow inherits Window {
                             privacy-persisted: root.privacy-persisted;
                             auto-privacy-blur <=> root.auto-privacy-blur;
                             kasi-visible <=> root.kasi-visible;
-                            low-ram-mode: root.low-ram-mode;
-                            low-ram-restart-needed: root.low-ram-restart-needed;
                             show-splash-screen: root.show-splash-screen;
 
                             backup-enabled <=> root.backup-enabled;
@@ -2192,14 +2160,6 @@ export component AppWindow inherits Window {
                             toggle-reduced-motion() => { root.toggle-reduced-motion(); }
                             toggle-ambient() => { root.toggle-ambient(); }
                             toggle-kasi() => { root.kasi-action-hide(); }
-                            toggle-low-ram-mode() => {
-                                if (!root.rust-connected) {
-                                    root.low-ram-mode = !root.low-ram-mode;
-                                    root.low-ram-restart-needed = true;
-                                }
-                                root.toggle-low-ram-mode();
-                            }
-                            restart-app-requested() => { root.restart-app-requested(); }
                             pick-backup-folder() => { root.settings-pick-backup-folder(); }
                             save-backup-config(en, iv, mx) => { root.settings-save-backup-config(en, iv, mx); }
                             run-backup-now() => { root.settings-run-backup-now(); }
@@ -2344,7 +2304,7 @@ export component AppWindow inherits Window {
                         }
 
                         // Inline bottom spacer so Kasi doesn't cover content
-                        Rectangle { height: (!root.is-desktop || !root.sidebar-collapsed) ? 24px : 96px; background: transparent; }
+                        Rectangle { height: root.is-desktop ? 24px : 76px; background: transparent; }
                     }
                     }
                 }
@@ -2403,7 +2363,7 @@ export component AppWindow inherits Window {
                 member-options: root.member-options;
                 form-error: root.form-error;
 
-                close-requested() => { root.inspector-open = false; }
+                close-requested() => { root.inspector-open = false; root.inspector-closed(); }
                 switch-mode(m) => { root.inspector-mode = m; }
                 toggle-palette(i) => {
                     Theme.palette-index = i;
@@ -2538,8 +2498,8 @@ export component AppWindow inherits Window {
                         background: root.is-online ? Theme.income : Theme.warning;
                     }
                     Text {
-                        text: root.connection-label;
-                        font-size: 11.5px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center;
+                        text: root.is-loading ? "Menyinkronkan..." : root.connection-label;
+                        font-size: 12px; font-weight: 500; color: Theme.text-muted; vertical-alignment: center;
                     }
                 }
                 Text {
@@ -2583,8 +2543,7 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text { horizontal-stretch: 0; text: root.wib-clock; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
-                Text { horizontal-stretch: 0; text: "SQLite WAL · Slint 1.19"; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 500; color: Theme.text-faint; vertical-alignment: center; }
-                Text { horizontal-stretch: 0; text: "v2.1.4"; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.accent-strong; vertical-alignment: center; }
+                Text { horizontal-stretch: 0; text: "v2.1.5"; font-family: Theme.font-mono; font-size: 11.5px; font-weight: 600; color: Theme.accent-strong; vertical-alignment: center; }
             }
         }
 
@@ -2661,12 +2620,9 @@ export component AppWindow inherits Window {
 
     // ── Floating Vector Animated Kasi Mascot (Desktop >= 860px) ────────────
     if root.show-desktop-kasi : KasiMascot {
-        property <bool> in-sidebar: root.is-desktop && !root.sidebar-collapsed;
-        align-left: self.in-sidebar;
-        x: self.in-sidebar
-            ? 14px
-            : max(8px, parent.width - self.width - (root.dock-inspector && root.inspector-open ? 328px : 16px));
-        y: max(8px, parent.height - self.height - (root.is-desktop ? 38px : 76px));
+        align-left: true;
+        x: root.sidebar-folded ? 0px : 14px;
+        y: parent.height - self.height - 38px;
         mood: root.kasi-mood;
         show-glasses: root.kasi-show-glasses;
         mouth-open: root.kasi-mouth-open;
@@ -2691,12 +2647,12 @@ export component AppWindow inherits Window {
         paw-right-y: root.kasi-paw-right-y;
         paw-right-rot: root.kasi-paw-right-rot;
         zzz-phase: root.kasi-zzz-phase;
-        roam-offset-x: root.kasi-roam-x * 1px;
+        roam-offset-x: root.sidebar-folded ? 0px : root.kasi-roam-x * 1px;
         treat-active: root.kasi-treat-active;
         treat-kind: root.kasi-treat-kind;
         treat-progress: root.kasi-treat-progress;
         particles: root.kasi-particles;
-        mascot-size: root.is-desktop ? 68px : 56px;
+        mascot-size: root.sidebar-folded ? 44px : 68px;
 
         booped => { root.kasi-booped(); }
         toggle-halo => { root.kasi-toggle-halo(); }
@@ -2718,7 +2674,7 @@ export component AppWindow inherits Window {
         TouchArea {
             width: 100%;
             height: 100%;
-            clicked => { root.inspector-open = false; }
+            clicked => { root.inspector-open = false; root.inspector-closed(); }
         }
 
         RightInspector {
@@ -2776,7 +2732,7 @@ export component AppWindow inherits Window {
             member-options: root.member-options;
             form-error: root.form-error;
 
-            close-requested() => { root.inspector-open = false; }
+            close-requested() => { root.inspector-open = false; root.inspector-closed(); }
             switch-mode(m) => { root.inspector-mode = m; }
             toggle-palette(i) => {
                 Theme.palette-index = i;
@@ -2901,7 +2857,7 @@ export component AppWindow inherits Window {
         results: root.palette-results;
         query-changed(q) => { root.palette-query-changed(q); }
         result-selected(id) => { root.palette-result-selected(id); }
-        dismissed() => { root.palette-open = false; }
+        dismissed() => { root.palette-open = false; root.modal-closed(); }
     }
 
     if root.login-open : AdminLoginDialog {
@@ -2940,7 +2896,7 @@ export component AppWindow inherits Window {
         open: true;
         groups: root.groups;
         group-selected(gid) => { root.group-selected(gid); }
-        dismissed() => { root.group-picker-open = false; }
+        dismissed() => { root.group-picker-open = false; root.modal-closed(); }
     }
 
     if root.mobile-more-open : MobileMoreSheetDialog {
@@ -2970,7 +2926,7 @@ export component AppWindow inherits Window {
             root.toggle-dark-mode();
         }
         open-group-picker() => { root.group-picker-open = true; }
-        dismissed() => { root.mobile-more-open = false; }
+        dismissed() => { root.mobile-more-open = false; root.modal-closed(); }
     }
 
     if root.workspace-gate-open : WorkspaceGateDialog {
@@ -2995,7 +2951,7 @@ export component AppWindow inherits Window {
             root.toggle-dark-mode();
         }
         refresh-groups() => { root.refresh-requested(); }
-        dismissed() => { root.workspace-gate-open = false; }
+        dismissed() => { root.workspace-gate-open = false; root.modal-closed(); }
     }
 
     if root.pin-open : GroupPinDialog {
@@ -3019,7 +2975,7 @@ export component AppWindow inherits Window {
             if (!root.rust-connected) { root.pin-open = false; }
             root.pin-submit(p);
         }
-        dismissed() => { root.pin-open = false; }
+        dismissed() => { root.pin-open = false; root.modal-closed(); }
     }
 
     // ── Bottom-Center Floating Frosted Bulk Dock (Spring Slide-Up) ──────────
@@ -3036,7 +2992,7 @@ export component AppWindow inherits Window {
         y: parent.height - self.height - (root.is-desktop ? 44px : 80px) + (self.dock-entered ? 0px : 24px);
         border-radius: 14px;
         background: Theme.surface.with-alpha(Theme.dark-mode ? 0.92 : 0.96);
-        backdrop-blur: Theme.reduced-motion ? 0px : 6px;
+        backdrop-blur: Theme.blur-enabled ? 6px : 0px;
         border-width: 1px;
         border-color: Theme.accent-border;
         drop-shadow-blur: 14px;
@@ -3060,7 +3016,7 @@ export component AppWindow inherits Window {
                 tint: Theme.accent-strong;
             }
             Text {
-                text: root.bulk-selected-count + " anggota terpilih";
+                text: root.bulk-selected-count + (root.is-desktop ? " anggota terpilih" : " dipilih");
                 font-size: 12.5px;
                 font-weight: 700;
                 color: Theme.text-main;
@@ -3074,7 +3030,7 @@ export component AppWindow inherits Window {
             }
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                height: 32px;
+                height: root.is-desktop ? 32px : 48px;
                 border-radius: 9px;
                 background: bd-cancel-ta.has-hover ? Theme.surface-2 : transparent;
                 animate background { duration: Theme.t-fast; }
@@ -3095,14 +3051,14 @@ export component AppWindow inherits Window {
             }
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                height: 32px;
+                height: root.is-desktop ? 32px : 48px;
                 border-radius: 9px;
                 background: bd-go-ta.has-hover ? Theme.accent-strong : Theme.accent;
                 animate background { duration: Theme.t-fast; }
                 HorizontalLayout {
                     padding-left: 12px; padding-right: 12px;
                     Text {
-                        text: "Catat Iuran Massal";
+                        text: root.is-desktop ? "Catat Iuran Massal" : "Catat Massal";
                         font-size: 12px;
                         font-weight: 700;
                         color: Theme.accent-ink;
@@ -3160,6 +3116,7 @@ export component AppWindow inherits Window {
         dismissed() => {
             root.composer-modal-open = false;
             root.composer-modal-closed();
+            root.modal-closed();
         }
         tab-changed(t) => {
             if (!root.rust-connected) {
@@ -3247,7 +3204,7 @@ export component AppWindow inherits Window {
         nominal-placeholder: root.quickpay-nominal-placeholder;
         presets: root.quickpay-presets;
 
-        dismissed() => { root.quickpay-open = false; }
+        dismissed() => { root.quickpay-open = false; root.modal-closed(); }
         toggle-month(m) => { root.quickpay-toggle-month(m); }
         select-all-overdue() => { root.quickpay-select-all-overdue(); }
         select-single-next() => { root.quickpay-select-single-next(); }
@@ -3279,7 +3236,7 @@ export component AppWindow inherits Window {
         y: parent.height - self.height - (root.is-desktop ? 44px : 80px) + (self.hdock-entered ? 0px : 24px);
         border-radius: 14px;
         background: Theme.surface.with-alpha(Theme.dark-mode ? 0.92 : 0.96);
-        backdrop-blur: Theme.reduced-motion ? 0px : 6px;
+        backdrop-blur: Theme.blur-enabled ? 6px : 0px;
         border-width: 1px;
         border-color: Theme.danger-border;
         drop-shadow-blur: 14px;
@@ -3368,7 +3325,7 @@ export component AppWindow inherits Window {
         filename: root.rec-attachment-name;
         preview-image: root.rec-attachment-image;
         download-requested() => { root.inspector-download-attachment(); }
-        dismissed() => { root.attachment-lightbox-open = false; }
+        dismissed() => { root.attachment-lightbox-open = false; root.modal-closed(); }
     }
 
     // ── Tone-Aware Confirmation Dialog (Topmost Modal Layer) ────────────────

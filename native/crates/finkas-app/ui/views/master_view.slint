@@ -1329,6 +1329,7 @@ export component MasterView inherits VerticalLayout {
                                 input-height: 36px;
                                 leading-text: "Rp";
                                 font-family: Theme.font-mono;
+                                input-type: Theme.privacy-mode ? InputType.password : InputType.text;
                                 placeholder-text: "10000";
                                 text <=> root.monthly-fee-input;
                                 edited(t) => { root.rules-error = ""; }
@@ -1491,6 +1492,7 @@ export component MasterView inherits VerticalLayout {
                             input-height: 36px;
                             leading-text: "Rp";
                             font-family: Theme.font-mono;
+                            input-type: Theme.privacy-mode ? InputType.password : InputType.text;
                             placeholder-text: "10000";
                             text <=> root.monthly-fee-input;
                             edited(t) => { root.rules-error = ""; }

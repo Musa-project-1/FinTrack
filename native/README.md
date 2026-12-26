@@ -1,19 +1,21 @@
 # Finkas native builds
 
-Finkas v2.1.4 runs as a **100% pure Rust + Slint** application (`crates/finkas-app`) backed by the shared pure-Rust domain crate (`crates/finkas-core`). It targets **Windows**, **Linux**, and **Android** with a single process, no WebView/Chromium runtime, and instant startup (~11–60 MB RAM on desktop, including optional Low-RAM Software Mode).
+Finkas v2.1.5 runs as a **100% pure Rust + Slint** application (`crates/finkas-app`) backed by the shared pure-Rust domain crate (`crates/finkas-core`) and precompiled UI crate (`crates/finkas-ui`). It targets **Windows**, **Linux**, and **Android** with a single process, no WebView/Chromium runtime, and instant startup (pure Software Renderer on desktop at ~10–38 MB RAM, no GPU/Skia dependency).
 
 ## Workspace layout
 
 | Path | Purpose |
 | --- | --- |
 | `crates/finkas-core` | Shared pure-Rust domain logic: API proxy, SQLite WAL offline queue, vault, external URL validation, accounting, dues matrix, CSV/HTML exports, attachments, auto-backup, and GitHub updater. |
-| `crates/finkas-app` | Primary **Finkas v2.1.4** GUI (`finkas` desktop binary + `finkas_app` Android `cdylib`) built with Slint 1.19, motion engine, Kasi mascot, and native OS integration. |
+| `crates/finkas-ui` | Precompiled Slint 1.19 UI crate compiled separately from `finkas-app` so Rust-only edits rebuild incrementally in seconds. |
+| `crates/finkas-app` | Primary **Finkas v2.1.5** GUI (`finkas` desktop binary + `finkas_app` Android `cdylib`) built with Slint 1.19, motion engine, Kasi mascot, and native OS integration. |
+| `dev.ps1` | Windows PowerShell shortcut script (`ui`, `ui-check`, `check`, `test`, `run`, `android-dev`, `stats`). |
 | `packaging/windows` | Per-user Unicode NSIS installer script (`finkas.nsi`). |
 | `packaging/linux` | Freedesktop `.desktop` file and `package-linux.sh` (`.deb`, `.rpm`, portable `.tar.gz`). |
 | `packaging/android` | Self-contained Gradle + `NativeActivity` Android project (AGP 8.7.3, `id.finkas.app`, ABI-split release signing). |
 | `releases/` | Release notes published with `v*-native` GitHub tags. |
 
-## Features (`finkas-app` v2.1.4)
+## Features (`finkas-app` v2.1.5)
 
 - **Responsive Desktop & Mobile Layouts:**
   - Desktop (`>= 860px`): Collapsible left sidebar, top bar with `Ctrl+K` Command Palette, main ledger canvas, docked right inspector, system tray icon, and 28px status bar.
@@ -76,10 +78,10 @@ The default API origin is `https://finkas.vercel.app`. Set `FINKAS_API_BASE_URL`
 
 ```powershell
 makensis `
-  "-DVERSION=2.1.4" `
+  "-DVERSION=2.1.5" `
   "-DBINARY=$PWD\native\target\release\finkas.exe" `
   "-DICON=$PWD\native\crates\finkas-app\assets\finkas.ico" `
-  "-DOUTFILE=$PWD\native\target\release\bundle\Finkas_2.1.4_x64-setup.exe" `
+  "-DOUTFILE=$PWD\native\target\release\bundle\Finkas_2.1.5_x64-setup.exe" `
   native\packaging\windows\finkas.nsi
 ```
 
@@ -88,28 +90,28 @@ makensis `
 ```sh
 native/packaging/linux/package-linux.sh \
   native/target/release/finkas \
-  2.1.4 \
+  2.1.5 \
   native/target/release/bundle
 ```
 
 ### Android APK / AAB
 
-Requires JDK 21, Gradle 8.11.1, Android SDK (`platforms;android-36`, `platforms;android-35`, `build-tools;36.0.0`, `ndk;28.2.13676358`), `cargo-ndk`, and 64-bit Rust Android targets `aarch64-linux-android` and `x86_64-linux-android` (Android 8.0 / API 26+):
+Requires JDK 21, Gradle 8.11.1, Android SDK (`platforms;android-36`, `platforms;android-35`, `build-tools;36.0.0`, `ndk;30.0.16248370`), `cargo-ndk`, and 64-bit Rust Android targets `aarch64-linux-android` and `x86_64-linux-android` (Android 8.0 / API 26+):
 
 ```sh
 (cd native && cargo ndk --platform 26 -t arm64-v8a -t x86_64 \
   -o packaging/android/app/src/main/jniLibs \
   build -p finkas-app --lib --release)
-gradle --project-dir native/packaging/android --no-daemon -PfinkasVersion=2.1.4 assembleRelease bundleRelease
+gradle --project-dir native/packaging/android --no-daemon -PfinkasVersion=2.1.5 assembleRelease bundleRelease
 ```
 
 | Artifact | Purpose |
 | --- | --- |
-| `Finkas_2.1.4_android-arm64.apk` | Recommended for Android phones (`arm64-v8a`, compressed ABI-split ~16 MB) |
-| `Finkas_2.1.4_android-x86_64.apk` | Emulator / `x86_64` devices |
-| `Finkas_2.1.4_android.aab` | Google Play Store bundle (`arm64-v8a` + `x86_64`) |
+| `Finkas_2.1.5_android-arm64.apk` | Recommended for Android phones (`arm64-v8a`, compressed ABI-split ~16 MB) |
+| `Finkas_2.1.5_android-x86_64.apk` | Emulator / `x86_64` devices |
+| `Finkas_2.1.5_android.aab` | Google Play Store bundle (`arm64-v8a` + `x86_64`) |
 
-> **Migration notice (`v2.1.2` / `v2.1.3` → `v2.1.4`):** Starting with `v2.1.4`, official Android releases are signed with a permanent release keystore. Users upgrading from earlier debug-signed builds (`v2.1.2`/`v2.1.3`) must **sync all pending offline queue items first**, uninstall the old app, and then install `Finkas_2.1.4_android-arm64.apk` (or `x86_64`).
+> **Upgrade notice (`v2.1.4` → `v2.1.5`):** Official Android releases starting with `v2.1.4` share the same permanent release keystore, so **`v2.1.4` upgrades to `v2.1.5` in-place** without uninstalling. Users still on older debug-signed builds (`v2.1.2`/`v2.1.3`) must **sync all pending offline queue items first**, uninstall the old app, and then install `Finkas_2.1.5_android-arm64.apk` (or `x86_64`).
 
 ## CI releases
 

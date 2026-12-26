@@ -507,6 +507,10 @@ impl KasiEngine {
         }
     }
 
+    pub fn slow_idle(&self, reduced_motion: bool) -> bool {
+        reduced_motion || self.is_sleeping_idle()
+    }
+
     pub fn is_sleeping_idle(&self) -> bool {
         self.mood == KasiMood::Sleepy
             && !self.has_high_freq_motion()
@@ -1128,7 +1132,11 @@ mod tests {
         k.particles[0].active = false;
 
         // Sleepy idle detection
+        k.mood = KasiMood::Idle;
+        assert!(!k.slow_idle(false));
+        assert!(k.slow_idle(true));
         k.mood = KasiMood::Sleepy;
+        assert!(k.slow_idle(false));
         assert!(k.is_sleeping_idle());
 
         k.speech_timer_ms = 500.0;

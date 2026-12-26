@@ -226,6 +226,37 @@ export component AmbientAurora inherits Rectangle {
     }
 }
 
+// ── Conic Spinner Ring (60 FPS on Software & GPU renderers) ───────────────────
+// Uses native @conic-gradient instead of transform-rotation so loading spinners
+// stay fluid even when GPU acceleration is disabled.
+export component ConicSpinnerRing inherits Rectangle {
+    in property <length> ring-size: 16px;
+    in property <length> thickness: 2.5px;
+    in property <angle> spin-angle: 0deg;
+    in property <color> ring-color: Theme.accent;
+    in property <color> mask-color: Theme.surface;
+
+    width: root.ring-size;
+    height: root.ring-size;
+    border-radius: root.ring-size / 2;
+    background: @conic-gradient(
+        from root.spin-angle,
+        transparent 0deg,
+        root.ring-color.with-alpha(0.20) 110deg,
+        root.ring-color 325deg,
+        transparent 360deg
+    );
+
+    Rectangle {
+        x: root.thickness;
+        y: root.thickness;
+        width: max(0px, parent.width - root.thickness * 2);
+        height: max(0px, parent.height - root.thickness * 2);
+        border-radius: self.width / 2;
+        background: root.mask-color;
+    }
+}
+
 // ── Kinetic Card ──────────────────────────────────────────────────────────────
 // Card surface with smooth staggered cascade entrance (cubic-bezier(0.22,1,0.36,1))
 // and tactile border highlight on hover.
@@ -237,6 +268,8 @@ export component KineticCard inherits Rectangle {
     in property <bool> highlighted: false;
     in property <bool> hero-wash: false;
     in property <bool> elevated: false;
+    in property <bool> flat-shadow: false;
+    in property <bool> instant-opacity: false;
     in property <bool> clickable: false;
     in property <int> sweep-nonce: 0;
     callback clicked();
@@ -279,14 +312,14 @@ export component KineticCard inherits Rectangle {
             : (root.hovered && root.hover-glow
                 ? Theme.border-strong.with-alpha(Theme.dark-mode ? 0.65 : 0.75)
                 : Theme.border.with-alpha(Theme.dark-mode ? 0.6 : 0.68)));
-    drop-shadow-blur: (root.hero-wash || root.elevated) ? 14px : 0px;
-    drop-shadow-offset-y: (root.hero-wash || root.elevated) ? 6px : 0px;
-    drop-shadow-color: (root.hero-wash || root.elevated)
-        ? (root.hero-wash ? Theme.hero-shadow : Theme.card-shadow)
+    drop-shadow-blur: (!root.flat-shadow && (root.hero-wash || root.elevated)) ? 14px : 0px;
+    drop-shadow-offset-y: (!root.flat-shadow && (root.hero-wash || root.elevated)) ? 6px : 0px;
+    drop-shadow-color: (!root.flat-shadow && (root.hero-wash || root.elevated))
+        ? (root.hero-wash ? Theme.hero-shadow.transparentize(0.55) : Theme.card-shadow)
         : transparent;
     clip: true;
 
-    opacity: (root.entered || Theme.reduced-motion) ? 1.0 : 0.0;
+    opacity: (root.instant-opacity || root.entered || Theme.reduced-motion) ? 1.0 : 0.0;
     animate opacity {
         duration: Theme.t-enter;
         delay: Theme.reduced-motion ? 0ms : (root.stagger-index * 24ms);
@@ -503,15 +536,24 @@ export component OdoAmount inherits Rectangle {
     background: transparent;
     clip: true;
 
+    // Measure at the requested size before fitting long Rupiah values.
+    measure := Text {
+        visible: false;
+        text: root.privacy ? "" : root.value-text;
+        font-family: root.use-sans ? Theme.font-display : Theme.font-mono;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+    }
+
     // Real formatted value
     Text {
         x: 0px;
         y: Theme.reduced-motion ? 0px : (root.roll-phase * -6px);
         width: parent.width;
         height: parent.height;
-        text: root.value-text;
-        font-family: root.use-sans ? Theme.font-display : Theme.font-mono;
-        font-size: root.font-size;
+        text: measure.text;
+        font-family: measure.font-family;
+        font-size: root.font-size * min(1, self.width / max(1px, measure.preferred-width));
         font-weight: root.font-weight;
         color: root.value-color;
         vertical-alignment: center;
@@ -680,26 +722,48 @@ export component LiquidSaveButton inherits Rectangle {
             padding-left: 16px;
             padding-right: 16px;
 
-            // Spinner arc when saving
+            // Hollow 6-dot orbital comet spinner when saving (Software + GPU 60 FPS)
             if root.is-saving : Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: 16px;
                 height: 16px;
                 background: transparent;
 
-                Path {
-                    width: 16px;
-                    height: 16px;
-                    viewbox-x: 0;
-                    viewbox-y: 0;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    commands: "M12 3 A9 9 0 1 0 21 12";
-                    stroke: root.destructive ? Theme.danger : Theme.accent;
-                    stroke-width: 2.6px;
-                    stroke-line-cap: round;
-                    fill: transparent;
-                    transform-rotation: root.spin-deg * 1deg;
+                Rectangle {
+                    x: 6.5px + 5.5px * cos(root.spin-deg * 1deg);
+                    y: 6.5px + 5.5px * sin(root.spin-deg * 1deg);
+                    width: 3px; height: 3px; border-radius: 1.5px;
+                    background: (root.destructive ? Theme.danger : Theme.accent).with-alpha(1.0);
+                }
+                Rectangle {
+                    x: 6.5px + 5.5px * cos(root.spin-deg * 1deg - 60deg);
+                    y: 6.5px + 5.5px * sin(root.spin-deg * 1deg - 60deg);
+                    width: 3px; height: 3px; border-radius: 1.5px;
+                    background: (root.destructive ? Theme.danger : Theme.accent).with-alpha(0.78);
+                }
+                Rectangle {
+                    x: 6.5px + 5.5px * cos(root.spin-deg * 1deg - 120deg);
+                    y: 6.5px + 5.5px * sin(root.spin-deg * 1deg - 120deg);
+                    width: 3px; height: 3px; border-radius: 1.5px;
+                    background: (root.destructive ? Theme.danger : Theme.accent).with-alpha(0.56);
+                }
+                Rectangle {
+                    x: 6.5px + 5.5px * cos(root.spin-deg * 1deg - 180deg);
+                    y: 6.5px + 5.5px * sin(root.spin-deg * 1deg - 180deg);
+                    width: 3px; height: 3px; border-radius: 1.5px;
+                    background: (root.destructive ? Theme.danger : Theme.accent).with-alpha(0.38);
+                }
+                Rectangle {
+                    x: 6.5px + 5.5px * cos(root.spin-deg * 1deg - 240deg);
+                    y: 6.5px + 5.5px * sin(root.spin-deg * 1deg - 240deg);
+                    width: 3px; height: 3px; border-radius: 1.5px;
+                    background: (root.destructive ? Theme.danger : Theme.accent).with-alpha(0.22);
+                }
+                Rectangle {
+                    x: 6.5px + 5.5px * cos(root.spin-deg * 1deg - 300deg);
+                    y: 6.5px + 5.5px * sin(root.spin-deg * 1deg - 300deg);
+                    width: 3px; height: 3px; border-radius: 1.5px;
+                    background: (root.destructive ? Theme.danger : Theme.accent).with-alpha(0.12);
                 }
             }
 
@@ -808,20 +872,13 @@ export component DownloadRingButton inherits Rectangle {
                 background: transparent;
             }
 
-            // Sweeping arc
-            if root.is-sweeping : Path {
-                width: 18px;
-                height: 18px;
-                viewbox-x: 0;
-                viewbox-y: 0;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                commands: "M12 3 A9 9 0 0 1 21 12";
-                stroke: Theme.income-strong;
-                stroke-width: 2.6px;
-                stroke-line-cap: round;
-                fill: transparent;
-                transform-rotation: root.sweep-deg * 1deg;
+            // Sweeping conic ring (Software + GPU 60 FPS)
+            if root.is-sweeping : ConicSpinnerRing {
+                ring-size: 18px;
+                thickness: 2.4px;
+                spin-angle: root.sweep-deg * 1deg;
+                ring-color: Theme.income-strong;
+                mask-color: dl-ta.has-hover ? Theme.surface-3 : Theme.surface-2;
             }
 
             // Idle download arrow
@@ -1146,7 +1203,7 @@ export component VerifiedMedallionOverlay inherits Rectangle {
         y: (parent.height - self.height) / 2 + ((root.shown && root.entered) ? 0px : 18px);
         border-radius: 22px;
         background: Theme.surface.with-alpha(Theme.dark-mode ? 0.94 : 0.97);
-        backdrop-blur: (root.shown && !Theme.reduced-motion) ? 6px : 0px;
+        backdrop-blur: (root.shown && Theme.blur-enabled) ? 6px : 0px;
         border-width: 1px;
         border-color: Theme.border;
         drop-shadow-blur: 18px;
@@ -1199,36 +1256,15 @@ export component VerifiedMedallionOverlay inherits Rectangle {
                         border-width: 2px;
                         border-color: root.tone-border;
 
-                        // Soft orbit glow halo
-                        Path {
-                            width: 68px;
-                            height: 68px;
-                            viewbox-x: 0;
-                            viewbox-y: 0;
-                            viewbox-width: 24;
-                            viewbox-height: 24;
-                            commands: "M12 2.2 A9.8 9.8 0 0 1 21.8 12";
-                            stroke: root.tone-color.with-alpha(0.24);
-                            stroke-width: 5.6px;
-                            stroke-line-cap: round;
-                            fill: transparent;
-                            transform-rotation: root.spin-deg * 1deg;
-                        }
-
-                        // Crisp 2.8px glowing orbiting arc
-                        Path {
-                            width: 68px;
-                            height: 68px;
-                            viewbox-x: 0;
-                            viewbox-y: 0;
-                            viewbox-width: 24;
-                            viewbox-height: 24;
-                            commands: "M12 2.2 A9.8 9.8 0 0 1 21.8 12";
-                            stroke: root.tone-color;
-                            stroke-width: 2.8px;
-                            stroke-line-cap: round;
-                            fill: transparent;
-                            transform-rotation: root.spin-deg * 1deg;
+                        // Orbiting conic gradient ring (Software + GPU 60 FPS)
+                        ConicSpinnerRing {
+                            x: 2px;
+                            y: 2px;
+                            ring-size: 64px;
+                            thickness: 3.5px;
+                            spin-angle: root.spin-deg * 1deg;
+                            ring-color: root.tone-color;
+                            mask-color: Theme.surface-2;
                         }
                     }
 
@@ -1844,22 +1880,15 @@ export component DownloadActionChip inherits Rectangle {
             tint: root.primary ? Theme.accent-ink : root.icon-tint;
         }
 
-        if root.phase == 1 : Rectangle {
+        if root.phase == 1 : ConicSpinnerRing {
             y: (parent.height - self.height) / 2;
-            width: 14px;
-            height: 14px;
-            background: transparent;
-            Path {
-                width: 14px;
-                height: 14px;
-                viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
-                commands: "M12 3 A9 9 0 1 0 21 12";
-                stroke: root.primary ? Theme.accent-ink : Theme.accent-strong;
-                stroke-width: 2.8px;
-                stroke-line-cap: round;
-                fill: transparent;
-                transform-rotation: root.ring-deg * 1deg;
-            }
+            ring-size: 14px;
+            thickness: 2.2px;
+            spin-angle: root.ring-deg * 1deg;
+            ring-color: root.primary ? Theme.accent-ink : Theme.accent-strong;
+            mask-color: root.primary
+                ? (da-ta.has-hover && root.chip-enabled ? Theme.accent-strong : Theme.accent)
+                : (da-ta.has-hover && root.chip-enabled ? root.hover-bg : (root.idle-bg == transparent ? Theme.surface : root.idle-bg));
         }
 
         if root.phase == 2 : Icon {

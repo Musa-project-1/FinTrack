@@ -8,6 +8,8 @@ pub mod platform;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+#[cfg(target_os = "android")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode};
@@ -58,7 +60,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 #[cfg(not(target_os = "android"))]
 use tray_icon::{Icon as TrayNativeIcon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-slint::include_modules!();
+pub use finkas_ui::*;
 
 fn current_wib_label() -> String {
     let utc = chrono::Utc::now();
@@ -66,44 +68,61 @@ fn current_wib_label() -> String {
     format!("{} WIB", wib.format("%H:%M"))
 }
 
+thread_local! {
+    static WAKE_UI_TIMER: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+}
+
+pub(crate) fn wake_ui_timer_on_main_thread() {
+    let cb = WAKE_UI_TIMER.with(|cell| cell.borrow().clone());
+    if let Some(cb) = cb {
+        cb();
+    }
+}
+
+pub(crate) fn wake_ui_timer_async() {
+    let _ = slint::invoke_from_event_loop(wake_ui_timer_on_main_thread);
+}
+
+#[cfg(target_os = "android")]
+static ANDROID_FOREGROUND: AtomicBool = AtomicBool::new(true);
+#[cfg(target_os = "android")]
+static ANDROID_HEARTBEAT_MISSED: AtomicBool = AtomicBool::new(false);
+
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(app: slint::android::AndroidApp) {
+    use slint::android::android_activity::{MainEvent, PollEvent};
+
     if let Some(dir) = app.internal_data_path() {
         crate::platform::set_android_data_dir(dir);
     }
-    slint::android::init(app).expect("Failed to initialize Slint Android backend");
+    ANDROID_FOREGROUND.store(true, Ordering::SeqCst);
+    ANDROID_HEARTBEAT_MISSED.store(false, Ordering::SeqCst);
+    slint::android::init_with_event_listener(app, |event| {
+        if let PollEvent::Main(main_event) = event {
+            match main_event {
+                MainEvent::GainedFocus | MainEvent::Resume { .. } => {
+                    ANDROID_FOREGROUND.store(true, Ordering::SeqCst);
+                    wake_ui_timer_async();
+                }
+                MainEvent::LostFocus
+                | MainEvent::Pause
+                | MainEvent::Stop
+                | MainEvent::TerminateWindow { .. } => {
+                    ANDROID_FOREGROUND.store(false, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+        }
+    })
+    .expect("Failed to initialize Slint Android backend");
     let _ = run();
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
-    // Select software renderer BEFORE creating the first window when Low-RAM Mode is saved,
-    // preventing OS GPU OpenGL/Skia driver DLLs (~60-140 MB) from ever being loaded into RAM.
-    #[cfg(not(target_os = "android"))]
-    let boot_low_ram = {
-        let prefs_path = crate::platform::app_data_dir().join("preferences.json");
-        let saved = crate::platform::AppPreferences::load_from(&prefs_path);
-        let env_override = std::env::var_os("SLINT_BACKEND")
-            .map(|v| !v.is_empty())
-            .unwrap_or(false);
-        if saved.low_ram_mode && !env_override {
-            slint::BackendSelector::new()
-                .renderer_name("software".into())
-                .select()
-                .is_ok()
-        } else {
-            std::env::var("SLINT_BACKEND")
-                .map(|v| v.to_ascii_lowercase().contains("software"))
-                .unwrap_or(false)
-        }
-    };
-    #[cfg(target_os = "android")]
-    let boot_low_ram = false;
-
     let ui = AppWindow::new()?;
     ui.set_rust_connected(true);
-    let (mut ctrl_inner, rx) = AppController::init().map_err(slint::PlatformError::Other)?;
-    ctrl_inner.boot_low_ram = boot_low_ram;
+    let (ctrl_inner, rx) = AppController::init().map_err(slint::PlatformError::Other)?;
     let ctrl: SharedController = Rc::new(RefCell::new(ctrl_inner));
     let anim_timer = Rc::new(Timer::default());
     let wake_anim_timer = {
@@ -111,21 +130,28 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ctrl_w = ctrl.clone();
         move || {
             if let Some(t) = timer_w.upgrade() {
-                if t.interval() > Duration::from_millis(16) {
+                if !t.running() || t.interval() > Duration::from_millis(16) {
                     if let Ok(mut c) = ctrl_w.try_borrow_mut() {
                         c.last_frame = Instant::now();
                     }
                     t.set_interval(Duration::from_millis(16));
+                    if !t.running() {
+                        t.restart();
+                    }
                 }
             }
         }
     };
+    WAKE_UI_TIMER.with(|cell| {
+        *cell.borrow_mut() = Some(Rc::new(wake_anim_timer.clone()));
+    });
 
     // Bind persistent VecModels once so zero ModelRc allocations occur per frame.
     {
         let c = ctrl.borrow();
         ui.set_toasts(ModelRc::from(c.toasts_model.clone()));
         ui.set_kasi_particles(ModelRc::from(c.kasi_particles_model.clone()));
+        ui.set_dues_rows(ModelRc::from(c.dues_rows_model.clone()));
     }
 
     // Restore clamped window geometry from persisted preferences and fit to active monitor (desktop only).
@@ -224,9 +250,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl_ev = ctrl.clone();
         let ui_ev = ui.as_weak();
+        let wake_ev = wake_anim_timer.clone();
         let _ = ui.window().on_winit_window_event(move |_win, event| {
             match event {
                 winit::event::WindowEvent::Focused(focused) => {
+                    if *focused {
+                        wake_ev();
+                    }
                     if let Some(ui) = ui_ev.upgrade() {
                         let changed = {
                             let mut c = ctrl_ev.borrow_mut();
@@ -256,9 +286,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Optional non-fatal desktop system tray icon.
+    // Optional non-fatal desktop system tray icon (event-driven wakeups so anim_timer can stop when idle).
     #[cfg(not(target_os = "android"))]
-    let tray_state: Option<(TrayIcon, MenuId, MenuId, MenuId)> = (|| {
+    let tray_state: Option<(
+        TrayIcon,
+        MenuId,
+        MenuId,
+        MenuId,
+        std::sync::mpsc::Receiver<TrayIconEvent>,
+        std::sync::mpsc::Receiver<MenuEvent>,
+    )> = (|| {
         let menu = Menu::new();
         let open_item = MenuItem::new("Buka Finkas", true, None);
         let privacy_item = MenuItem::new("Mode Privasi", true, None);
@@ -277,7 +314,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
             .with_icon(icon)
             .build()
             .ok()?;
-        Some((tray, open_id, privacy_id, quit_id))
+        let (tray_tx, tray_rx) = std::sync::mpsc::channel();
+        TrayIconEvent::set_event_handler(Some(move |ev| {
+            let _ = tray_tx.send(ev);
+            wake_ui_timer_async();
+        }));
+        let (menu_tx, menu_rx) = std::sync::mpsc::channel();
+        let menu_tx = std::sync::Mutex::new(menu_tx);
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |ev| {
+            if let Ok(tx) = menu_tx.lock() {
+                let _ = tx.send(ev);
+            }
+            wake_ui_timer_async();
+        })));
+        Some((tray, open_id, privacy_id, quit_id, tray_rx, menu_rx))
     })();
 
     ui.set_wib_clock(current_wib_label().into());
@@ -483,6 +533,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_toggle_reduced_motion(move || {
             if let Some(ui) = ui_w.upgrade() {
                 let mut c = ctrl.borrow_mut();
@@ -490,6 +541,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 c.save_prefs();
                 ui.global::<Theme>()
                     .set_reduced_motion(c.prefs.reduced_motion);
+                if !c.prefs.reduced_motion {
+                    drop(c);
+                    wake();
+                }
             }
         });
     }
@@ -608,8 +663,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 if !c.can_write() {
                     return;
                 }
-                c.bulk_selection.toggle(mid.as_str());
-                c.refresh_dues_ui(&ui);
+                c.toggle_dues_row_check(&ui, mid.as_str());
             }
         });
     }
@@ -1257,64 +1311,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
-        ui.on_toggle_low_ram_mode(move || {
+        ui.on_inspector_closed(move || {
             if let Some(ui) = ui_w.upgrade() {
-                let mut c = ctrl.borrow_mut();
-                c.prefs.low_ram_mode = !c.prefs.low_ram_mode;
-                let enabled = c.prefs.low_ram_mode;
-                let needs_restart = enabled != c.boot_low_ram;
-                c.save_prefs();
-                ui.set_low_ram_mode(enabled);
-                ui.set_low_ram_restart_needed(needs_restart);
-                if needs_restart {
-                    let msg = if enabled {
-                        "Mode Hemat RAM disimpan — klik Mulai Ulang Sekarang untuk menerapkan."
-                    } else {
-                        "Akselerasi GPU 60 FPS disimpan — klik Mulai Ulang Sekarang untuk menerapkan."
-                    };
-                    c.push_toast(&ui, 0, "Perlu Mulai Ulang", msg, "");
-                }
-            }
-        });
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let ctrl = ctrl.clone();
-        let ui_w = ui.as_weak();
-        ui.on_restart_app_requested(move || {
-            if let Some(ui) = ui_w.upgrade() {
-                let is_maximized = ui
-                    .window()
-                    .with_winit_window(|w| w.is_maximized())
-                    .unwrap_or(false);
-                let mut c = ctrl.borrow_mut();
-                c.prefs.window_maximized = is_maximized;
-                if !is_maximized {
-                    let sf = ui.window().scale_factor().max(0.5);
-                    let phys = ui.window().size();
-                    let lw = (phys.width as f32 / sf).round() as u32;
-                    let lh = (phys.height as f32 / sf).round() as u32;
-                    let (cw, ch) = clamp_window_size(lw, lh);
-                    c.prefs.window_width = cw;
-                    c.prefs.window_height = ch;
-                }
-                c.save_prefs();
-            }
-            let spawned = std::env::current_exe().ok().and_then(|exe| {
-                let mut cmd = std::process::Command::new(exe);
-                cmd.env_remove("SLINT_BACKEND");
-                cmd.spawn().ok()
-            });
-            if spawned.is_some() {
-                let _ = slint::quit_event_loop();
-            } else if let Some(ui) = ui_w.upgrade() {
-                ctrl.borrow_mut().push_toast(
-                    &ui,
-                    3,
-                    "Gagal Mulai Ulang",
-                    "Tutup lalu buka kembali Finkas secara manual untuk menerapkan perubahan.",
-                    "",
-                );
+                ctrl.borrow_mut().clear_attachment_preview(&ui);
             }
         });
     }
@@ -1792,7 +1791,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
+        let wake = wake_anim_timer.clone();
         ui.on_login_google_cancelled(move || {
+            wake();
             if let Some(ui) = ui_w.upgrade() {
                 handle_cancel_google_login(&ctrl, &ui);
             }
@@ -1830,10 +1831,20 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
     {
         let ctrl = ctrl.clone();
+        let wake = wake_anim_timer.clone();
         ui.on_confirm_dismissed(move || {
-            let mut c = ctrl.borrow_mut();
-            c.pending_delete_trx_id.clear();
-            c.pending_confirm = PendingConfirm::None;
+            {
+                let mut c = ctrl.borrow_mut();
+                c.pending_delete_trx_id.clear();
+                c.pending_confirm = PendingConfirm::None;
+            }
+            wake();
+        });
+    }
+    {
+        let wake = wake_anim_timer.clone();
+        ui.on_modal_closed(move || {
+            wake();
         });
     }
     {
@@ -1848,29 +1859,41 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     wake();
                 } else if ui.get_confirm_open() {
                     ui.set_confirm_open(false);
-                    let mut c = ctrl.borrow_mut();
-                    c.pending_delete_trx_id.clear();
-                    c.pending_confirm = PendingConfirm::None;
+                    {
+                        let mut c = ctrl.borrow_mut();
+                        c.pending_delete_trx_id.clear();
+                        c.pending_confirm = PendingConfirm::None;
+                    }
+                    wake();
                 } else if ui.get_attachment_lightbox_open() {
                     ui.set_attachment_lightbox_open(false);
+                    wake();
                 } else if ui.get_quickpay_open() {
                     ui.set_quickpay_open(false);
+                    wake();
                 } else if ui.get_composer_modal_open() {
                     ui.set_composer_modal_open(false);
                     ctrl.borrow_mut().pending_clear_bulk_on_save = false;
+                    wake();
                 } else if ui.get_palette_open() {
                     ui.set_palette_open(false);
+                    wake();
                 } else if ui.get_login_open() {
                     ui.set_login_open(false);
                     handle_cancel_google_login(&ctrl, &ui);
+                    wake();
                 } else if ui.get_pin_open() {
                     ui.set_pin_open(false);
+                    wake();
                 } else if ui.get_group_picker_open() {
                     ui.set_group_picker_open(false);
+                    wake();
                 } else if ui.get_mobile_more_open() {
                     ui.set_mobile_more_open(false);
+                    wake();
                 } else if ui.get_workspace_gate_open() {
                     ui.set_workspace_gate_open(false);
+                    wake();
                 } else if ui.get_inspector_open() && ui.get_inspector_mode() != "theme" {
                     let is_admin_desk =
                         ui.get_is_desktop() && ctrl.borrow().is_effective_admin();
@@ -2008,7 +2031,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
-        ui.on_pointer_moved(move |mx, my, w, h| {
+        ui.on_pointer_moved(move |mx, my, _w, h| {
             let Some(ui) = ui_w.upgrade() else {
                 return;
             };
@@ -2039,12 +2062,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
             c.last_pointer_instant = Some(now);
             c.last_pointer_x = mx;
             c.last_pointer_y = my;
-            let kasi_cx = if ui.get_is_desktop() && !ui.get_sidebar_collapsed() {
-                112.0
+            let (kasi_cx, kasi_cy) = if ui.get_sidebar_folded() {
+                (30.0, h - 62.0)
             } else {
-                (w - 320.0).max(80.0) + c.kasi.roam_x
+                (48.0 + (8.0 + c.kasi.roam_x).max(0.0), h - 74.0)
             };
-            let kasi_cy = h - 72.0;
             c.kasi.set_pupil_toward(mx, my, kasi_cx, kasi_cy);
             c.sync_kasi_pupils_to_ui(&ui);
         });
@@ -2072,8 +2094,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
             // Poll optional desktop system tray events without blocking or failing.
             #[cfg(not(target_os = "android"))]
-            if let Some((_, ref open_id, ref privacy_id, ref quit_id)) = tray_state {
-                while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+            if let Some((_, ref open_id, ref privacy_id, ref quit_id, ref tray_rx, ref menu_rx)) = tray_state {
+                while let Ok(ev) = tray_rx.try_recv() {
                     if matches!(ev, TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. }) {
                         let _ = ui.window().with_winit_window(|win| {
                             win.set_visible(true);
@@ -2081,7 +2103,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         });
                     }
                 }
-                while let Ok(ev) = MenuEvent::receiver().try_recv() {
+                while let Ok(ev) = menu_rx.try_recv() {
                     if ev.id == *open_id {
                         let _ = ui.window().with_winit_window(|win| {
                             win.set_visible(true);
@@ -2241,7 +2263,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 c.sync_toasts();
             }
 
-            // Living Kasi mascot sync (60 FPS interactive, smooth 24 FPS awake idle, 10 FPS sleepy Zzz, paused behind modals)
+            // Kasi runs at 60 FPS during interaction and pauses behind modals.
             let modal_overlay_open = ui.get_workspace_gate_open()
                 || ui.get_composer_modal_open()
                 || ui.get_quickpay_open()
@@ -2252,6 +2274,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 || ui.get_attachment_lightbox_open()
                 || ui.get_group_picker_open()
                 || ui.get_mobile_more_open();
+            let kasi_mounted = c.kasi.visible && ui.get_is_desktop();
             if !c.kasi.visible {
                 c.kasi_accum_ms = 0.0;
                 kasi_was_animating = false;
@@ -2259,6 +2282,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     ui.set_kasi_visible(false);
                 }
                 c.kasi_ui_cache.visible = false;
+            } else if !kasi_mounted {
+                c.kasi_accum_ms = 0.0;
+                kasi_was_animating = false;
             } else if !modal_overlay_open {
                 let kasi_active = c.kasi.has_active_animation()
                     || c.kasi_particles_had_active
@@ -2269,20 +2295,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     c.sync_kasi_to_ui(&ui, &pose);
                     c.sync_kasi_particles();
                     kasi_was_animating = c.kasi.has_active_animation() || c.kasi_particles_had_active;
-                } else if c.kasi.is_sleeping_idle() {
-                    kasi_was_animating = false;
-                    c.kasi_accum_ms += wall_dt_ms;
-                    if c.kasi_accum_ms >= 100.0 {
-                        let step = c.kasi_accum_ms;
-                        c.kasi_accum_ms = 0.0;
-                        let pose = c.kasi.tick(step, reduced);
-                        c.sync_kasi_to_ui(&ui, &pose);
-                        c.sync_kasi_particles();
-                    }
                 } else {
                     kasi_was_animating = false;
                     c.kasi_accum_ms += wall_dt_ms;
-                    if c.kasi_accum_ms >= 42.0 {
+                    let idle_ms = if c.kasi.slow_idle(reduced) { 100.0 } else { 42.0 };
+                    if c.kasi_accum_ms >= idle_ms {
                         let step = c.kasi_accum_ms;
                         c.kasi_accum_ms = 0.0;
                         let pose = c.kasi.tick(step, reduced);
@@ -2292,13 +2309,22 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 }
             }
 
-            // Adaptive timer interval: 16ms (60 FPS) when actively animating,
-            // 42ms (24 FPS) for living Kasi breathing/blinking, 100ms when sleeping/modal/hidden.
+            // Adaptive timer interval: 16ms when actively animating, 42ms for awake Kasi idle,
+            // 100ms for sleepy desktop Kasi, and stopped (0 wakeups/sec) otherwise.
+            #[cfg(target_os = "android")]
+            if ANDROID_FOREGROUND.load(Ordering::SeqCst)
+                && ANDROID_HEARTBEAT_MISSED.swap(false, Ordering::SeqCst)
+            {
+                drop(c);
+                spawn_heartbeat(&ctrl, &ui);
+                c = ctrl.borrow_mut();
+            }
             let kpi_active = c.saldo_roll.active || c.masuk_roll.active || c.keluar_roll.active;
-            let kasi_needs_fast = c.kasi.visible
+            let kasi_needs_fast = kasi_mounted
                 && !modal_overlay_open
                 && (c.kasi.has_active_animation() || c.kasi_particles_had_active || kasi_was_animating);
-            let kasi_awake_idle = c.kasi.visible && !modal_overlay_open && !c.kasi.is_sleeping_idle();
+            let kasi_awake_idle = kasi_mounted && !modal_overlay_open && !c.kasi.slow_idle(reduced);
+            let kasi_slow_idle = kasi_mounted && !modal_overlay_open && !reduced && c.kasi.slow_idle(reduced);
             let needs_fast = received_event
                 || c.splash_active
                 || kpi_active
@@ -2308,16 +2334,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 || is_loading
                 || kasi_needs_fast;
             was_fast_tick = needs_fast;
-            let desired = if needs_fast {
-                Duration::from_millis(16)
-            } else if kasi_awake_idle {
-                Duration::from_millis(42)
-            } else {
-                Duration::from_millis(100)
-            };
             if let Some(t) = anim_timer_w.upgrade() {
-                if t.interval() != desired {
-                    t.set_interval(desired);
+                if needs_fast {
+                    if t.interval() != Duration::from_millis(16) {
+                        t.set_interval(Duration::from_millis(16));
+                    }
+                } else if kasi_awake_idle {
+                    if t.interval() != Duration::from_millis(42) {
+                        t.set_interval(Duration::from_millis(42));
+                    }
+                } else if kasi_slow_idle {
+                    if t.interval() != Duration::from_millis(100) {
+                        t.set_interval(Duration::from_millis(100));
+                    }
+                } else {
+                    t.stop();
                 }
             }
         });
@@ -2334,12 +2365,17 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Periodic live-sync heartbeat every 35s
+    // Periodic live-sync heartbeat every 35s (paused automatically in Android background)
     let heartbeat_timer = Timer::default();
     {
         let ctrl = ctrl.clone();
         let ui_w = ui.as_weak();
         heartbeat_timer.start(TimerMode::Repeated, Duration::from_secs(35), move || {
+            #[cfg(target_os = "android")]
+            if !ANDROID_FOREGROUND.load(Ordering::SeqCst) {
+                ANDROID_HEARTBEAT_MISSED.store(true, Ordering::SeqCst);
+                return;
+            }
             if let Some(ui) = ui_w.upgrade() {
                 spawn_heartbeat(&ctrl, &ui);
             }
@@ -2349,5 +2385,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // Kick off initial groups fetch + GitHub release check
     spawn_boot(&ctrl);
 
-    ui.run()
+    let res = ui.run();
+    #[cfg(not(target_os = "android"))]
+    {
+        TrayIconEvent::set_event_handler::<fn(TrayIconEvent)>(None);
+        MenuEvent::set_event_handler(None);
+    }
+    WAKE_UI_TIMER.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+    res
 }

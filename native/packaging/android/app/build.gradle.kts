@@ -4,7 +4,7 @@ plugins {
     id("com.android.application")
 }
 
-val finkasVersion: String = (project.findProperty("finkasVersion") as String?)?.takeIf { it.isNotBlank() } ?: "2.1.4"
+val finkasVersion: String = (project.findProperty("finkasVersion") as String?)?.takeIf { it.isNotBlank() } ?: "2.1.5"
 
 val enableAbiSplits: Boolean = (project.findProperty("finkasAbiSplits") as String?)
     ?.trim()
@@ -21,7 +21,7 @@ val computedVersionBase: Long = run {
     val coreVersion = finkasVersion.substringBefore("-")
     val parts = coreVersion.split(".")
     if (parts.size != 3 || parts.any { it.isEmpty() || !it.all { ch -> ch.isDigit() } }) {
-        error("Invalid finkasVersion '$finkasVersion': expected semver major.minor.patch (e.g. 2.1.4)")
+        error("Invalid finkasVersion '$finkasVersion': expected semver major.minor.patch (e.g. 2.1.5)")
     }
     val major = parts[0].toLong()
     val minor = parts[1].toLong()

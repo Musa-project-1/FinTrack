@@ -115,6 +115,18 @@ pub struct DuesLedger {
 }
 
 impl DuesLedger {
+    /// Total credited dues and percentage of the amount owed for this ledger's year.
+    pub fn collection_progress(&self) -> (i64, i64) {
+        let expected: i64 = self.members.iter().map(|m| m.expected_total).sum();
+        let paid: i64 = self.members.iter().map(|m| m.paid_total).sum();
+        let compliance_pct = if expected > 0 {
+            ((100.0 * paid as f64) / expected as f64).round() as i64
+        } else {
+            0
+        };
+        (paid, compliance_pct)
+    }
+
     /// Compute the amount-based dues ledger matching `src/svelte/core/dues.ts:createDuesLedger`.
     pub fn compute(
         state: &LedgerState,

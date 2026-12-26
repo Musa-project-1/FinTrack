@@ -381,7 +381,7 @@ export component TransactionComposerModal inherits Rectangle {
         y: max(16px, (parent.height - self.height) / 2) + ((root.open && root.entered) ? 0px : 16px);
         border-radius: 20px;
         background: Theme.surface.with-alpha(Theme.dark-mode ? 0.94 : 0.97);
-        backdrop-blur: (root.open && !Theme.reduced-motion) ? 6px : 0px;
+        backdrop-blur: (root.open && Theme.blur-enabled) ? 6px : 0px;
         border-width: 1px;
         border-color: root.shake-step > 0 ? Theme.danger-border : Theme.border;
         drop-shadow-blur: 16px;
@@ -586,7 +586,7 @@ export component TransactionComposerModal inherits Rectangle {
                             color: Theme.text-main;
                         }
                         Text {
-                            text: root.active-month-name + " " + root.form-tahun + " · " + root.nominal-formatted + " / anggota";
+                            text: root.active-month-name + " " + root.form-tahun + " · " + (Theme.privacy-mode ? "Rp ••••••" : root.nominal-formatted) + " / anggota";
                             font-size: 11.5px;
                             font-weight: 500;
                             color: Theme.text-muted;
@@ -841,7 +841,9 @@ export component TransactionComposerModal inherits Rectangle {
                                             padding-left: 8px;
                                             padding-right: 8px;
                                             Text {
-                                                text: cm.status-label;
+                                                text: Theme.privacy-mode && (cm.status-kind == 1 || (cm.status-kind == 0 && cm.arrears-raw > 0))
+                                                    ? (cm.status-kind == 1 ? "Sisa Rp •••" : "Rp •••")
+                                                    : cm.status-label;
                                                 font-family: Theme.font-mono;
                                                 font-size: 10.5px;
                                                 font-weight: 600;
@@ -1058,6 +1060,7 @@ export component TransactionComposerModal inherits Rectangle {
                                 leading-text: "Rp";
                                 font-family: Theme.font-mono;
                                 font-size: 14.5px;
+                                input-type: Theme.privacy-mode ? InputType.password : InputType.text;
                                 text <=> root.form-nominal;
                                 placeholder-text: "10000";
                                 edited(v) => { root.nominal-changed(v); }
@@ -1256,7 +1259,7 @@ export component TransactionComposerModal inherits Rectangle {
                                 }
                                 ReviewRow {
                                     label: "Nominal per anggota";
-                                    value: root.nominal-formatted;
+                                    value: Theme.privacy-mode ? "Rp ••••••" : root.nominal-formatted;
                                     mono: true;
                                 }
                                 ReviewRow {
@@ -1312,7 +1315,7 @@ export component TransactionComposerModal inherits Rectangle {
                                     alignment: center;
                                     spacing: 2px;
                                     Text {
-                                        text: root.selected-count + " anggota × " + root.nominal-formatted;
+                                        text: root.selected-count + " anggota × " + (Theme.privacy-mode ? "Rp ••••••" : root.nominal-formatted);
                                         font-family: Theme.font-mono;
                                         font-size: 12.5px;
                                         font-weight: 700;
@@ -1338,7 +1341,7 @@ export component TransactionComposerModal inherits Rectangle {
                                         horizontal-alignment: right;
                                     }
                                     Text {
-                                        text: "+ " + root.total-preview-text;
+                                        text: Theme.privacy-mode ? "Rp ••••••" : ("+ " + root.total-preview-text);
                                         font-family: Theme.font-mono;
                                         font-size: 16px;
                                         font-weight: 700;
@@ -1572,6 +1575,7 @@ export component TransactionComposerModal inherits Rectangle {
                                 leading-text: "Rp";
                                 font-family: Theme.font-mono;
                                 font-size: 14.5px;
+                                input-type: Theme.privacy-mode ? InputType.password : InputType.text;
                                 text <=> root.form-nominal;
                                 placeholder-text: "0";
                                 edited(v) => { root.nominal-changed(v); }
@@ -1782,7 +1786,7 @@ export component TransactionComposerModal inherits Rectangle {
                                     alignment: center;
                                     spacing: 2px;
                                     Text {
-                                        text: "Nominal: " + root.nominal-formatted;
+                                        text: "Nominal: " + (Theme.privacy-mode ? "Rp ••••••" : root.nominal-formatted);
                                         font-family: Theme.font-mono;
                                         font-size: 12.5px;
                                         font-weight: 700;
@@ -1808,7 +1812,7 @@ export component TransactionComposerModal inherits Rectangle {
                                         horizontal-alignment: right;
                                     }
                                     Text {
-                                        text: (root.form-is-income ? "+ " : "− ") + root.nominal-formatted;
+                                        text: Theme.privacy-mode ? "Rp ••••••" : ((root.form-is-income ? "+ " : "− ") + root.nominal-formatted);
                                         font-family: Theme.font-mono;
                                         font-size: 16px;
                                         font-weight: 700;
@@ -1963,6 +1967,7 @@ export component TransactionComposerModal inherits Rectangle {
                                 leading-text: "Rp";
                                 font-family: Theme.font-mono;
                                 font-size: 14.5px;
+                                input-type: Theme.privacy-mode ? InputType.password : InputType.text;
                                 text <=> root.form-nominal;
                                 placeholder-text: "0";
                                 edited(v) => { root.nominal-changed(v); }
@@ -1986,7 +1991,7 @@ export component TransactionComposerModal inherits Rectangle {
                                 color: Theme.text-main;
                             }
                             Text {
-                                text: (root.form-is-income ? "Pemasukan (+)" : "Pengeluaran (−)") + " · " + root.nominal-formatted;
+                                text: (root.form-is-income ? "Pemasukan (+)" : "Pengeluaran (−)") + " · " + (Theme.privacy-mode ? "Rp ••••••" : root.nominal-formatted);
                                 font-size: 11.5px;
                                 font-weight: 500;
                                 color: Theme.text-muted;
@@ -2372,22 +2377,24 @@ export component TransactionComposerModal inherits Rectangle {
                                 }
                                 ReviewRow {
                                     label: "Nominal sebelumnya";
-                                    value: root.edit-orig-nominal-text;
+                                    value: Theme.privacy-mode ? "Rp ••••••" : root.edit-orig-nominal-text;
                                     mono: true;
                                 }
                                 ReviewRow {
                                     label: "Nominal baru";
-                                    value: (root.form-is-income ? "+ " : "− ") + root.nominal-formatted;
+                                    value: Theme.privacy-mode ? "Rp ••••••" : ((root.form-is-income ? "+ " : "− ") + root.nominal-formatted);
                                     mono: true;
                                     value-color: root.form-is-income ? Theme.income-strong : Theme.outflow-strong;
                                 }
                                 ReviewRow {
                                     label: "Selisih saldo";
-                                    value: root.edit-delta-text;
+                                    value: Theme.privacy-mode ? "••••••" : root.edit-delta-text;
                                     mono: true;
-                                    value-color: root.edit-delta-sign > 0
-                                        ? Theme.income-strong
-                                        : (root.edit-delta-sign < 0 ? Theme.outflow-strong : Theme.text-muted);
+                                    value-color: Theme.privacy-mode
+                                        ? Theme.text-muted
+                                        : (root.edit-delta-sign > 0
+                                            ? Theme.income-strong
+                                            : (root.edit-delta-sign < 0 ? Theme.outflow-strong : Theme.text-muted));
                                     show-divider: false;
                                 }
                             }
@@ -2412,7 +2419,7 @@ export component TransactionComposerModal inherits Rectangle {
                                     alignment: center;
                                     spacing: 2px;
                                     Text {
-                                        text: root.edit-orig-nominal-text + "  →  " + (root.form-is-income ? "+ " : "− ") + root.nominal-formatted;
+                                        text: Theme.privacy-mode ? "Rp ••••••  →  Rp ••••••" : (root.edit-orig-nominal-text + "  →  " + (root.form-is-income ? "+ " : "− ") + root.nominal-formatted);
                                         font-family: Theme.font-mono;
                                         font-size: 12px;
                                         font-weight: 700;
@@ -2439,11 +2446,13 @@ export component TransactionComposerModal inherits Rectangle {
                                         horizontal-alignment: right;
                                     }
                                     Text {
-                                        text: root.edit-delta-text;
+                                        text: Theme.privacy-mode ? "••••••" : root.edit-delta-text;
                                         font-family: Theme.font-mono;
                                         font-size: 15px;
                                         font-weight: 700;
-                                        color: root.edit-delta-sign > 0 ? Theme.income-strong : (root.edit-delta-sign < 0 ? Theme.text-main : Theme.text-muted);
+                                        color: Theme.privacy-mode
+                                            ? Theme.text-muted
+                                            : (root.edit-delta-sign > 0 ? Theme.income-strong : (root.edit-delta-sign < 0 ? Theme.text-main : Theme.text-muted));
                                         horizontal-alignment: right;
                                     }
                                 }
@@ -2512,8 +2521,8 @@ export component TransactionComposerModal inherits Rectangle {
                 if root.current-step == 2 : Text {
                     horizontal-stretch: 1;
                     text: root.is-iuran
-                        ? (root.selected-count + " dipilih · " + root.total-preview-text)
-                        : ((root.form-is-income ? "+ " : "− ") + root.nominal-formatted);
+                        ? (root.selected-count + " dipilih · " + (Theme.privacy-mode ? "Rp ••••••" : root.total-preview-text))
+                        : (Theme.privacy-mode ? "Rp ••••••" : ((root.form-is-income ? "+ " : "− ") + root.nominal-formatted));
                     font-family: Theme.font-mono;
                     font-size: 12px;
                     font-weight: 700;
@@ -2690,7 +2699,7 @@ export component QuickPayRapelModal inherits Rectangle {
         y: max(16px, (parent.height - self.height) / 2) + ((root.open && root.entered) ? 0px : 16px);
         border-radius: 20px;
         background: Theme.surface.with-alpha(Theme.dark-mode ? 0.94 : 0.97);
-        backdrop-blur: (root.open && !Theme.reduced-motion) ? 6px : 0px;
+        backdrop-blur: (root.open && Theme.blur-enabled) ? 6px : 0px;
         border-width: 1px;
         border-color: root.shake-step > 0 ? Theme.danger-border : Theme.border;
         drop-shadow-blur: 16px;
@@ -2837,7 +2846,7 @@ export component QuickPayRapelModal inherits Rectangle {
                                     overflow: elide;
                                 }
                                 Text {
-                                    text: "Tunggakan " + root.year + ": " + root.arrears-text;
+                                    text: "Tunggakan " + root.year + ": " + (Theme.privacy-mode ? "Rp ••••••" : root.arrears-text);
                                     font-family: Theme.font-mono;
                                     font-size: 11px;
                                     font-weight: 500;
@@ -2989,7 +2998,7 @@ export component QuickPayRapelModal inherits Rectangle {
                                         vertical-alignment: center;
                                     }
                                     Text {
-                                        text: "Sisa " + root.months[0].remaining-text;
+                                        text: "Sisa " + (Theme.privacy-mode ? "Rp •••" : root.months[0].remaining-text);
                                         font-family: Theme.font-mono;
                                         font-size: 11.5px;
                                         font-weight: 600;
@@ -3043,7 +3052,7 @@ export component QuickPayRapelModal inherits Rectangle {
                                             }
                                         }
                                         Text {
-                                            text: root.months[col].remaining-text;
+                                            text: Theme.privacy-mode ? "Rp •••" : root.months[col].remaining-text;
                                             font-family: Theme.font-mono;
                                             font-size: 10.5px;
                                             font-weight: 500;
@@ -3102,7 +3111,7 @@ export component QuickPayRapelModal inherits Rectangle {
                                                     }
                                                 }
                                                 Text {
-                                                    text: root.months[qp-cell.idx].remaining-text;
+                                                    text: Theme.privacy-mode ? "Rp •••" : root.months[qp-cell.idx].remaining-text;
                                                     font-family: Theme.font-mono;
                                                     font-size: 10.5px;
                                                     font-weight: 500;
@@ -3141,7 +3150,7 @@ export component QuickPayRapelModal inherits Rectangle {
                                 vertical-alignment: center;
                             }
 
-                            if !root.is-rapel && root.presets.length > 0 : HorizontalLayout {
+                            if !root.is-rapel && !Theme.privacy-mode && root.presets.length > 0 : HorizontalLayout {
                                 spacing: 5px;
                                 for qn in root.presets : Rectangle {
                                     height: 23px;
@@ -3187,9 +3196,10 @@ export component QuickPayRapelModal inherits Rectangle {
                             leading-text: "Rp";
                             font-family: Theme.font-mono;
                             font-size: 14.5px;
+                            input-type: Theme.privacy-mode ? InputType.password : InputType.text;
                             enabled: !root.is-rapel;
                             text <=> root.nominal;
-                            placeholder-text: root.nominal-placeholder != "" ? root.nominal-placeholder : "10000";
+                            placeholder-text: Theme.privacy-mode ? "••••••" : (root.nominal-placeholder != "" ? root.nominal-placeholder : "10000");
                             edited(v) => { root.nominal-changed(v); }
                         }
                     }
@@ -3260,7 +3270,13 @@ export component QuickPayRapelModal inherits Rectangle {
                                         ? "Pilih minimal 1 bulan"
                                         : (root.is-rapel
                                             ? "Akan Lunas (" + root.selected-count + " bulan)"
-                                            : (root.single-hint != "" ? root.single-hint : "Akan Lunas / Terbayar"));
+                                            : (root.single-hint != ""
+                                                ? (Theme.privacy-mode && root.single-status == 2
+                                                    ? "Melebihi sisa tagihan"
+                                                    : (Theme.privacy-mode && root.single-status == 1
+                                                        ? "Bayar sebagian"
+                                                        : root.single-hint))
+                                                : "Akan Lunas / Terbayar"));
                                     font-size: 12.5px;
                                     font-weight: 700;
                                     color: qp-callout.callout-fg;
@@ -3287,7 +3303,7 @@ export component QuickPayRapelModal inherits Rectangle {
                                     horizontal-alignment: right;
                                 }
                                 Text {
-                                    text: "+ " + root.total-text;
+                                    text: Theme.privacy-mode ? "Rp ••••••" : ("+ " + root.total-text);
                                     font-family: Theme.font-mono;
                                     font-size: 15.5px;
                                     font-weight: 700;

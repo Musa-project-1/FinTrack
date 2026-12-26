@@ -1,0 +1,12 @@
+[package]
+name = "finkas-ui"
+version = "2.1.5"
+edition.workspace = true
+license = "MIT"
+description = "Finkas Native — Precompiled Slint UI module crate for fast incremental builds"
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["compat-1-2", "std"] }
+
+[build-dependencies]
+slint-build = "1.19"

@@ -11,6 +11,14 @@ import * as dashboardComponents from '../../src/svelte/components';
 import { registerOnboardingComponents } from '../../src/svelte/onboarding/mount';
 import * as onboardingComponents from '../../src/svelte/onboarding/components';
 
+// jsdom 27 exposes these fixture globals as getter-only properties.
+for (const key of ['document', 'sessionStorage', 'navigator'] as const) {
+  Object.defineProperty(globalThis, key, {
+    configurable: true,
+    writable: true,
+    value: globalThis[key],
+  });
+}
 Object.defineProperty(globalThis, 'URL', {
   configurable: true,
   writable: true,
